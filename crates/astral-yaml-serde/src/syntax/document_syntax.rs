@@ -2,7 +2,7 @@ use super::source::{self, Source};
 use super::splice::{self, OuterComments};
 use super::{Comment, CommentPosition, Node, emit};
 use astral_yaml::comments::CommentIndex;
-use astral_yaml::{Error, NodeId, ParseOptions};
+use astral_yaml::{Error, NodeId, ParseOptions, SourceMap};
 use std::borrow::Cow;
 
 /// An owned YAML document, including its source and comments.
@@ -136,6 +136,12 @@ impl DocumentSyntax {
     #[must_use]
     pub fn source(&self) -> &str {
         &self.source.text
+    }
+
+    /// Build a reusable map for spans from this document.
+    #[must_use]
+    pub fn source_map(&self) -> SourceMap<'_> {
+        SourceMap::new(self.source())
     }
 
     /// Return the root node's ID.

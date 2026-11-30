@@ -1,4 +1,4 @@
-use crate::{Error, Location, ParseOptions, Position, Span, Stream};
+use crate::{Error, Location, ParseOptions, Position, SourceMap, Span, Stream};
 use std::borrow::Cow;
 
 /// An encoding recognized by YAML 1.2's byte-pattern detection rules.
@@ -32,6 +32,14 @@ impl Encoding {
             Self::Utf8 => text.len(),
             Self::Utf16Be | Self::Utf16Le => text.encode_utf16().count() * 2,
             Self::Utf32Be | Self::Utf32Le => text.chars().count() * 4,
+        }
+    }
+
+    pub(crate) fn original_span(self, before: &str, text: &str) -> Span {
+        let start = self.encoded_len(before);
+        Span {
+            start,
+            end: start + self.encoded_len(text),
         }
     }
 }
@@ -169,6 +177,12 @@ impl<'bytes> Source<'bytes> {
         &self.text
     }
 
+    /// Build a reusable map for the decoded text and the original encoding.
+    #[must_use]
+    pub fn source_map(&self) -> SourceMap<'_> {
+        SourceMap::with_encoding(&self.text, Some(self.encoding))
+    }
+
     /// The original bytes before decoding, including any byte order mark.
     #[must_use]
     pub fn bytes(&self) -> &'bytes [u8] {
@@ -198,11 +212,7 @@ impl<'bytes> Source<'bytes> {
         let before = self.text.get(..span.start)?;
         let content = self.text.get(span.start..span.end)?;
 
-        let start = self.encoding.encoded_len(before);
-        Some(Span {
-            start,
-            end: start + self.encoding.encoded_len(content),
-        })
+        Some(self.encoding.original_span(before, content))
     }
 }
 

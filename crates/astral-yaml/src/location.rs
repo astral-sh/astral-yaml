@@ -55,6 +55,8 @@ pub struct Position {
 }
 
 impl Position {
+    pub(crate) const START: Self = Self { line: 1, column: 1 };
+
     /// Resolve a UTF-8 byte offset to a line and column.
     ///
     /// LF, CR, and CRLF each count as one line break. An offset at the end of
@@ -66,23 +68,23 @@ impl Position {
     }
 
     pub(crate) fn after(prefix: &str) -> Self {
-        let mut line = 1;
-        let mut column = 1;
-        let mut cr = false;
+        Self::START.advance(prefix, false)
+    }
 
-        for c in prefix.chars() {
+    pub(crate) fn advance(mut self, text: &str, mut cr: bool) -> Self {
+        for c in text.chars() {
             match c {
                 '\n' if cr => {}
                 '\r' | '\n' => {
-                    line += 1;
-                    column = 1;
+                    self.line += 1;
+                    self.column = 1;
                 }
-                _ => column += 1,
+                _ => self.column += 1,
             }
 
             cr = c == '\r';
         }
 
-        Self { line, column }
+        self
     }
 }

@@ -169,6 +169,8 @@ fn typed_metadata_and_errors_use_the_lf_source() {
     let mut config = Editable::<Config>::parse(&source.replace('\n', "\r\n")).unwrap();
     let expected: Config = astral_yaml_serde::from_str(source).unwrap();
     assert_eq!(config.value().timeout, expected.timeout);
+    let map = config.syntax().source_map();
+    assert_eq!(map.range(config.value().timeout.span).unwrap().text(), "30");
 
     config.edit(|root| root.field("timeout")?.set(100)).unwrap();
     let expected: Config = astral_yaml_serde::from_str(config.source()).unwrap();
@@ -191,10 +193,9 @@ fn typed_metadata_and_errors_use_the_lf_source() {
 
     let invalid = source.replace("30", "invalid");
     let error = Editable::<Config>::parse(&invalid.replace('\n', "\r\n")).unwrap_err();
-    assert_eq!(
-        error,
-        astral_yaml_serde::from_str::<Config>(&invalid).unwrap_err()
-    );
+    let expected = astral_yaml_serde::from_str::<Config>(&invalid).unwrap_err();
+    assert_eq!(error.to_string(), expected.to_string());
+    assert_eq!(error.source_range().unwrap().source(), invalid);
 }
 
 #[test]
