@@ -35,8 +35,7 @@ fn contains(outer: Span, inner: Span) -> bool {
 
 /// Charge the same work budget while editing the draft and planning its source rewrites.
 fn charge_work(work: &Budget, amount: usize, span: Span) -> Result<(), Error> {
-    work.try_charge(amount)
-        .ok_or(Error::new("editing resource limit exceeded", span))
+    work.charge_at(amount, span, "editing resource limit exceeded")
 }
 
 fn single_document<'stream, 'source>(

@@ -112,14 +112,10 @@ impl<'bytes> Source<'bytes> {
             let error = |start, end, message| decoding_error(start, end, message, &text);
             let c = match unit {
                 CodeUnit::Utf16 => {
-                    let word = |offset| {
-                        word(bytes, offset, encoding)
-                            .ok_or_else(|| error(offset, bytes.len(), "truncated UTF-16 code unit"))
-                    };
-                    let first = word(offset)?;
+                    let first = utf16_word(bytes, offset, encoding, &text)?;
                     offset += 2;
                     let value = if (0xd800..=0xdbff).contains(&first) {
-                        let low = word(offset)?;
+                        let low = utf16_word(bytes, offset, encoding, &text)?;
                         if !(0xdc00..=0xdfff).contains(&low) {
                             return Err(error(start, offset + 2, "invalid UTF-16 surrogate pair"));
                         }
@@ -223,10 +219,12 @@ fn check_initial_character(first: char, end: usize) -> Result<(), Error> {
     }
 }
 
-fn word(bytes: &[u8], offset: usize, encoding: Encoding) -> Option<u16> {
-    let chunk = bytes.get(offset..offset + 2)?;
+fn utf16_word(bytes: &[u8], offset: usize, encoding: Encoding, prefix: &str) -> Result<u16, Error> {
+    let chunk = bytes
+        .get(offset..offset + 2)
+        .ok_or_else(|| decoding_error(offset, bytes.len(), "truncated UTF-16 code unit", prefix))?;
     let array = [chunk[0], chunk[1]];
-    Some(if encoding == Encoding::Utf16Be {
+    Ok(if encoding == Encoding::Utf16Be {
         u16::from_be_bytes(array)
     } else {
         u16::from_le_bytes(array)
