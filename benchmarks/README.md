@@ -58,7 +58,8 @@ after a prefix of distinct keys. The corpus benchmarks load every fixture
 listed in [python-corpus.txt](python-corpus.txt). Each loader must accept
 every listed document.
 
-With `-s`, pytest prints the retained size of each `loads` result in bytes.
+With `-s`, pytest prints the retained size in bytes for the synthetic and
+public `loads` workloads.
 This sums `sys.getsizeof` once per distinct object reachable through lists
 and dictionaries, including keys. The corpus total sums these measurements
 per document. The size calculation runs outside the timed region.
