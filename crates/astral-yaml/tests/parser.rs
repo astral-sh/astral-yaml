@@ -2,7 +2,10 @@ use test_case::{test_case, test_matrix};
 
 use std::borrow::Cow;
 
-use astral_yaml::{NodeKind, ParseOptions, Position, ScalarStyle, Span, parse, parse_with_options};
+use astral_yaml::{
+    Error, NodeKind, ParseOptions, Position, Scalar, ScalarStyle, Span, Stream, parse,
+    parse_with_options,
+};
 use astral_yaml_dev::{diagnostic_snapshot, span_snapshot};
 
 // https://yaml.org/spec/1.2.2/#51-character-set
@@ -362,23 +365,9 @@ fn under_indented_quoted_scalars_require_an_opt_in() {
       |   ^ invalid continuation of quoted scalar
     "#);
 
-    let stream = parse_with_options(
-        source,
-        ParseOptions {
-            allow_under_indented_quoted_scalars: true,
-            ..ParseOptions::default()
-        },
-    )
-    .unwrap();
-    let scalar = stream
-        .nodes()
-        .iter()
-        .find_map(|node| match &node.kind {
-            NodeKind::Scalar(scalar) if scalar.style == ScalarStyle::SingleQuoted => Some(scalar),
-            _ => None,
-        })
-        .expect("expected a single-quoted scalar");
-    let label = format!("{:?}", scalar.value);
+    let stream = parse_with_relaxed_quote_indentation(source).unwrap();
+    let scalar = quoted_scalar(&stream);
+    let label = format!("{:?} {:?}", scalar.style, scalar.value);
     insta::assert_snapshot!(span_snapshot(source, [(label, scalar.span)]), @r#"
       |
     1 |   with:
@@ -386,7 +375,7 @@ fn under_indented_quoted_scalars_require_an_opt_in() {
       |  _________^
     3 | |     "key": "npm-remote"
     4 | |   }'
-      | |____^ "{ \"key\": \"npm-remote\" }"
+      | |____^ SingleQuoted "{ \"key\": \"npm-remote\" }"
     "#);
 }
 
@@ -397,30 +386,8 @@ fn under_indented_quoted_scalars_require_an_opt_in() {
 #[test_case("key: 'first\n\t\n\t second'\n", "first\nsecond"; "tab prefix and blank line")]
 fn opted_in_quoted_continuations_use_normal_folding(source: &str, expected: &str) {
     assert!(parse(source).is_err());
-    let stream = parse_with_options(
-        source,
-        ParseOptions {
-            allow_under_indented_quoted_scalars: true,
-            ..ParseOptions::default()
-        },
-    )
-    .unwrap();
-    let scalar = stream
-        .nodes()
-        .iter()
-        .find_map(|node| match &node.kind {
-            NodeKind::Scalar(scalar)
-                if matches!(
-                    scalar.style,
-                    ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted
-                ) =>
-            {
-                Some(scalar)
-            }
-            _ => None,
-        })
-        .expect("expected a quoted scalar");
-    assert_eq!(scalar.value, expected);
+    let stream = parse_with_relaxed_quote_indentation(source).unwrap();
+    assert_eq!(quoted_scalar(&stream).value, expected);
 }
 
 // https://yaml.org/spec/1.2.2/#912-document-markers
@@ -433,14 +400,7 @@ fn opted_in_quoted_continuations_use_normal_folding(source: &str, expected: &str
 #[test_case("key: \"first\n\\\nsecond\"\n", "expected content before another escaped line break"; "empty escaped continuation")]
 #[test_case("key: ['first\nsecond'\n]\n", "flow continuation must be indented"; "flow collection delimiter")]
 fn opted_in_quoted_continuations_still_check_other_syntax(source: &str, expected: &str) {
-    let error = parse_with_options(
-        source,
-        ParseOptions {
-            allow_under_indented_quoted_scalars: true,
-            ..ParseOptions::default()
-        },
-    )
-    .unwrap_err();
+    let error = parse_with_relaxed_quote_indentation(source).unwrap_err();
     assert_eq!(error.message, expected);
 }
 
@@ -449,11 +409,33 @@ fn opted_in_quoted_continuations_still_check_other_syntax(source: &str, expected
 #[test_case("key: first\nsecond\n"; "plain scalar")]
 #[test_case("key: |\n  first\nsecond\n"; "block scalar")]
 fn opt_in_only_relaxes_quoted_continuation_indentation(source: &str) {
-    let options = ParseOptions {
-        allow_under_indented_quoted_scalars: true,
-        ..ParseOptions::default()
-    };
-    assert!(parse_with_options(source, options).is_err());
+    assert!(parse_with_relaxed_quote_indentation(source).is_err());
+}
+
+fn parse_with_relaxed_quote_indentation(source: &str) -> Result<Stream<'_>, Error> {
+    parse_with_options(
+        source,
+        ParseOptions {
+            allow_under_indented_quoted_scalars: true,
+            ..ParseOptions::default()
+        },
+    )
+}
+
+fn quoted_scalar<'stream, 'source>(stream: &'stream Stream<'source>) -> &'stream Scalar<'source> {
+    stream
+        .nodes()
+        .iter()
+        .find_map(|node| {
+            let NodeKind::Scalar(scalar) = &node.kind else {
+                return None;
+            };
+            match scalar.style {
+                ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted => Some(scalar),
+                _ => None,
+            }
+        })
+        .expect("expected a quoted scalar")
 }
 
 // https://yaml.org/spec/1.2.2/#66-comments
