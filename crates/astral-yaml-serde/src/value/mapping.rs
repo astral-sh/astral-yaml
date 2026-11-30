@@ -6,27 +6,19 @@ use std::ops::{Deref, DerefMut};
 use std::sync::LazyLock;
 use std::{fmt, slice, vec};
 
-/// An owned YAML mapping whose keys and values can be any [`Value`].
+/// A YAML mapping stored as a vector of [`Value`] pairs in input order.
 ///
-/// Entries are stored and serialized in input order. Use the underlying
-/// vector to edit entries by position. Equality ignores entry order and
-/// counts repeated entries individually. YAML serialization rejects duplicate keys.
-///
-/// For key-based lookup, deserialize into a map such as
-/// [`HashMap<Value, Value>`](std::collections::HashMap).
+/// Equality ignores order. YAML serialization rejects duplicate keys.
 ///
 /// ```
 /// use astral_yaml_serde::{Mapping, from_str};
-/// use serde::Deserialize;
 ///
-/// #[derive(Deserialize)]
+/// #[derive(serde::Deserialize)]
 /// struct Config {
-///     name: String,
 ///     options: Mapping,
 /// }
 ///
-/// let config: Config = from_str("name: web\noptions: {port: 8080}")?;
-/// assert_eq!(config.name, "web");
+/// let config: Config = from_str("options: {port: 8080}")?;
 /// let (key, value) = &config.options[0];
 /// assert_eq!(key.as_str(), Some("port"));
 /// assert_eq!(value.as_u128(), Some(8080));
