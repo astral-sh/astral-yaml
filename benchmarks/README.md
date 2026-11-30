@@ -34,9 +34,9 @@ Run the Python benchmarks locally with a release build of the extension:
 uv run --locked --python 3.14 --no-editable pytest benchmarks --codspeed
 ```
 
-Add `--group compare` before `pytest` to include PyYAML's safe loader and
-dumper in both pure-Python and LibYAML versions. The `benchmarks:compare`
-label enables the same comparisons in CI.
+Add `--group compare` before `pytest` to include [ryaml](https://github.com/emmatyping/ryaml)
+and both the pure-Python and LibYAML versions of PyYAML's safe loader and
+dumper. The `benchmarks:compare` label enables the same comparisons in CI.
 
 For local comparisons, read the per-call medians in nanoseconds from
 `benchmarks[].stats.median_ns` in `.codspeed/results_*.json`.
@@ -46,12 +46,15 @@ the Airflow Compose file, which uses anchors and aliases. `loads` reads text and
 `load` reads a fresh binary stream. The dump benchmarks start from Python
 objects constructed before timing. `dump` writes to a fresh text stream.
 
-All loaders receive the original documents. PyYAML interprets the uv workflow's
-`on` key as a boolean and expands the Airflow file's `<<` merge keys.
-astral-yaml reads both as strings under the YAML 1.2 core schema. All dumpers
-receive the same astral-yaml-loaded values, including shared objects. PyYAML
-uses flow style, preserves insertion order, and allows Unicode. The emitters
-choose different quoting and line wrapping.
+All loaders receive the original documents. PyYAML and ryaml interpret the uv
+workflow's `on` key as a boolean and expand the Airflow file's `<<` merge keys.
+astral-yaml reads both as strings under the YAML 1.2 core schema.
+
+All dumpers receive the same values loaded by astral-yaml, including shared
+objects. astral-yaml and PyYAML use flow style. PyYAML also preserves
+insertion order and allows Unicode. ryaml's `dump` and `dumps` use block
+style and escape non-ASCII characters by default. Quoting and line wrapping
+also vary by emitter.
 
 For a profile-guided wheel, run the following on a host that can load the
 target extension:
