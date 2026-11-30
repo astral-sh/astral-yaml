@@ -25,15 +25,15 @@ impl Error {
     }
 
     pub(crate) fn at(message: impl Into<String>, span: impl Into<Option<Span>>) -> Self {
-        Self {
-            message: message.into(),
-            path: None,
-            location: span.into().map(Location::from),
-        }
+        Self::new(message).located(span)
     }
 
     pub(crate) fn new(message: impl Into<String>) -> Self {
-        Self::at(message, None)
+        Self {
+            message: message.into(),
+            path: None,
+            location: None,
+        }
     }
 
     // Deserialization discovers the path from leaf to root as it returns the error.
@@ -61,9 +61,8 @@ impl From<fmt::Error> for Error {
 impl From<astral_yaml::Error> for Error {
     fn from(error: astral_yaml::Error) -> Self {
         Self {
-            message: error.message.into(),
-            path: None,
             location: Some(error.location),
+            ..Self::new(error.message)
         }
     }
 }

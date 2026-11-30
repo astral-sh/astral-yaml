@@ -135,11 +135,15 @@ fn read_input(fp: &Bound<'_, PyAny>, limit: usize) -> PyResult<Input<'static>> {
     }
 }
 
-fn original_location(mut location: Location, source: Option<&Source<'_>>) -> Location {
-    if let Some(span) = source.and_then(|source| source.original_span(location.span)) {
+fn load_error(
+    message: impl fmt::Display,
+    mut location: Location,
+    encoded: Option<&Source<'_>>,
+) -> PyErr {
+    if let Some(span) = encoded.and_then(|source| source.original_span(location.span)) {
         location.span = span;
     }
-    location
+    YAMLError::new_err(format!("{message} at {location}"))
 }
 
 fn documents<'py>(
@@ -148,10 +152,8 @@ fn documents<'py>(
     encoded: Option<&Source<'_>>,
     mode: DocumentMode,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let stream = astral_yaml::parse(text).map_err(|mut error| {
-        error.location = original_location(error.location, encoded);
-        YAMLError::new_err(error.to_string())
-    })?;
+    let stream = astral_yaml::parse(text)
+        .map_err(|error| load_error(error.message, error.location, encoded))?;
     let mut loader = Loader {
         py,
         stream: &stream,
@@ -189,8 +191,7 @@ impl<'py> Loader<'py, '_> {
 
     fn error(&self, message: impl fmt::Display, span: Span) -> PyErr {
         let location = Location::from(span).with_source(self.stream.source());
-        let location = original_location(location, self.encoded);
-        YAMLError::new_err(format!("{message} at {location}"))
+        load_error(message, location, self.encoded)
     }
 
     fn value(&mut self, id: NodeId) -> PyResult<Bound<'py, PyAny>> {
