@@ -13,7 +13,7 @@ requires-python = ">=3.11"
 dependencies = []
 
 [dependency-groups]
-compare = ["pyyaml>=6.0.3"]
+compare = ["pyyaml>=6.0.3", "ryaml>=0.6.0"]
 dev = [
     { include-group = "test" },
     "astral-dev-toolchain-cargo-codspeed>=5.0.1",
@@ -36,6 +36,7 @@ fail_under = 100
 
 [tool.pytest]
 testpaths = ["crates/astral-yaml-python/tests"]
+markers = ["compare: benchmark a third-party YAML implementation"]
 
 [tool.maturin]
 manifest-path = "crates/astral-yaml-python/Cargo.toml"

@@ -19,8 +19,9 @@ class YamlAPI(NamedTuple):
 @pytest.fixture(
     params=[
         pytest.param("astral-yaml", id=pytest.HIDDEN_PARAM),
-        "pyyaml",
-        "pyyaml-libyaml",
+        pytest.param("pyyaml", marks=pytest.mark.compare),
+        pytest.param("pyyaml-libyaml", marks=pytest.mark.compare),
+        pytest.param("ryaml", marks=pytest.mark.compare),
     ]
 )
 def api(request: pytest.FixtureRequest) -> YamlAPI:
@@ -30,6 +31,17 @@ def api(request: pytest.FixtureRequest) -> YamlAPI:
             astral_yaml.load,
             partial(astral_yaml.dumps, style="flow"),
             partial(astral_yaml.dump, style="flow"),
+        )
+
+    if request.param == "ryaml":
+        ryaml = pytest.importorskip(
+            "ryaml", reason="install the compare dependency group for ryaml"
+        )
+        return YamlAPI(
+            ryaml.loads,
+            ryaml.load,
+            ryaml.dumps,
+            lambda value, stream: ryaml.dump(stream, value),
         )
 
     yaml = pytest.importorskip(
