@@ -4,7 +4,7 @@ use crate::tagged::is_core_tag;
 use crate::with::yaml_tag;
 use crate::{AttachedComment, CommentPlacement, Error, commented, spanned, tagged, value};
 use astral_yaml::schema::{self, CoreType, ScalarType};
-use astral_yaml::{Budget, NodeId, ScalarStyle, Span, Stream};
+use astral_yaml::{Budget, NodeId, ParseOptions, ScalarStyle, Span, Stream};
 use serde::de::{
     self, Deserialize, DeserializeSeed, EnumAccess, IntoDeserializer, MapAccess, SeqAccess,
     VariantAccess, Visitor,
@@ -38,6 +38,10 @@ const DEFAULT_WORK_LIMIT: usize = 1_000_000;
 /// ```
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DeserializationPolicy<'budget> {
+    /// Resource limits and compatibility settings used when parsing a string
+    /// with [`from_str_with_policy`].
+    pub parse_options: ParseOptions,
+
     /// Allowance for node visits, alias traversal, and comment processing.
     ///
     /// By default, each call starts with 1,000,000 work units. Supply a budget
@@ -71,15 +75,15 @@ pub fn from_str<'de, T: Deserialize<'de>>(source: &'de str) -> Result<T> {
 
 /// Deserialize a YAML 1.2 document using the supplied policy.
 /// A stream with no documents deserializes as null.
-/// Syntax parsing uses the default limits from [`astral_yaml::parse`].
 ///
 /// # Errors
-/// Returns the same kinds of errors as [`from_str`], using the policy's work budget.
+/// Returns the same kinds of errors as [`from_str`], or an error if the
+/// parser options are invalid.
 pub fn from_str_with_policy<'de, T: Deserialize<'de>>(
     source: &'de str,
     policy: DeserializationPolicy<'_>,
 ) -> Result<T> {
-    let stream = astral_yaml::parse(source)?;
+    let stream = astral_yaml::parse_with_options(source, policy.parse_options)?;
     from_stream_with_policy(&stream, policy)
 }
 

@@ -53,6 +53,7 @@ fn limits(
             max_depth: depth,
             max_nodes: nodes,
             max_input_bytes: bytes,
+            ..ParseOptions::default()
         };
         let obj = py.eval(expression, None, None).unwrap();
         let error = Dumper::serialize(&obj, options, style).unwrap_err();

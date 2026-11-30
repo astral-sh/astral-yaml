@@ -76,7 +76,7 @@ impl<T: DeserializeOwned> Editable<T> {
         Self::parse_with_options(source, ParseOptions::default())
     }
 
-    /// Like [`Self::parse`], but use the given parser limits for loading and edits.
+    /// Like [`Self::parse`], but use the given parser options for loading and edits.
     /// The input byte limit applies before line endings are normalized. These
     /// options do not change Serde's separate alias-expansion limits.
     ///

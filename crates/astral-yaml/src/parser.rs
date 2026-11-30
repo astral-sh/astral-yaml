@@ -39,7 +39,7 @@ impl YamlVersion {
     }
 }
 
-/// Limits on input size, syntax depth, and syntax elements.
+/// Resource limits and compatibility settings for parsing YAML.
 #[derive(Clone, Copy, Debug)]
 pub struct ParseOptions {
     /// Maximum number of nodes on a path from a document root, between 1 and 128.
@@ -53,6 +53,14 @@ pub struct ParseOptions {
     /// Maximum UTF-8 input length in bytes. The same limit applies separately to the
     /// total length of expanded shorthand tags in the stream.
     pub max_input_bytes: usize,
+
+    /// Allow continuation lines of single- and double-quoted scalars to start
+    /// at or before the indentation of their parent block collection.
+    ///
+    /// Defaults to `false`, as required by [YAML 1.2.2 §8.2.3].
+    ///
+    /// [YAML 1.2.2 §8.2.3]: https://yaml.org/spec/1.2.2/#823-block-nodes
+    pub allow_under_indented_quoted_scalars: bool,
 }
 
 impl Default for ParseOptions {
@@ -61,6 +69,7 @@ impl Default for ParseOptions {
             max_depth: 64,
             max_nodes: 1_000_000,
             max_input_bytes: 64 * 1024 * 1024,
+            allow_under_indented_quoted_scalars: false,
         }
     }
 }
@@ -73,7 +82,7 @@ pub fn parse(source: &str) -> Result<Stream<'_>> {
     parse_with_options(source, ParseOptions::default())
 }
 
-/// Parses a UTF-8 YAML stream with explicit resource limits.
+/// Parses a UTF-8 YAML stream with the given parser options.
 ///
 /// # Errors
 /// Returns a located error for invalid syntax, invalid options, or an exceeded limit.
@@ -1672,6 +1681,12 @@ impl<'source> Parser<'source> {
     }
 
     fn quoted(&mut self, parent: isize) -> Result<NodeKind<'source>> {
+        // A parent of -1 allows continuation at any column.
+        let parent = if self.options.allow_under_indented_quoted_scalars {
+            -1
+        } else {
+            parent
+        };
         let start = self.pos;
         let quote = self.byte().unwrap_or(b'"');
         self.pos += 1;
