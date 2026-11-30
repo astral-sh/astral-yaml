@@ -86,12 +86,13 @@ impl<'a> Input<'a> {
     }
 
     fn deserialize<'py>(&self, py: Python<'py>, mode: DocumentMode) -> PyResult<Bound<'py, PyAny>> {
+        let key_work = Budget::new(ParseOptions::default().max_input_bytes);
         match self {
-            Self::Text(text) => documents(py, text, None, mode),
+            Self::Text(text) => documents(py, text, None, mode, key_work),
             Self::Bytes(bytes) => {
                 let source =
                     Source::from_bytes(bytes).map_err(|err| YAMLError::new_err(err.to_string()))?;
-                documents(py, source.text(), Some(&source), mode)
+                documents(py, source.text(), Some(&source), mode, key_work)
             }
         }
     }
@@ -153,31 +154,35 @@ fn documents<'py>(
     text: &str,
     encoded: Option<&Source<'_>>,
     mode: DocumentMode,
+    mut key_work: Budget,
 ) -> PyResult<Bound<'py, PyAny>> {
     let stream = astral_yaml::parse(text).map_err(|err| located(err.message, err.span, encoded))?;
-    let mut loader = Loader {
-        py,
-        stream: &stream,
-        encoded,
-        anchors: HashMap::new(),
-        keys: None,
-        key_work: Budget::new(ParseOptions::default().max_input_bytes),
+    let mut document = |root| {
+        Loader {
+            py,
+            stream: &stream,
+            encoded,
+            root,
+            anchors: HashMap::new(),
+            keys: None,
+            key_work: &mut key_work,
+        }
+        .value(root)
     };
     match mode {
         DocumentMode::Single => match stream.documents() {
             [] => Ok(py.None().into_bound(py)),
-            [doc] => loader.value(doc.root, Position::Root),
+            [doc] => document(doc.root),
             [_, second, ..] => Err(located("expected one YAML document", second.span, encoded)),
         },
-        DocumentMode::All => Ok(loader.all()?.into_any()),
+        DocumentMode::All => {
+            let list = PyList::empty(py);
+            for doc in stream.documents() {
+                list.append(document(doc.root)?)?;
+            }
+            Ok(list.into_any())
+        }
     }
-}
-
-#[derive(Clone, Copy)]
-enum Position {
-    Root,
-    Child,
-    NestedKey,
 }
 
 type KeyCache<'py, 'a> = [Option<(&'a str, Bound<'py, PyString>)>; KEY_SLOTS];
@@ -186,27 +191,22 @@ struct Loader<'py, 'a> {
     py: Python<'py>,
     stream: &'a Stream<'a>,
     encoded: Option<&'a Source<'a>>,
+    root: NodeId,
     anchors: HashMap<NodeId, Bound<'py, PyAny>>,
     keys: Option<KeyCache<'py, 'a>>,
-    key_work: Budget,
+    key_work: &'a mut Budget,
 }
 
 impl<'py, 'a> Loader<'py, 'a> {
-    fn all(mut self) -> PyResult<Bound<'py, PyList>> {
-        let list = PyList::empty(self.py);
-        for doc in self.stream.documents() {
-            list.append(self.value(doc.root, Position::Root)?)?;
-            self.anchors = HashMap::new();
-            self.keys = None;
-        }
-        Ok(list)
-    }
-
     fn error(&self, message: impl fmt::Display, span: Span) -> PyErr {
         located(message, span, self.encoded)
     }
 
-    fn value(&mut self, id: NodeId, position: Position) -> PyResult<Bound<'py, PyAny>> {
+    fn value(&mut self, id: NodeId) -> PyResult<Bound<'py, PyAny>> {
+        self.node(id, false)
+    }
+
+    fn node(&mut self, id: NodeId, cache_key: bool) -> PyResult<Bound<'py, PyAny>> {
         let node = &self.stream.nodes()[id.index()];
         if let NodeKind::Alias { target, .. } = &node.kind {
             // YAML aliases refer to preceding anchors. Collections enter this cache
@@ -237,11 +237,10 @@ impl<'py, 'a> Loader<'py, 'a> {
                     ScalarType::String
                 };
 
-                let object = match (position, kind) {
-                    (Position::NestedKey, ScalarType::String) => {
-                        self.string_key(&scalar.value).into_any()
-                    }
-                    _ => self.scalar(scalar, kind)?,
+                let object = if cache_key && kind == ScalarType::String {
+                    self.string_key(&scalar.value).into_any()
+                } else {
+                    self.scalar(scalar, kind)?
                 };
                 self.remember(id, &object);
                 Ok(object)
@@ -250,23 +249,18 @@ impl<'py, 'a> Loader<'py, 'a> {
                 let list = PyList::empty(self.py);
                 self.remember(id, list.as_any());
                 for &item in items {
-                    list.append(self.value(item, Position::Child)?)?;
+                    list.append(self.value(item)?)?;
                 }
                 Ok(list.into_any())
             }
             (NodeKind::Mapping { entries, .. }, None | Some(CoreType::Mapping)) => {
-                self.mapping(id, entries, position)
+                self.mapping(id, entries)
             }
             _ => Err(self.error("tag does not match node kind", node.span)),
         }
     }
 
-    fn mapping(
-        &mut self,
-        id: NodeId,
-        entries: &[Entry],
-        position: Position,
-    ) -> PyResult<Bound<'py, PyAny>> {
+    fn mapping(&mut self, id: NodeId, entries: &[Entry]) -> PyResult<Bound<'py, PyAny>> {
         let dict = PyDict::new(self.py);
         self.remember(id, dict.as_any());
         let mut seen_nan = false;
@@ -275,10 +269,7 @@ impl<'py, 'a> Loader<'py, 'a> {
 
         // Root keys must be unique. Skip them so flat mappings never initialize
         // the cache. Nested mappings often repeat the same field names.
-        let key_position = match position {
-            Position::Root => Position::Child,
-            _ => Position::NestedKey,
-        };
+        let cache_keys = id != self.root;
         for entry in entries {
             let key_node = &self.stream.nodes()[entry.key.index()];
             let span = key_node.span;
@@ -290,7 +281,7 @@ impl<'py, 'a> Loader<'py, 'a> {
                 return Err(self.error("collection keys cannot be used in a Python dict", span));
             };
 
-            let key = self.value(entry.key, key_position)?;
+            let key = self.node(entry.key, cache_keys)?;
             // Scalar keys other than strings and None are numbers (including bool).
             let is_numeric = !key.is_exact_instance_of::<PyString>() && !key.is_none();
             let work = if is_numeric {
@@ -316,7 +307,7 @@ impl<'py, 'a> Loader<'py, 'a> {
             if duplicate_nan || dict.contains(&key)? {
                 return Err(self.error("duplicate mapping key", span));
             }
-            dict.set_item(key, self.value(entry.value, Position::Child)?)?;
+            dict.set_item(key, self.value(entry.value)?)?;
         }
         Ok(dict.into_any())
     }
