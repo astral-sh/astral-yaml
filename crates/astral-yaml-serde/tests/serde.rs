@@ -5,7 +5,7 @@ use test_case::test_case;
 mod support;
 
 use astral_yaml_serde::{
-    Commented, DeserializationPolicy, Value, from_document_with_policy, from_str,
+    Commented, DeserializationPolicy, Mapping, Value, from_document_with_policy, from_str,
     from_str_with_policy, from_stream, to_string,
 };
 use serde::de;
@@ -492,7 +492,7 @@ fn punctuation_heavy_strings_roundtrip_as_keys_and_values() {
                 let text = Value::String(text);
                 let value = Value::Sequence(vec![
                     text.clone(),
-                    Value::Mapping(vec![(text.clone(), text)]),
+                    Value::Mapping(vec![(text.clone(), text)].into()),
                 ]);
 
                 roundtrip(&value);
@@ -805,7 +805,7 @@ fn serialization_recursion_limit() {
 fn serialization_rejects_duplicate_mapping_keys(left: &str, right: &str, duplicate: bool) {
     let key = |source| from_str::<Value>(source).unwrap();
     for preceding in [0, 30, 31] {
-        let mut entries: Vec<_> = (0..preceding)
+        let mut entries: Mapping = (0..preceding)
             .map(|index| (Value::String(format!("prefix-{index}")), Value::Null))
             .collect();
         entries.extend([
@@ -833,7 +833,7 @@ fn serialization_rejects_duplicate_mapping_keys(left: &str, right: &str, duplica
 #[test_case(32)]
 fn serialized_mapping_keys_are_scoped_to_each_mapping(width: usize) {
     // Equal-length keys sharing a prefix must still compare their full text.
-    let mut entries: Vec<_> = (0..width)
+    let mut entries: Mapping = (0..width)
         .map(|index| (Value::String(format!("shared-{index:03}")), Value::Null))
         .collect();
     entries.push((Value::Unsigned(1), Value::Null));

@@ -5,6 +5,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 
 mod de;
+mod mapping;
+
+pub use mapping::Mapping;
 
 pub(crate) const NAME: &str = "$astral_yaml::Value";
 
@@ -64,7 +67,7 @@ pub enum Value {
     /// Mapping entries in input order. Both keys and values can be any YAML value.
     ///
     /// YAML serialization rejects duplicate keys.
-    Mapping(#[serde(serialize_with = "serialize_mapping")] Vec<(Self, Self)>),
+    Mapping(Mapping),
     /// A value with an explicit application tag.
     ///
     /// The payload must be a string, sequence, or mapping. YAML serialization
@@ -138,18 +141,18 @@ impl Value {
         }
     }
 
-    /// Return the mapping's entries in order.
+    /// Borrow the mapping, if this is a mapping.
     #[must_use]
-    pub fn as_mapping(&self) -> Option<&[(Self, Self)]> {
+    pub fn as_mapping(&self) -> Option<&Mapping> {
         match self {
             Self::Mapping(entries) => Some(entries),
             _ => None,
         }
     }
 
-    /// Return the mapping's entry vector for modification.
+    /// Borrow the mapping mutably, if this is a mapping.
     #[must_use]
-    pub fn as_mapping_mut(&mut self) -> Option<&mut Vec<(Self, Self)>> {
+    pub fn as_mapping_mut(&mut self) -> Option<&mut Mapping> {
         match self {
             Self::Mapping(entries) => Some(entries),
             _ => None,
@@ -173,25 +176,7 @@ impl PartialEq for Value {
             }
             (Self::String(left), Self::String(right)) => left == right,
             (Self::Sequence(left), Self::Sequence(right)) => left == right,
-            (Self::Mapping(left), Self::Mapping(right)) => {
-                if left.len() != right.len() {
-                    return false;
-                }
-
-                let mut remaining: Vec<_> = right.iter().collect();
-
-                // Consume one matching entry per iteration. Searching in reverse
-                // lets swap_remove pop entries when the mappings share their order.
-                for entry in left.iter().rev() {
-                    let Some(index) = remaining.iter().rposition(|candidate| *candidate == entry)
-                    else {
-                        return false;
-                    };
-                    remaining.swap_remove(index);
-                }
-
-                true
-            }
+            (Self::Mapping(left), Self::Mapping(right)) => left == right,
             (Self::Tagged(left), Self::Tagged(right)) => left == right,
             _ => false,
         }
@@ -199,13 +184,6 @@ impl PartialEq for Value {
 }
 
 impl Eq for Value {}
-
-fn serialize_mapping<S: Serializer>(
-    entries: &[(Value, Value)],
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.collect_map(entries.iter().map(|(key, value)| (key, value)))
-}
 
 fn serialize_tagged<S: Serializer>(
     tagged: &Tagged<Value>,
@@ -291,12 +269,8 @@ impl<'de> Visitor<'de> for ValueVisitor {
         Ok(Value::Sequence(items))
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
-        let mut entries = Vec::new();
-        while let Some(entry) = map.next_entry()? {
-            entries.push(entry);
-        }
-        Ok(Value::Mapping(entries))
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Value, A::Error> {
+        mapping::MappingVisitor.visit_map(map).map(Value::Mapping)
     }
 
     fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<Value, A::Error> {

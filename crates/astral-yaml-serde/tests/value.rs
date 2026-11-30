@@ -1,6 +1,7 @@
 use astral_yaml::Budget;
 use astral_yaml_serde::{
-    DeserializationPolicy, Spanned, Tagged, Value, from_str, from_str_with_policy, to_string,
+    DeserializationPolicy, Mapping, Spanned, Tagged, Value, from_str, from_str_with_policy,
+    to_string,
 };
 use serde::Deserialize;
 use test_case::test_case;
@@ -43,8 +44,55 @@ fn equality_handles_nan_payloads_and_repeated_entries() {
 
     let entry = (Value::Null, Value::Bool(true));
     assert_ne!(
-        Value::Mapping(vec![entry.clone(), entry.clone()]),
-        Value::Mapping(vec![entry, (Value::Null, Value::Bool(false))]),
+        Value::Mapping(vec![entry.clone(), entry.clone()].into()),
+        Value::Mapping(vec![entry, (Value::Null, Value::Bool(false))].into()),
+    );
+}
+
+// https://yaml.org/spec/1.2.2/#3211-nodes
+#[test]
+fn mapping_preserves_entry_order_and_collection_keys() {
+    let source = "{z: {}, [1, 2]: !Port 080}";
+    let mapping: Mapping = from_str(source).unwrap();
+    let value: Value = from_str(source).unwrap();
+    let decoded = Mapping::deserialize(&value).unwrap();
+    assert_eq!(mapping.as_slice(), decoded.as_slice());
+    insta::assert_snapshot!(to_string(&mapping).unwrap(), @r#"{? "z": {}, ? [1, 2]: !Port "080"}"#);
+}
+
+#[test_case("text")]
+#[test_case("null")]
+#[test_case("[[key, value]]")]
+fn mapping_requires_a_map(source: &str) {
+    assert!(from_str::<Mapping>(source).is_err());
+    let value: Value = from_str(source).unwrap();
+    assert!(Mapping::deserialize(&value).is_err());
+}
+
+#[test]
+fn mapping_describes_the_expected_type_to_serde() {
+    let error = Mapping::deserialize(serde_json::Value::Null).unwrap_err();
+    insta::assert_snapshot!(error, @"invalid type: null, expected a YAML mapping");
+}
+
+#[test]
+fn mapping_entries_can_be_edited_and_reordered() {
+    let mut mapping: Mapping = from_str("{}").unwrap();
+    mapping.push((Value::Bool(true), Value::Null));
+    mapping.push((Value::Bool(false), Value::Null));
+    for (key, value) in &mut mapping {
+        *value = key.clone();
+    }
+
+    let reversed: Mapping = (&mapping).into_iter().rev().cloned().collect();
+    assert_eq!(mapping, reversed);
+    let entries: Vec<_> = reversed.into_iter().collect();
+    assert_eq!(
+        entries,
+        [
+            (Value::Bool(false), Value::Bool(false)),
+            (Value::Bool(true), Value::Bool(true)),
+        ]
     );
 }
 
@@ -211,7 +259,7 @@ fn accessors_check_the_value_type_and_integer_range() {
     assert_eq!(Value::Unsigned(42).as_f64(), None);
     assert_eq!(Value::Float(1.25).as_f64(), Some(1.25));
 
-    let mut value = Value::Mapping(vec![(Value::Null, Value::Sequence(vec![]))]);
+    let mut value = Value::Mapping(vec![(Value::Null, Value::Sequence(vec![]))].into());
     let (_, list) = &mut value.as_mapping_mut().unwrap()[0];
     list.as_sequence_mut().unwrap().push(Value::Integer(42));
     let (_, list) = &value.as_mapping().unwrap()[0];
