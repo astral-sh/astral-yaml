@@ -1,3 +1,4 @@
+import sys
 from collections.abc import Callable
 from functools import partial
 from io import BytesIO, StringIO
@@ -7,6 +8,24 @@ from typing import NamedTuple
 import astral_yaml
 import pytest
 from pytest_codspeed import BenchmarkFixture
+
+
+def retained_bytes(value: object) -> int:
+    seen: set[int] = set()
+    pending = [value]
+    total = 0
+    while pending:
+        item = pending.pop()
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
+        total += sys.getsizeof(item)
+        if isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return total
 
 
 class YamlAPI(NamedTuple):
@@ -62,10 +81,25 @@ def api(request: pytest.FixtureRequest) -> YamlAPI:
     return YamlAPI(load, load, dump, dump)
 
 
-@pytest.fixture(params=["small-config", "uv-ci", "airflow-compose"])
+@pytest.fixture(
+    params=[
+        "small-config",
+        "uv-ci",
+        "airflow-compose",
+        "repeated-strings",
+        "unique-strings",
+    ]
+)
 def document(request: pytest.FixtureRequest) -> str:
     if request.param == "small-config":
         return "name: café\nports: [8000, 8443]\nratio: 0.75\nenabled: true\n"
+    if request.param in {"repeated-strings", "unique-strings"}:
+        unique = request.param == "unique-strings"
+        return "\n".join(
+            f"- {{record-name{'-' + str(i) if unique else ''}: "
+            f"record-value{'-' + str(i) if unique else ''}}}"
+            for i in range(1000)
+        )
     fixtures = Path(__file__).resolve().parents[1] / "fixtures" / "real-world"
     return (fixtures / f"{request.param}.yaml").read_text(encoding="utf-8")
 
