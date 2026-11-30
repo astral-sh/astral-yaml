@@ -1,7 +1,6 @@
 use astral_yaml::Budget;
 use astral_yaml_serde::{
-    DeserializationPolicy, Mapping, Spanned, Tagged, Value, from_str, from_str_with_policy,
-    to_string,
+    DeserializationPolicy, Spanned, Tagged, Value, from_str, from_str_with_policy, to_string,
 };
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -45,8 +44,8 @@ fn equality_handles_nan_payloads_and_repeated_entries() {
 
     let entry = (Value::Null, Value::Bool(true));
     assert_ne!(
-        Mapping::from(vec![entry.clone(); 2]),
-        Mapping::from(vec![entry, (Value::Null, Value::Bool(false))]),
+        Value::Mapping(vec![entry.clone(), entry.clone()]),
+        Value::Mapping(vec![entry, (Value::Null, Value::Bool(false))]),
     );
 }
 
@@ -59,30 +58,6 @@ fn equality_handles_nan_payloads_and_repeated_entries() {
 fn hash_maps_find_equivalent_yaml_keys(source: &str, key: &Value) {
     let map: HashMap<Value, Value> = from_str(&format!("{{? {source}: true}}")).unwrap();
     assert_eq!(map.get(key), Some(&Value::Bool(true)));
-}
-
-// https://yaml.org/spec/1.2.2/#3211-nodes
-#[test]
-fn edited_mapping_roundtrips_in_entry_order() {
-    let mut mapping: Mapping = from_str("{[1, 2]: z, !Port 080: {}}").unwrap();
-    for (key, value) in &mut mapping {
-        std::mem::swap(key, value);
-    }
-
-    let yaml = to_string(&mapping).unwrap();
-    insta::assert_snapshot!(yaml, @r#"{? "z": [1, 2], ? {}: !Port "080"}"#);
-    let value: Value = from_str(&yaml).unwrap();
-    let decoded = Mapping::deserialize(&value).unwrap();
-    assert!(mapping.into_iter().eq(decoded));
-}
-
-#[test_case("text")]
-#[test_case("null")]
-#[test_case("[[key, value]]")]
-fn mapping_requires_a_map(source: &str) {
-    assert!(from_str::<Mapping>(source).is_err());
-    let value: Value = from_str(source).unwrap();
-    assert!(Mapping::deserialize(&value).is_err());
 }
 
 // https://yaml.org/spec/1.2.2/#691-node-tags
@@ -135,10 +110,9 @@ fn ordinary_values_work_with_other_self_describing_deserializers() {
 }
 
 #[test]
-fn unsupported_serde_types_report_the_expected_type() {
+fn unsupported_serde_types_report_that_a_yaml_value_is_expected() {
     let bytes = serde::de::value::BytesDeserializer::<astral_yaml_serde::Error>::new(b"bytes");
     insta::assert_snapshot!(Value::deserialize(bytes).unwrap_err(), @"invalid type: byte array, expected a YAML value");
-    insta::assert_snapshot!(Mapping::deserialize(bytes).unwrap_err(), @"invalid type: byte array, expected a YAML mapping");
 }
 
 #[test]
@@ -249,7 +223,7 @@ fn accessors_check_the_value_type_and_integer_range() {
     assert_eq!(Value::Unsigned(42).as_f64(), None);
     assert_eq!(Value::Float(1.25).as_f64(), Some(1.25));
 
-    let mut value = Value::Mapping(vec![(Value::Null, Value::Sequence(vec![]))].into());
+    let mut value = Value::Mapping(vec![(Value::Null, Value::Sequence(vec![]))]);
     let (_, list) = &mut value.as_mapping_mut().unwrap()[0];
     list.as_sequence_mut().unwrap().push(Value::Integer(42));
     let (_, list) = &value.as_mapping().unwrap()[0];

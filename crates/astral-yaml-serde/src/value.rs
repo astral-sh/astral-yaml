@@ -3,13 +3,11 @@ use serde::de::{EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor};
 use serde::ser;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::mem::discriminant;
+use std::sync::LazyLock;
 
 mod de;
-mod mapping;
-
-pub use mapping::Mapping;
 
 pub(crate) const NAME: &str = "$astral_yaml::Value";
 
@@ -48,6 +46,22 @@ pub(crate) const NAME: &str = "$astral_yaml::Value";
 /// assert_eq!(Vec::<u16>::deserialize(&ports)?, [80, 443, 8080]);
 /// # Ok::<(), astral_yaml_serde::Error>(())
 /// ```
+///
+/// Use `HashMap<Value, Value>` for a field that requires a mapping with arbitrary keys.
+///
+/// ```
+/// use astral_yaml_serde::{Value, from_str};
+/// use std::collections::HashMap;
+///
+/// #[derive(serde::Deserialize)]
+/// struct Config {
+///     responses: HashMap<Value, Value>,
+/// }
+///
+/// let config: Config = from_str("responses: {404: missing, default: retry}")?;
+/// assert_eq!(config.responses[&Value::Integer(404)].as_str(), Some("missing"));
+/// # Ok::<(), astral_yaml_serde::Error>(())
+/// ```
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(untagged)]
 pub enum Value {
@@ -69,7 +83,7 @@ pub enum Value {
     /// Mapping entries in input order. Both keys and values can be any YAML value.
     ///
     /// YAML serialization rejects duplicate keys.
-    Mapping(Mapping),
+    Mapping(#[serde(serialize_with = "serialize_mapping")] Vec<(Self, Self)>),
     /// A value with an explicit application tag.
     ///
     /// The payload must be a string, sequence, or mapping. YAML serialization
@@ -143,18 +157,18 @@ impl Value {
         }
     }
 
-    /// Borrow the mapping, if this is a mapping.
+    /// Return the mapping's entries in order.
     #[must_use]
-    pub fn as_mapping(&self) -> Option<&Mapping> {
+    pub fn as_mapping(&self) -> Option<&[(Self, Self)]> {
         match self {
             Self::Mapping(entries) => Some(entries),
             _ => None,
         }
     }
 
-    /// Borrow the mapping mutably, if this is a mapping.
+    /// Return the mapping's entry vector for modification.
     #[must_use]
-    pub fn as_mapping_mut(&mut self) -> Option<&mut Mapping> {
+    pub fn as_mapping_mut(&mut self) -> Option<&mut Vec<(Self, Self)>> {
         match self {
             Self::Mapping(entries) => Some(entries),
             _ => None,
@@ -178,7 +192,25 @@ impl PartialEq for Value {
             }
             (Self::String(left), Self::String(right)) => left == right,
             (Self::Sequence(left), Self::Sequence(right)) => left == right,
-            (Self::Mapping(left), Self::Mapping(right)) => left == right,
+            (Self::Mapping(left), Self::Mapping(right)) => {
+                if left.len() != right.len() {
+                    return false;
+                }
+
+                let mut remaining: Vec<_> = right.iter().collect();
+
+                // Consume one matching entry per iteration. Searching in reverse
+                // lets swap_remove pop entries when the mappings share their order.
+                for entry in left.iter().rev() {
+                    let Some(index) = remaining.iter().rposition(|candidate| *candidate == entry)
+                    else {
+                        return false;
+                    };
+                    remaining.swap_remove(index);
+                }
+
+                true
+            }
             (Self::Tagged(left), Self::Tagged(right)) => left == right,
             _ => false,
         }
@@ -215,10 +247,27 @@ impl Hash for Value {
             }
             Self::String(value) => value.hash(state),
             Self::Sequence(items) => items.hash(state),
-            Self::Mapping(entries) => entries.hash(state),
+            Self::Mapping(entries) => {
+                // Hash each pair with the same seed across mappings. Addition makes
+                // the result independent of the order in which entries are visited.
+                static ENTRIES: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+                let mut sum = 0u64;
+                for entry in entries {
+                    sum = sum.wrapping_add(ENTRIES.hash_one(entry));
+                }
+                entries.len().hash(state);
+                sum.hash(state);
+            }
             Self::Tagged(tagged) => tagged.hash(state),
         }
     }
+}
+
+fn serialize_mapping<S: Serializer>(
+    entries: &[(Value, Value)],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_map(entries.iter().map(|(key, value)| (key, value)))
 }
 
 fn serialize_tagged<S: Serializer>(
@@ -305,8 +354,12 @@ impl<'de> Visitor<'de> for ValueVisitor {
         Ok(Value::Sequence(items))
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Value, A::Error> {
-        mapping::MappingVisitor.visit_map(map).map(Value::Mapping)
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut entries = Vec::new();
+        while let Some(entry) = map.next_entry()? {
+            entries.push(entry);
+        }
+        Ok(Value::Mapping(entries))
     }
 
     fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<Value, A::Error> {
