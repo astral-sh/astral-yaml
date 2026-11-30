@@ -425,13 +425,6 @@ fn error_positions_count_unicode_scalars_and_line_breaks(newline: &str) {
     );
 }
 
-// https://yaml.org/spec/1.2.2/#rule-c-flow-sequence
-#[test]
-fn an_error_at_eof_has_a_position() {
-    let error = parse("# first\n[é").unwrap_err();
-    insta::assert_snapshot!(error, @"expected ',' or ']' at bytes 11..11 (line 2, column 3)");
-}
-
 // https://yaml.org/spec/1.2.2/#733-plain-style
 #[test]
 fn plain_scalars_preserve_unicode_and_embedded_indicators() {

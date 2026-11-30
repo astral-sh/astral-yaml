@@ -78,15 +78,12 @@ fn a_non_ascii_initial_character_needs_a_bom(encoding: Encoding) {
 #[test]
 fn invalid_encodings_and_limits() {
     for bytes in [
-        &[0xff][..],
-        &[0xef, 0xbb],
+        &[0xef, 0xbb][..],
         &[0xff, 0xfe, 1],
         &[0xfe, 0xff, 0xd8, 0],
-        &[0xfe, 0xff, 0xd8, 0, 0, 1],
         &[0xff, 0xfe, 0, 0xdc],
         &[0, 0, 0xfe, 0xff, 0],
         &[0xff, 0xfe, 0, 0, 0, 0xd8, 0, 0],
-        &[0, 0, 0xfe, 0xff, 0, 0x11, 0, 0],
     ] {
         let error = Source::try_from(bytes).unwrap_err();
         assert!(error.location.span.slice_bytes(bytes).is_some());

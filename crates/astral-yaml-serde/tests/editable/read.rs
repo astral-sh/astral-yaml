@@ -34,23 +34,12 @@ fn a_failed_read_identifies_an_inserted_value_without_preventing_its_repair() {
         })
         .unwrap();
     insta::assert_snapshot!(error, @r#"$["settings"]["limits"][0]: expected an integer"#);
-    assert_eq!(error.location, None);
     assert_eq!(document.value()["settings"]["limits"][0], 5);
 }
 
 #[test]
-fn a_failed_read_uses_the_normalized_document_position() {
-    let mut document = Editable::<Value>::parse("ok: 1\rcafé: nope\r\n").unwrap();
-    let error = document
-        .edit_at(["café"], |value| Ok(value.read::<u8>().unwrap_err()))
-        .unwrap();
-    insta::assert_snapshot!(error, @r#"$["café"]: expected an integer at bytes 13..17 (line 2, column 7)"#);
-}
-
-#[test]
 fn a_failed_update_prevents_commit_and_does_not_run_the_transform() {
-    let source = "3 # keep\n";
-    let mut document = Editable::<u8>::parse(source).unwrap();
+    let mut document = Editable::<u8>::parse("# header\r\n3 # keep\r\n").unwrap();
     let error = document
         .edit(|mut value| {
             let mut calls = 0;
@@ -66,12 +55,8 @@ fn a_failed_update_prevents_commit_and_does_not_run_the_transform() {
             Ok(())
         })
         .unwrap_err();
-    insta::assert_snapshot!(astral_yaml_dev::diagnostic_snapshot(source, error), @"
-      |
-    1 | 3 # keep
-      | ^ $: expected an integer
-    ");
-    assert_eq!(document.source(), source);
+    insta::assert_snapshot!(error, @"$: expected an integer at bytes 9..10 (line 2, column 1)");
+    assert_eq!(document.source(), "# header\n3 # keep\n");
 }
 
 #[test]

@@ -77,12 +77,6 @@ def test_loads_reports_byte_offsets_in_utf16() -> None:
     )
 
 
-def test_loads_reports_utf16_syntax_error_after_a_non_bmp_character() -> None:
-    assert _loads_error("# first\r\n[🌍".encode("utf-16-le")) == snapshot(
-        "expected ',' or ']' at bytes 24..24 (line 2, column 3)"
-    )
-
-
 def test_unpaired_surrogate() -> None:
     with pytest.raises(yaml.YAMLError, match="surrogates"):
         yaml.loads("\ud800")
@@ -150,9 +144,9 @@ def _loads_all_error(data: str | bytes) -> str:
     return str(exc.value)
 
 
-def test_loads_all_reports_syntax_error_in_second_document() -> None:
-    assert _loads_all_error("--- 0\n--- [\n") == snapshot(
-        "unterminated flow sequence at bytes 12..12 (line 3, column 1)"
+def test_loads_all_reports_syntax_error_in_second_utf16_document() -> None:
+    assert _loads_all_error("--- 0\r\n--- [🌍".encode("utf-16-le")) == snapshot(
+        "expected ',' or ']' at bytes 28..28 (line 2, column 7)"
     )
 
 
