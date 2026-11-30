@@ -363,6 +363,21 @@ fn mixed_enums_buffer_tags_only_when_opted_in() {
 }
 
 #[test]
+fn mixed_enums_cannot_serialize_some_with_a_null_spelling() {
+    #[derive(Debug, PartialEq, Deserialize, Serialize)]
+    enum Mixed {
+        Maybe(Option<String>),
+        #[serde(untagged)]
+        Number(u32),
+    }
+
+    let value = from_tag::<Mixed>("!Maybe 'null'").unwrap();
+    assert_eq!(value, Mixed::Maybe(Some("null".into())));
+    let error = to_string(&YamlTag(value)).unwrap_err();
+    insta::assert_snapshot!(error, @"Some payload would resolve to null under its YAML tag");
+}
+
+#[test]
 fn adapter_scope_survives_transparent_wrappers_but_stops_at_children() {
     #[derive(Debug, PartialEq, Deserialize, Serialize)]
     enum Outer {

@@ -3,7 +3,7 @@
 
 use super::view::Syntax;
 use super::{Comment, CommentPosition, DocumentSyntax, Node, NodeKind, emit};
-use crate::ser::INSERTED_BYTE_LIMIT;
+use crate::ser::{Fragment, INSERTED_BYTE_LIMIT};
 use astral_yaml::comments::CommentPlacement;
 use astral_yaml::{Budget, CollectionStyle, Error, NodeId, ParseOptions, ScalarStyle, Span};
 use std::collections::HashMap;
@@ -16,6 +16,8 @@ struct Membership {
     parent: Option<NodeId>,
     is_key: bool,
     requested_style: bool,
+    // This transaction serialized the tag for an enum variant.
+    enum_variant: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -27,13 +29,14 @@ struct Slot {
 }
 
 impl Slot {
-    fn live(node: Node<Option<Span>>, parent: Option<NodeId>) -> Self {
+    fn live(node: Node<Option<Span>>, parent: Option<NodeId>, enum_variant: bool) -> Self {
         Self {
             node,
             membership: Some(Membership {
                 parent,
                 is_key: false,
                 requested_style: false,
+                enum_variant,
             }),
         }
     }
@@ -65,6 +68,7 @@ pub(super) struct Candidate {
 struct SerializedValue<'source> {
     root: NodeId,
     nodes: Vec<astral_yaml::Node<'source>>,
+    enum_tags: &'source [usize],
 }
 
 impl From<&DocumentSyntax> for Draft {
@@ -81,7 +85,7 @@ impl From<&DocumentSyntax> for Draft {
                     if let Some(style) = empty_collection_style(&mut node.kind) {
                         *style = CollectionStyle::Block;
                     }
-                    Slot::live(node.map_locations(Some), None)
+                    Slot::live(node.map_locations(Some), None, false)
                 })
                 .collect(),
             root: document.root,
@@ -166,10 +170,11 @@ impl Draft {
 
     fn parse_value<'source>(
         &mut self,
-        yaml: &'source str,
+        fragment: &'source Fragment<'_>,
         parent: Option<NodeId>,
         available: usize,
     ) -> Result<SerializedValue<'source>, Error> {
+        let yaml = fragment.yaml.as_ref();
         self.introduce(yaml.len())?;
         let mut depth = 0;
         let mut ancestor = parent;
@@ -189,6 +194,7 @@ impl Draft {
         Ok(SerializedValue {
             root,
             nodes: stream.into_nodes(),
+            enum_tags: &fragment.enum_tags,
         })
     }
 
@@ -231,6 +237,7 @@ impl Draft {
         let SerializedValue {
             root: value_root,
             mut nodes,
+            enum_tags,
         } = value;
         let next = self.slots.len();
         let (root, offset, generated) = match destination {
@@ -241,7 +248,11 @@ impl Draft {
         let map = |id: NodeId| {
             NodeId::from_index(offset + id.index() - usize::from(id.index() > value_root.index()))
         };
-        let relocate = |parsed| {
+        let relocate = |parsed: astral_yaml::Node<'_>| {
+            let variant = parsed
+                .tag
+                .as_ref()
+                .is_some_and(|tag| enum_tags.binary_search(&tag.span.start()).is_ok());
             let mut node = Node::from_parsed(parsed).map_locations(|_| None);
             node.kind.remap_children(map);
             // Serde serializes every collection in flow style. Prefer block for each
@@ -252,18 +263,16 @@ impl Draft {
             {
                 *style = CollectionStyle::Block;
             }
-            node
+            (node, variant)
         };
-        let mut node = relocate(nodes.remove(value_root.index()));
+        let (mut node, variant) = relocate(nodes.remove(value_root.index()));
         if let Destination::Insert(parent) = destination {
-            self.slots.push(Slot::live(node, Some(parent)));
+            self.slots.push(Slot::live(node, Some(parent), variant));
         } else {
-            let requested = if generated {
-                self.preserve_style(root, &mut node)?
-            } else {
-                false
-            };
-            self.membership_mut(root).requested_style = requested;
+            let requested = generated && self.preserve_style(root, &mut node, variant)?;
+            let membership = self.membership_mut(root);
+            membership.requested_style = requested;
+            membership.enum_variant = variant;
             let old = &mut self.slots[root.index()].node;
             node.anchor = old.anchor.take();
             node.comments = std::mem::take(&mut old.comments);
@@ -271,8 +280,9 @@ impl Draft {
             node.span = old.span;
             *old = node;
         }
-        for node in nodes {
-            self.slots.push(Slot::live(relocate(node), None));
+        for parsed in nodes {
+            let (node, variant) = relocate(parsed);
+            self.slots.push(Slot::live(node, None, variant));
         }
         self.link_children(root, generated);
         for index in offset..self.slots.len() {
@@ -286,6 +296,7 @@ impl Draft {
         &self,
         id: NodeId,
         replacement: &mut Node<Option<Span>>,
+        variant: bool,
     ) -> Result<bool, Error> {
         let membership = self.membership(id);
         if membership.is_key {
@@ -301,11 +312,13 @@ impl Draft {
                 NodeKind::Scalar { value, style },
             ) => {
                 // Serde can buffer a local enum variant as an untagged value.
-                // For a new payload, preserve its implicit type by default.
+                // An enum can switch between 42 and "42" without changing the
+                // tag or text. In Value, the same tag and text mean an identity edit.
                 let resolution_tag = replacement.tag.as_deref().filter(|&tag| {
-                    membership.requested_style
-                        || crate::with::yaml_tag::local_name(tag).is_none()
-                        || (old.tag() == Some(tag) && old_value == value)
+                    !variant
+                        && (membership.requested_style
+                            || crate::with::yaml_tag::local_name(tag).is_none()
+                            || (old.tag() == Some(tag) && old_value == value))
                 });
                 if !emit::same_scalar_type(value, resolution_tag, *previous, *style) {
                     if membership.requested_style {
@@ -353,14 +366,15 @@ impl Draft {
         }
     }
 
-    pub(super) fn replace(
+    pub(super) fn replace<'a>(
         &mut self,
         id: NodeId,
-        yaml: &str,
+        yaml: impl Into<Fragment<'a>>,
         style: ReplacementStyle,
     ) -> Result<(), Error> {
         let parent = self.parent(id);
-        let document = self.parse_value(yaml, parent, self.available() + 1)?;
+        let fragment = yaml.into();
+        let document = self.parse_value(&fragment, parent, self.available() + 1)?;
         self.charge(1)?;
         let mut children = Vec::new();
         self.node(id).kind.append_children_to(&mut children);
@@ -390,11 +404,11 @@ impl Draft {
         }
     }
 
-    pub(super) fn insert_item(
+    pub(super) fn insert_item<'a>(
         &mut self,
         id: NodeId,
         index: usize,
-        yaml: &str,
+        yaml: impl Into<Fragment<'a>>,
     ) -> Result<NodeId, Error> {
         let items = self.sequence_items_mut(id)?;
         if index > items.len() {
@@ -403,7 +417,8 @@ impl Draft {
         let shifted = items.len() - index;
         self.charge(shifted)?;
 
-        let document = self.parse_value(yaml, Some(id), self.available())?;
+        let fragment = yaml.into();
+        let document = self.parse_value(&fragment, Some(id), self.available())?;
         let child = self.attach(document, Destination::Insert(id))?;
         self.sequence_items_mut(id)?.insert(index, child);
         Ok(child)
@@ -427,12 +442,12 @@ impl Draft {
         Ok(())
     }
 
-    pub(super) fn insert_entry(
+    pub(super) fn insert_entry<'a>(
         &mut self,
         id: NodeId,
         index: usize,
         key: &str,
-        value: &str,
+        value: impl Into<Fragment<'a>>,
     ) -> Result<(NodeId, NodeId), Error> {
         let entries = self.mapping_entries_mut(id)?;
         if index > entries.len() {
@@ -443,9 +458,11 @@ impl Draft {
 
         // Parse the key and value before attaching either one. Failed parsing cannot
         // leave a live key without an entry owning it.
-        let key = self.parse_value(key, Some(id), self.available())?;
+        let key_fragment = key.into();
+        let key = self.parse_value(&key_fragment, Some(id), self.available())?;
+        let value_fragment = value.into();
         let value = self.parse_value(
-            value,
+            &value_fragment,
             Some(id),
             self.available().saturating_sub(key.nodes.len()),
         )?;
@@ -474,6 +491,7 @@ impl Draft {
     }
 
     pub(super) fn set_scalar_style(&mut self, id: NodeId, style: ScalarStyle) -> Result<(), Error> {
+        let variant = self.membership(id).enum_variant;
         let node = &mut self.slots[id.index()].node;
         let NodeKind::Scalar {
             value,
@@ -482,7 +500,8 @@ impl Draft {
         else {
             return Err(self.error("expected a scalar"));
         };
-        if !emit::same_scalar_type(value, node.tag.as_deref(), *current, style) {
+        let resolution_tag = node.tag.as_deref().filter(|_| !variant);
+        if !emit::same_scalar_type(value, resolution_tag, *current, style) {
             return Err(self.error("requested style changes the scalar type"));
         }
         *current = style;

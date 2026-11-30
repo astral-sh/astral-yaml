@@ -40,6 +40,11 @@
 //! [`crate::Spanned`] and [`crate::Tagged`] cannot recover metadata inside
 //! the buffer.
 //!
+//! A mixed enum with a `Maybe(Option<String>)` variant can read `!Maybe "null"`
+//! as `Maybe(Some("null"))`. The serializer rejects `Some` containing a null
+//! spelling because Serde doesn't tell it which enums are buffered on read.
+//! Use `Maybe { value: Option<String> }` to preserve both `None` and `Some("null")`.
+//!
 //! Emitting tags requires this crate's serializer. The adapter interprets local
 //! tags when decoding YAML source. When decoding from a [`crate::Value`], use
 //! [`crate::Tagged`] to access the tag and payload.

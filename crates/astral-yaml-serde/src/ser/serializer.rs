@@ -36,19 +36,50 @@ const EXPLICIT_KEY: &str = "? ";
 /// or a resource limit is exceeded.
 #[inline]
 pub fn to_string<T: Serialize + ?Sized>(value: &T) -> Result<String> {
-    Serializer::serialize_document(value, String::new())
+    let mut serializer = Serializer::new(String::new());
+    value.serialize(&mut serializer)?;
+    serializer.finish()
+}
+
+/// A serialized edit and the byte positions of tags emitted for enum variants.
+/// Tags emitted by `Tagged` and `Value` carry data and are omitted.
+#[cfg(feature = "editable")]
+#[derive(Debug)]
+pub(crate) struct Fragment<'a> {
+    pub(crate) yaml: std::borrow::Cow<'a, str>,
+    pub(crate) enum_tags: Vec<usize>,
 }
 
 #[cfg(feature = "editable")]
-pub(crate) fn to_string_with_limit<T: Serialize + ?Sized>(
+impl<'a> From<&'a str> for Fragment<'a> {
+    fn from(yaml: &'a str) -> Self {
+        Self {
+            yaml: yaml.into(),
+            enum_tags: Vec::new(),
+        }
+    }
+}
+
+#[cfg(feature = "editable")]
+pub(crate) fn serialize_fragment<T: Serialize + ?Sized>(
     value: &T,
     limit: usize,
     span: Span,
-) -> Result<String> {
+) -> Result<Fragment<'static>> {
     let on_limit = || Error::at(INSERTED_BYTE_LIMIT, span);
     // The fragment includes the newline after the serialized value.
     let limit = limit.checked_sub(1).ok_or_else(on_limit)?;
-    Serializer::serialize_document(value, LimitedWriter::new(limit, on_limit))
+    let mut serializer = Serializer::new(LimitedWriter::new(limit, on_limit));
+    serializer.enum_tags = Some(Vec::new());
+    value.serialize(&mut serializer)?;
+    let enum_tags = serializer
+        .enum_tags
+        .take()
+        .expect("fragment tracks enum tags");
+    Ok(Fragment {
+        yaml: serializer.finish()?.into(),
+        enum_tags,
+    })
 }
 
 #[cfg(feature = "editable")]
@@ -63,6 +94,8 @@ struct Serializer<O> {
     depth: usize,
     pending_tag: Option<tag::Constraint>,
     yaml_tag: bool,
+    #[cfg(feature = "editable")]
+    enum_tags: Option<Vec<usize>>,
     keys: keys::Keys,
 }
 
@@ -74,17 +107,21 @@ enum Collection {
 
 impl<O: FlowWrite<Error>> Serializer<O> {
     #[inline]
-    fn serialize_document<T: Serialize + ?Sized>(value: &T, output: O) -> Result<String> {
-        let mut serializer = Self {
+    fn new(output: O) -> Self {
+        Self {
             output,
             depth: 0,
             pending_tag: None,
             yaml_tag: false,
+            #[cfg(feature = "editable")]
+            enum_tags: None,
             keys: keys::Keys::default(),
-        };
+        }
+    }
 
-        value.serialize(&mut serializer)?;
-        let mut output = serializer.output.finish()?;
+    #[inline]
+    fn finish(self) -> Result<String> {
+        let mut output = self.output.finish()?;
         output.push('\n');
         Ok(output)
     }
@@ -247,6 +284,10 @@ impl<O: FlowWrite<Error>> Serializer<O> {
         self.require_untagged()?;
         self.output.check(variant.len().saturating_add(1))?;
         let tag = tag::Tag::parse(&format!("!{variant}"), &mut self.output)?;
+        #[cfg(feature = "editable")]
+        if let Some(tags) = &mut self.enum_tags {
+            tags.push(self.output.as_ref().len());
+        }
         self.write_tag(tag)
     }
 }
@@ -641,7 +682,7 @@ structure!(SerializeStructVariant);
 
 #[cfg(all(test, feature = "editable"))]
 mod tests {
-    use super::{INSERTED_BYTE_LIMIT, Span, quote_with_limit, to_string, to_string_with_limit};
+    use super::{INSERTED_BYTE_LIMIT, Span, quote_with_limit, serialize_fragment, to_string};
     use crate::Tagged;
     use serde::{Serialize, Serializer};
     use std::cell::Cell;
@@ -660,10 +701,12 @@ mod tests {
         let expected = to_string(value).unwrap();
         let span = Span::new(0, 0).unwrap();
         assert_eq!(
-            to_string_with_limit(value, expected.len(), span).unwrap(),
+            serialize_fragment(value, expected.len(), span)
+                .unwrap()
+                .yaml,
             expected
         );
-        let error = to_string_with_limit(value, expected.len() - 1, span).unwrap_err();
+        let error = serialize_fragment(value, expected.len() - 1, span).unwrap_err();
         assert_eq!(error.message, INSERTED_BYTE_LIMIT);
     }
 
@@ -712,7 +755,7 @@ mod tests {
             swallow_error,
         });
         let span = Span::new(0, 0).unwrap();
-        let error = to_string_with_limit(&value, 9, span).unwrap_err();
+        let error = serialize_fragment(&value, 9, span).unwrap_err();
         assert_eq!(error.message, INSERTED_BYTE_LIMIT);
         assert_eq!(writes.get(), 2);
     }
@@ -723,7 +766,10 @@ mod tests {
         let value = Formatted("é\n");
         let span = Span::new(0, 0).unwrap();
         assert_eq!(to_string(&value).unwrap(), "\"é\\n\"\n");
-        assert_eq!(to_string_with_limit(&value, 7, span).unwrap(), "\"é\\n\"\n");
+        assert_eq!(
+            serialize_fragment(&value, 7, span).unwrap().yaml,
+            "\"é\\n\"\n"
+        );
     }
 
     #[test]
@@ -736,7 +782,9 @@ mod tests {
         let span = Span::new(0, 0).unwrap();
         let expected = format!("\"{}\"\n", "text".repeat(100));
         assert_eq!(
-            to_string_with_limit(&value, expected.len(), span).unwrap(),
+            serialize_fragment(&value, expected.len(), span)
+                .unwrap()
+                .yaml,
             expected
         );
         assert_eq!(writes.get(), 100);
@@ -755,7 +803,7 @@ mod tests {
         let span = Span::new(0, 0).unwrap();
         let error = to_string(&Formatted(Broken)).unwrap_err();
         assert_eq!(error.message, "display formatting failed");
-        let limited = to_string_with_limit(&Formatted(Broken), 10, span).unwrap_err();
+        let limited = serialize_fragment(&Formatted(Broken), 10, span).unwrap_err();
         assert_eq!(limited, error);
     }
 }

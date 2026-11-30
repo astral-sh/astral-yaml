@@ -505,7 +505,7 @@ fn multiline_edits_budget_continuation_indentation(header: &str, line: &str) {
         document
             .edit_syntax(|e| {
                 let key = e.entry_ids(e.root())?[0].1;
-                e.replace_preserving_style(key, &fragment)
+                e.replace_preserving_style(key, fragment.as_str())
             })
             .unwrap_err()
             .message,

@@ -25,6 +25,11 @@ read as `None`. Quoting does not change the meaning of a directly typed
 scalar with an application tag. The serializer rejects `Some("null")`
 under that tag because it would read back as `None`.
 
+With `with::yaml_tag`, a mixed enum with a `Maybe(Option<String>)` variant
+can read `!Maybe "null"` as `Maybe(Some("null"))`. Serde doesn't tell the
+serializer which enums it buffers on read, so the serializer still rejects
+`Some` containing a null spelling.
+
 If the whole tagged value is optional, use `Option<Tagged<String>>`.
 Then `null` means `None` and `!Text "null"` carries the string `"null"`.
 If the tag must always be present, put the optional field in a mapping.
