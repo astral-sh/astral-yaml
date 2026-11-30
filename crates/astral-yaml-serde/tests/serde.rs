@@ -803,17 +803,26 @@ fn serialization_recursion_limit() {
 #[test_case("1", "1.0", false)]
 #[test_case("'null'", "null", false)]
 fn serialization_rejects_duplicate_mapping_keys(left: &str, right: &str, duplicate: bool) {
+    // Feed repeated keys directly to the serializer.
+    struct Entries(Vec<(Value, Value)>);
+
+    impl Serialize for Entries {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_map(self.0.iter().map(|(key, value)| (key, value)))
+        }
+    }
+
     let key = |source| from_str::<Value>(source).unwrap();
     for preceding in [0, 30, 31] {
-        let mut entries: Mapping = (0..preceding)
+        let mut entries: Vec<_> = (0..preceding)
             .map(|index| (Value::String(format!("prefix-{index}")), Value::Null))
             .collect();
         entries.extend([
             (key(left), Value::Integer(1)),
             (key(right), Value::Integer(2)),
         ]);
-        let value = Value::Mapping(entries);
-        let result = to_string(&value);
+        let entries = Entries(entries);
+        let result = to_string(&entries);
         if duplicate {
             assert_eq!(
                 result.unwrap_err().message,
@@ -822,7 +831,7 @@ fn serialization_rejects_duplicate_mapping_keys(left: &str, right: &str, duplica
             );
         } else {
             let source = result.unwrap();
-            assert_eq!(from_str::<Value>(&source).unwrap(), value);
+            assert_eq!(from_str::<Mapping>(&source).unwrap(), entries.0.into());
         }
     }
 }
@@ -836,12 +845,12 @@ fn serialized_mapping_keys_are_scoped_to_each_mapping(width: usize) {
     let mut entries: Mapping = (0..width)
         .map(|index| (Value::String(format!("shared-{index:03}")), Value::Null))
         .collect();
-    entries.push((Value::Unsigned(1), Value::Null));
+    entries.insert(Value::Unsigned(1), Value::Null);
     let child = Value::Mapping(entries.clone());
-    entries.push((
+    entries.insert(
         Value::String("children".into()),
         Value::Sequence(vec![child.clone(), child]),
-    ));
+    );
     let parent = Value::Mapping(entries);
 
     // Reuse key storage after both nested and sibling mappings close.

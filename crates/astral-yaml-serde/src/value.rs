@@ -3,9 +3,11 @@ use serde::de::{EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor};
 use serde::ser;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::mem::discriminant;
 
 mod de;
-mod mapping;
+pub mod mapping;
 
 pub use mapping::Mapping;
 
@@ -16,8 +18,8 @@ pub(crate) const NAME: &str = "$astral_yaml::Value";
 /// Pass `&Value` to [`Deserialize::deserialize`] to decode a Rust type from the
 /// stored values, with borrowing supported. The tree lacks original scalar
 /// spellings and source metadata. Ordinary enums use string names and
-/// single-entry mappings. Mapping entries are passed to the destination in
-/// order, including duplicates in manually built values.
+/// single-entry mappings. Enable `preserve_order` to pass mapping entries
+/// to the destination in insertion order.
 ///
 /// Deserializing from `&Value` enforces the document deserializer's
 /// [depth limit](crate::DeserializationPolicy) without imposing a work budget.
@@ -64,9 +66,7 @@ pub enum Value {
     String(String),
     /// An ordered sequence of values.
     Sequence(Vec<Self>),
-    /// Mapping entries in input order. Both keys and values can be any YAML value.
-    ///
-    /// YAML serialization rejects duplicate keys.
+    /// A mapping whose keys and values can be any YAML value.
     Mapping(Mapping),
     /// A value with an explicit application tag.
     ///
@@ -184,6 +184,40 @@ impl PartialEq for Value {
 }
 
 impl Eq for Value {}
+
+impl Hash for Value {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // Nonnegative signed integers compare equal to their unsigned counterparts.
+        if let Self::Integer(value) = self
+            && let Ok(unsigned) = u128::try_from(*value)
+        {
+            Self::Unsigned(unsigned).hash(state);
+            return;
+        }
+
+        discriminant(self).hash(state);
+        match self {
+            Self::Null => {}
+            Self::Bool(value) => value.hash(state),
+            Self::Integer(value) => value.hash(state),
+            Self::Unsigned(value) => value.hash(state),
+            Self::Float(value) => {
+                let bits = if value.is_nan() {
+                    f64::NAN.to_bits()
+                } else if *value == 0.0 {
+                    0
+                } else {
+                    value.to_bits()
+                };
+                bits.hash(state);
+            }
+            Self::String(value) => value.hash(state),
+            Self::Sequence(items) => items.hash(state),
+            Self::Mapping(entries) => entries.hash(state),
+            Self::Tagged(tagged) => tagged.hash(state),
+        }
+    }
+}
 
 fn serialize_tagged<S: Serializer>(
     tagged: &Tagged<Value>,

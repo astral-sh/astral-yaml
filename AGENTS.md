@@ -3,7 +3,8 @@
 - The YAML parser should be resilient to malformed and invalid inputs.
 
 - Runtime dependencies are limited to `memchr` in the core parser, and
-  `astral-yaml`, `serde`, and `memchr` in `astral-yaml-serde`.
+  `astral-yaml`, `serde`, and `memchr` in `astral-yaml-serde`. The optional
+  `preserve_order` feature in `astral-yaml-serde` also uses `indexmap`.
 
 - All library code should be 100% safe Rust, with no use of `unsafe` whatsoever.
 

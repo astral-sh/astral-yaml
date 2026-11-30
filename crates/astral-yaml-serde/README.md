@@ -27,6 +27,9 @@ See the [documentation] for more information.
 
 ## Features
 
+Enable `preserve_order` to iterate and serialize `Mapping` and `Value::Mapping`
+entries in insertion order. The default order is unspecified.
+
 astral-yaml-serde provides a few useful adapter types. Given
 `T: Deserialize`:
 
