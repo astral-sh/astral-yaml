@@ -64,6 +64,19 @@ This sums `sys.getsizeof` once per distinct object reachable through lists
 and dictionaries, including keys. The corpus total sums these measurements
 per document. The size calculation runs outside the timed region.
 
+CI also runs the astral-yaml `loads` workloads in
+[CodSpeed memory mode](https://codspeed.io/docs/instruments/memory).
+Total allocated bytes and allocation count include temporary allocations
+by the parser and Python. Peak heap measures the most allocated memory
+live at once. The public workload releases each result before loading the
+next document. `test_loads_corpus_retained[public]` keeps all results alive
+through the end of the measurement.
+
+The memory run sets `PYTHONMALLOC=malloc` so CodSpeed can observe small
+Python allocations individually. It disables physical memory tracking.
+For a representative peak RSS comparison, run each build in a fresh process
+with CPython's default allocator.
+
 All loaders receive the original documents. PyYAML and ryaml interpret the uv
 workflow's `on` key as a boolean and expand the Airflow file's `<<` merge keys.
 astral-yaml reads both as strings under the YAML 1.2 core schema.

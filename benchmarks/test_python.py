@@ -1,3 +1,4 @@
+import os
 import sys
 from collections.abc import Callable
 from functools import partial
@@ -164,3 +165,17 @@ def test_load_corpus(
     def read() -> None:
         for source in sources:
             api.load(BytesIO(source))
+
+
+@pytest.mark.skipif(
+    os.getenv("CODSPEED_RUNNER_MODE") != "memory",
+    reason="requires CodSpeed memory mode",
+)
+@pytest.mark.parametrize("corpus_documents", ["public"], indirect=True)
+def test_loads_corpus_retained(
+    benchmark: BenchmarkFixture, corpus_documents: list[str]
+) -> None:
+    @benchmark
+    def read() -> list[object]:
+        # Keep every result alive until CodSpeed stops measuring.
+        return [astral_yaml.loads(source) for source in corpus_documents]
