@@ -3,6 +3,7 @@ use astral_yaml_serde::{
     DeserializationPolicy, Spanned, Tagged, Value, from_str, from_str_with_policy, to_string,
 };
 use serde::Deserialize;
+use std::collections::HashMap;
 use test_case::test_case;
 
 fn roundtrip(source: &str) -> String {
@@ -46,6 +47,17 @@ fn equality_handles_nan_payloads_and_repeated_entries() {
         Value::Mapping(vec![entry.clone(), entry.clone()]),
         Value::Mapping(vec![entry, (Value::Null, Value::Bool(false))]),
     );
+}
+
+// https://yaml.org/spec/1.2.2/#3213-node-comparison
+#[test_case("42", &Value::Integer(42); "integer signedness")]
+#[test_case("-0.0", &Value::Float(0.0); "signed zero")]
+#[test_case(".nan", &Value::Float(-f64::NAN); "nan sign")]
+#[test_case("{a: [true, null], b: -1}", &from_str("{b: -1, a: [true, null]}").unwrap(); "mapping order")]
+#[test_case("!Point [1.5]", &from_str("!Point [1.5]").unwrap(); "tagged sequence")]
+fn hash_maps_find_equivalent_yaml_keys(source: &str, key: &Value) {
+    let map: HashMap<Value, Value> = from_str(&format!("{{? {source}: true}}")).unwrap();
+    assert_eq!(map.get(key), Some(&Value::Bool(true)));
 }
 
 // https://yaml.org/spec/1.2.2/#691-node-tags

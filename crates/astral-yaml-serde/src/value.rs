@@ -3,6 +3,9 @@ use serde::de::{EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor};
 use serde::ser;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
+use std::hash::{BuildHasher, Hash, Hasher, RandomState};
+use std::mem::discriminant;
+use std::sync::LazyLock;
 
 mod de;
 
@@ -199,6 +202,50 @@ impl PartialEq for Value {
 }
 
 impl Eq for Value {}
+
+impl Hash for Value {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // Nonnegative signed integers compare equal to their unsigned counterparts.
+        if let Self::Integer(value) = self
+            && let Ok(unsigned) = u128::try_from(*value)
+        {
+            Self::Unsigned(unsigned).hash(state);
+            return;
+        }
+
+        discriminant(self).hash(state);
+        match self {
+            Self::Null => {}
+            Self::Bool(value) => value.hash(state),
+            Self::Integer(value) => value.hash(state),
+            Self::Unsigned(value) => value.hash(state),
+            Self::Float(value) => {
+                let bits = if value.is_nan() {
+                    f64::NAN.to_bits()
+                } else if *value == 0.0 {
+                    0
+                } else {
+                    value.to_bits()
+                };
+                bits.hash(state);
+            }
+            Self::String(value) => value.hash(state),
+            Self::Sequence(items) => items.hash(state),
+            Self::Mapping(entries) => {
+                // Hash each pair with the same seed across mappings. Addition makes
+                // the result independent of the order in which entries are visited.
+                static ENTRIES: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+                let mut sum = 0u64;
+                for entry in entries {
+                    sum = sum.wrapping_add(ENTRIES.hash_one(entry));
+                }
+                entries.len().hash(state);
+                sum.hash(state);
+            }
+            Self::Tagged(tagged) => tagged.hash(state),
+        }
+    }
+}
 
 fn serialize_mapping<S: Serializer>(
     entries: &[(Value, Value)],
