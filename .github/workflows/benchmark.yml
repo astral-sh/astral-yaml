@@ -90,7 +90,17 @@ jobs:
         uses: CodSpeedHQ/action@af75f77f17a054769abefaa42fe8dc2975469b5f # v5.6.3
         with:
           mode: simulation
-          run: .venv/bin/pytest benchmarks --codspeed -m "$BENCHMARK_MARKER"
+          run: .venv/bin/pytest benchmarks --codspeed -s -m "$BENCHMARK_MARKER"
+
+      - name: Measure Python loader allocations
+        if: env.BENCHMARK_GROUP == 'dev'
+        uses: CodSpeedHQ/action@af75f77f17a054769abefaa42fe8dc2975469b5f # v5.6.3
+        env:
+          PYTHONMALLOC: malloc
+        with:
+          mode: memory
+          disable-memory-track-physical: true
+          run: .venv/bin/pytest benchmarks --codspeed -s -m 'not compare' -k test_loads_corpus
 
   python-compare:
     name: CodSpeed (Python comparisons)

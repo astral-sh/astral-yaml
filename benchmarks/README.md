@@ -31,14 +31,14 @@ measure elapsed time and are not directly comparable to CodSpeed's simulation.
 Run the Python benchmarks locally with a release build of the extension:
 
 ```sh
-uv run --locked --python 3.14 --no-editable pytest benchmarks --codspeed -m 'not compare'
+uv run --locked --python 3.14 --no-editable pytest benchmarks --codspeed -s -m 'not compare'
 ```
 
 Run [ryaml](https://github.com/emmatyping/ryaml) and both the pure-Python and
 LibYAML versions of PyYAML's safe loader and dumper in a separate process:
 
 ```sh
-uv run --locked --python 3.14 --no-editable --group compare pytest benchmarks --codspeed -m compare
+uv run --locked --python 3.14 --no-editable --group compare pytest benchmarks --codspeed -s -m compare
 ```
 
 In CI, the `benchmarks:compare` label adds a separate job for these libraries.
@@ -51,6 +51,31 @@ Each public API is measured on a small configuration, the uv CI workflow, and
 the Airflow Compose file, which uses anchors and aliases. `loads` reads text and
 `load` reads a fresh binary stream. The dump benchmarks start from Python
 objects constructed before timing. `dump` writes to a fresh text stream.
+
+The loaders also read sequences of mappings with repeated or unique strings.
+Two cases vary the values and repeat a field name, either from the start or
+after a prefix of distinct keys. The corpus benchmarks load every fixture
+listed in [python-corpus.txt](python-corpus.txt). Each loader must accept
+every listed document.
+
+With `-s`, pytest prints the retained size in bytes for the synthetic and
+public `loads` workloads.
+This sums `sys.getsizeof` once per distinct object reachable through lists
+and dictionaries, including keys. The corpus total sums these measurements
+per document. The size calculation runs outside the timed region.
+
+CI also runs the astral-yaml `loads` workloads in
+[CodSpeed memory mode](https://codspeed.io/docs/instruments/memory).
+Total allocated bytes and allocation count include temporary allocations
+by the parser and Python. Peak heap measures the most allocated memory
+live at once. The public workload releases each result before loading the
+next document. `test_loads_corpus_retained[public]` keeps all results alive
+through the end of the measurement.
+
+The memory run sets `PYTHONMALLOC=malloc` so CodSpeed can observe small
+Python allocations individually. It disables physical memory tracking.
+For a representative peak RSS comparison, run each build in a fresh process
+with CPython's default allocator.
 
 All loaders receive the original documents. PyYAML and ryaml interpret the uv
 workflow's `on` key as a boolean and expand the Airflow file's `<<` merge keys.
