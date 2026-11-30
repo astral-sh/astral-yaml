@@ -47,6 +47,7 @@ fn numeric_key_work_budget(source: &str, minimum_budget: usize) {
                 stream: &stream,
                 encoded: None,
                 anchors: std::collections::HashMap::new(),
+                strings: std::collections::HashMap::new(),
                 key_work: Budget::new(budget),
             }
             .value(stream.documents()[0].root)
@@ -70,6 +71,7 @@ fn numeric_key_work_budget_spans_documents() {
                 stream: &stream,
                 encoded: None,
                 anchors: std::collections::HashMap::new(),
+                strings: std::collections::HashMap::new(),
                 key_work: Budget::new(budget),
             }
             .all()

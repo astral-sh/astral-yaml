@@ -50,10 +50,25 @@ def api(request: pytest.FixtureRequest) -> YamlAPI:
     return YamlAPI(load, load, dump, dump)
 
 
-@pytest.fixture(params=["small-config", "uv-ci", "airflow-compose"])
+@pytest.fixture(
+    params=[
+        "small-config",
+        "uv-ci",
+        "airflow-compose",
+        "repeated-strings",
+        "unique-strings",
+    ]
+)
 def document(request: pytest.FixtureRequest) -> str:
     if request.param == "small-config":
         return "name: café\nports: [8000, 8443]\nratio: 0.75\nenabled: true\n"
+    if request.param in {"repeated-strings", "unique-strings"}:
+        unique = request.param == "unique-strings"
+        return "\n".join(
+            f"- {{record-name{'-' + str(i) if unique else ''}: "
+            f"record-value{'-' + str(i) if unique else ''}}}"
+            for i in range(1000)
+        )
     fixtures = Path(__file__).resolve().parents[1] / "fixtures" / "real-world"
     return (fixtures / f"{request.param}.yaml").read_text(encoding="utf-8")
 
