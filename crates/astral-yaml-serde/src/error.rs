@@ -91,7 +91,7 @@ impl fmt::Debug for Error {
             .field("message", &self.message)
             .field("path", &self.path)
             .field("location", &self.location)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
