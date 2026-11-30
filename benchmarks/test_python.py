@@ -9,6 +9,10 @@ import astral_yaml
 import pytest
 from pytest_codspeed import BenchmarkFixture
 
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "real-world"
+DOCUMENTS = ["small-config", "uv-ci", "airflow-compose"]
+STRING_CASES = ["repeated-strings", "unique-strings", "repeated-keys", "late-keys"]
+
 
 def retained_bytes(value: object) -> int:
     seen: set[int] = set()
@@ -81,35 +85,45 @@ def api(request: pytest.FixtureRequest) -> YamlAPI:
     return YamlAPI(load, load, dump, dump)
 
 
-@pytest.fixture(
-    params=[
-        "small-config",
-        "uv-ci",
-        "airflow-compose",
-        "repeated-strings",
-        "unique-strings",
-    ]
-)
-def document(request: pytest.FixtureRequest) -> str:
-    if request.param == "small-config":
+def read_document(name: str) -> str:
+    if name == "small-config":
         return "name: café\nports: [8000, 8443]\nratio: 0.75\nenabled: true\n"
-    if request.param in {"repeated-strings", "unique-strings"}:
-        unique = request.param == "unique-strings"
-        return "\n".join(
-            f"- {{record-name{'-' + str(i) if unique else ''}: "
-            f"record-value{'-' + str(i) if unique else ''}}}"
-            for i in range(1000)
-        )
-    fixtures = Path(__file__).resolve().parents[1] / "fixtures" / "real-world"
-    return (fixtures / f"{request.param}.yaml").read_text(encoding="utf-8")
+    return (FIXTURES / f"{name}.yaml").read_text(encoding="utf-8")
 
 
-def test_loads(benchmark: BenchmarkFixture, document: str, api: YamlAPI) -> None:
-    benchmark(api.loads, document)
+@pytest.fixture(params=DOCUMENTS)
+def document(request: pytest.FixtureRequest) -> str:
+    return read_document(request.param)
 
 
-def test_load(benchmark: BenchmarkFixture, document: str, api: YamlAPI) -> None:
-    source = document.encode()
+@pytest.fixture(params=DOCUMENTS + STRING_CASES)
+def load_document(request: pytest.FixtureRequest) -> str:
+    name = request.param
+    if name in DOCUMENTS:
+        return read_document(name)
+
+    records = []
+    for i in range(1000):
+        unique_key = name == "unique-strings" or (name == "late-keys" and i < 128)
+        key = f"record-name-{i}" if unique_key else "record-name"
+        value = "record-value" if name == "repeated-strings" else f"record-value-{i}"
+        records.append(f"- {{{key}: {value}}}")
+    return "\n".join(records)
+
+
+def test_loads(
+    benchmark: BenchmarkFixture,
+    load_document: str,
+    api: YamlAPI,
+    request: pytest.FixtureRequest,
+) -> None:
+    benchmark(api.loads, load_document)
+    size = retained_bytes(api.loads(load_document))
+    print(f"{request.node.name} retained {size} bytes")
+
+
+def test_load(benchmark: BenchmarkFixture, load_document: str, api: YamlAPI) -> None:
+    source = load_document.encode()
 
     @benchmark
     def read() -> None:
@@ -127,3 +141,36 @@ def test_dump(benchmark: BenchmarkFixture, document: str, api: YamlAPI) -> None:
     @benchmark
     def write() -> None:
         api.dump(value, StringIO())
+
+
+@pytest.fixture(scope="module")
+def corpus_documents() -> list[str]:
+    manifest = Path(__file__).with_name("python-corpus.txt")
+    names = manifest.read_text(encoding="utf-8").splitlines()
+    return [(FIXTURES / name).read_bytes().decode() for name in names]
+
+
+def test_loads_corpus(
+    benchmark: BenchmarkFixture,
+    corpus_documents: list[str],
+    api: YamlAPI,
+    request: pytest.FixtureRequest,
+) -> None:
+    @benchmark
+    def read() -> None:
+        for source in corpus_documents:
+            api.loads(source)
+
+    size = sum(retained_bytes(api.loads(source)) for source in corpus_documents)
+    print(f"{request.node.name} retained {size} bytes")
+
+
+def test_load_corpus(
+    benchmark: BenchmarkFixture, corpus_documents: list[str], api: YamlAPI
+) -> None:
+    sources = [document.encode() for document in corpus_documents]
+
+    @benchmark
+    def read() -> None:
+        for source in sources:
+            api.load(BytesIO(source))

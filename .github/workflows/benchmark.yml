@@ -90,7 +90,7 @@ jobs:
         uses: CodSpeedHQ/action@af75f77f17a054769abefaa42fe8dc2975469b5f # v5.6.3
         with:
           mode: simulation
-          run: .venv/bin/pytest benchmarks --codspeed -m "$BENCHMARK_MARKER"
+          run: .venv/bin/pytest benchmarks --codspeed -s -m "$BENCHMARK_MARKER"
 
   python-compare:
     name: CodSpeed (Python comparisons)
