@@ -138,22 +138,22 @@ impl<'source> SourceRange<'source> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CHECKPOINT_BYTES, Position};
+    use super::CHECKPOINT_BYTES;
     use crate::parse;
 
     #[test]
     fn checkpoints_preserve_utf8_boundaries_and_crlf() {
-        let text = format!(
-            "# {}é{}\r\nz",
-            "x".repeat(CHECKPOINT_BYTES - 3),
-            "x".repeat(CHECKPOINT_BYTES - 2)
-        );
+        // Put one byte checkpoint inside é and the next between CR and LF.
+        let comment_prefix = "# ";
+        let before_unicode = "x".repeat(CHECKPOINT_BYTES - comment_prefix.len() - 1);
+        let before_crlf = "x".repeat(CHECKPOINT_BYTES - "é".len());
+        let text = format!("{comment_prefix}{before_unicode}é{before_crlf}\r\nz");
         let stream = parse(&text).unwrap();
         let map = stream.source_map();
         for offset in 0..=text.len() + 1 {
             assert_eq!(
                 map.position(offset),
-                Position::from_offset(&text, offset),
+                stream.position(offset),
                 "offset {offset}"
             );
         }

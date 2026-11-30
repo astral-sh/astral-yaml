@@ -41,11 +41,11 @@ fn encodings_and_original_spans(encoding: Encoding, prefix: &str) {
         .chain(stream.comments().iter().map(|c| c.span))
         .chain(stream.byte_order_marks().iter().copied());
     for span in spans {
-        let range = map.range(span).unwrap();
-        let original = range.original_span().unwrap();
+        let decoded_text = span.slice(&text).unwrap();
+        let original = map.range(span).unwrap().original_span().unwrap();
         assert_eq!(
             original.slice_bytes(&bytes).unwrap(),
-            encode(range.text(), encoding)
+            encode(decoded_text, encoding)
         );
     }
 

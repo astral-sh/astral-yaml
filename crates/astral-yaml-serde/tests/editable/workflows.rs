@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use astral_yaml_dev::{diagnostic_snapshot, edit_diff};
+use astral_yaml_dev::{diagnostic_snapshot, edit_diff, span_snapshot};
 use astral_yaml_serde::{Editable, EditableYaml};
 use serde::Deserialize;
 
@@ -152,26 +152,33 @@ fn a_commit_error_identifies_the_alias_use_instead_of_the_edit_path() {
 }
 
 #[test]
-fn a_commit_error_can_point_to_text_in_the_candidate_only() {
-    let source = "ok: 1\n";
-    let mut document = Editable::<BTreeMap<String, u8>>::parse(source).unwrap();
+fn a_rejected_insert_can_be_highlighted_in_the_candidate() {
+    let original = "retries: 3\n";
+    let mut document = Editable::<BTreeMap<String, u8>>::parse(original).unwrap();
     let error = document
         .edit(|root| {
-            root.into_mapping()?.set("extra", "nope")?;
+            root.into_mapping()?.set("timeout", "slow")?;
             Ok(())
         })
         .unwrap_err();
-    insta::assert_snapshot!(error, @r#"$["extra"]: expected an integer at bytes 13..19 (line 2, column 8)"#);
-    let range = error.source_range().unwrap();
-    assert_eq!(range.span().slice(range.source()), Some("\"nope\""));
-    assert_eq!(
-        range.positions().1,
-        astral_yaml::Position {
-            line: 2,
-            column: 14
-        }
+
+    let range = error.source_range().expect("retained candidate");
+    let (start, end) = range.positions();
+    let path = error.path.as_deref().unwrap();
+    let label = format!(
+        "{path}: {} ({}:{}..{}:{})",
+        error.message, start.line, start.column, end.line, end.column
     );
+    insta::assert_snapshot!(span_snapshot(range.source(), [(label, range.span())]), @r#"
+      |
+    1 | retries: 3
+    2 | timeout: "slow"
+      |          ^^^^^^ $["timeout"]: expected an integer (2:10..2:16)
+    "#);
     assert!(range.original_span().is_none());
-    assert_eq!(document.source(), source);
-    assert_eq!(document.value()["ok"], 1);
+    assert_eq!(document.source(), original);
+    assert_eq!(
+        document.value(),
+        &BTreeMap::from([("retries".to_owned(), 3)])
+    );
 }
