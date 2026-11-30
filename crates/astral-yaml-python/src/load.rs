@@ -14,8 +14,8 @@ use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, 
 
 use crate::{YAMLError, unicode_text};
 
-// Bound temporary cache storage even when every string is unique.
-const MAX_CACHED_STRINGS: usize = 128;
+const KEY_SLOTS: usize = 64;
+const MAX_KEY_BYTES: usize = 64;
 
 /// Deserialize a YAML document from text or encoded bytes.
 #[pyfunction]
@@ -160,25 +160,34 @@ fn documents<'py>(
         stream: &stream,
         encoded,
         anchors: HashMap::new(),
-        strings: HashMap::new(),
+        keys: None,
         key_work: Budget::new(ParseOptions::default().max_input_bytes),
     };
     match mode {
         DocumentMode::Single => match stream.documents() {
             [] => Ok(py.None().into_bound(py)),
-            [doc] => loader.value(doc.root),
+            [doc] => loader.value(doc.root, Position::Root),
             [_, second, ..] => Err(located("expected one YAML document", second.span, encoded)),
         },
         DocumentMode::All => Ok(loader.all()?.into_any()),
     }
 }
 
+#[derive(Clone, Copy)]
+enum Position {
+    Root,
+    Child,
+    NestedKey,
+}
+
+type KeyCache<'py, 'a> = [Option<(&'a str, Bound<'py, PyString>)>; KEY_SLOTS];
+
 struct Loader<'py, 'a> {
     py: Python<'py>,
     stream: &'a Stream<'a>,
     encoded: Option<&'a Source<'a>>,
     anchors: HashMap<NodeId, Bound<'py, PyAny>>,
-    strings: HashMap<&'a str, Bound<'py, PyString>>,
+    keys: Option<KeyCache<'py, 'a>>,
     key_work: Budget,
 }
 
@@ -186,9 +195,9 @@ impl<'py, 'a> Loader<'py, 'a> {
     fn all(mut self) -> PyResult<Bound<'py, PyList>> {
         let list = PyList::empty(self.py);
         for doc in self.stream.documents() {
-            list.append(self.value(doc.root)?)?;
+            list.append(self.value(doc.root, Position::Root)?)?;
             self.anchors = HashMap::new();
-            self.strings = HashMap::new();
+            self.keys = None;
         }
         Ok(list)
     }
@@ -197,7 +206,7 @@ impl<'py, 'a> Loader<'py, 'a> {
         located(message, span, self.encoded)
     }
 
-    fn value(&mut self, id: NodeId) -> PyResult<Bound<'py, PyAny>> {
+    fn value(&mut self, id: NodeId, position: Position) -> PyResult<Bound<'py, PyAny>> {
         let node = &self.stream.nodes()[id.index()];
         if let NodeKind::Alias { target, .. } = &node.kind {
             // YAML aliases refer to preceding anchors. Collections enter this cache
@@ -228,7 +237,12 @@ impl<'py, 'a> Loader<'py, 'a> {
                     ScalarType::String
                 };
 
-                let object = self.scalar(scalar, kind)?;
+                let object = match (position, kind) {
+                    (Position::NestedKey, ScalarType::String) => {
+                        self.string_key(&scalar.value).into_any()
+                    }
+                    _ => self.scalar(scalar, kind)?,
+                };
                 self.remember(id, &object);
                 Ok(object)
             }
@@ -236,24 +250,35 @@ impl<'py, 'a> Loader<'py, 'a> {
                 let list = PyList::empty(self.py);
                 self.remember(id, list.as_any());
                 for &item in items {
-                    list.append(self.value(item)?)?;
+                    list.append(self.value(item, Position::Child)?)?;
                 }
                 Ok(list.into_any())
             }
             (NodeKind::Mapping { entries, .. }, None | Some(CoreType::Mapping)) => {
-                self.mapping(id, entries)
+                self.mapping(id, entries, position)
             }
             _ => Err(self.error("tag does not match node kind", node.span)),
         }
     }
 
-    fn mapping(&mut self, id: NodeId, entries: &[Entry]) -> PyResult<Bound<'py, PyAny>> {
+    fn mapping(
+        &mut self,
+        id: NodeId,
+        entries: &[Entry],
+        position: Position,
+    ) -> PyResult<Bound<'py, PyAny>> {
         let dict = PyDict::new(self.py);
         self.remember(id, dict.as_any());
         let mut seen_nan = false;
         let mut hashes = BTreeMap::new();
         let mut numeric_keys = 0;
 
+        // Root keys must be unique. Skip them so flat mappings never initialize
+        // the cache. Nested mappings often repeat the same field names.
+        let key_position = match position {
+            Position::Root => Position::Child,
+            _ => Position::NestedKey,
+        };
         for entry in entries {
             let key_node = &self.stream.nodes()[entry.key.index()];
             let span = key_node.span;
@@ -265,7 +290,7 @@ impl<'py, 'a> Loader<'py, 'a> {
                 return Err(self.error("collection keys cannot be used in a Python dict", span));
             };
 
-            let key = self.value(entry.key)?;
+            let key = self.value(entry.key, key_position)?;
             // Scalar keys other than strings and None are numbers (including bool).
             let is_numeric = !key.is_exact_instance_of::<PyString>() && !key.is_none();
             let work = if is_numeric {
@@ -291,7 +316,7 @@ impl<'py, 'a> Loader<'py, 'a> {
             if duplicate_nan || dict.contains(&key)? {
                 return Err(self.error("duplicate mapping key", span));
             }
-            dict.set_item(key, self.value(entry.value)?)?;
+            dict.set_item(key, self.value(entry.value, Position::Child)?)?;
         }
         Ok(dict.into_any())
     }
@@ -302,27 +327,41 @@ impl<'py, 'a> Loader<'py, 'a> {
         }
     }
 
-    fn scalar(&mut self, scalar: &'a Scalar<'a>, kind: ScalarType) -> PyResult<Bound<'py, PyAny>> {
+    fn string_key(&mut self, text: &'a str) -> Bound<'py, PyString> {
+        // CPython already shares empty and single-byte strings.
+        if !(2..=MAX_KEY_BYTES).contains(&text.len()) {
+            return PyString::new(self.py, text);
+        }
+
+        // Use the length and end bytes to pick one slot. Compare the full
+        // decoded key on a hit and let newer field names replace older ones.
+        let bytes = text.as_bytes();
+        let first = usize::from(bytes[0]);
+        let last = usize::from(bytes[bytes.len() - 1]);
+        let index = (bytes.len() * 11 + first * 3 + last) % KEY_SLOTS;
+        let keys = self
+            .keys
+            .get_or_insert_with(|| std::array::from_fn(|_| None));
+        let slot = &mut keys[index];
+        if let Some((previous, value)) = slot
+            && *previous == text
+        {
+            return value.clone();
+        }
+
+        let value = PyString::new(self.py, text);
+        *slot = Some((text, value.clone()));
+        value
+    }
+
+    fn scalar(&self, scalar: &Scalar<'_>, kind: ScalarType) -> PyResult<Bound<'py, PyAny>> {
         let text = scalar.value.as_ref();
         Ok(match kind {
             ScalarType::Null => self.py.None().into_bound(self.py),
             ScalarType::Bool => PyBool::new(self.py, text.eq_ignore_ascii_case("true"))
                 .to_owned()
                 .into_any(),
-            ScalarType::String => {
-                let value = if self.strings.len() < MAX_CACHED_STRINGS {
-                    self.strings
-                        .entry(text)
-                        .or_insert_with(|| PyString::new(self.py, text))
-                        .clone()
-                } else {
-                    self.strings
-                        .get(text)
-                        .cloned()
-                        .unwrap_or_else(|| PyString::new(self.py, text))
-                };
-                value.into_any()
-            }
+            ScalarType::String => PyString::new(self.py, text).into_any(),
             ScalarType::Int => {
                 // Base zero would reject YAML decimal integers with leading zeros.
                 let (digits, base) = schema::radix_digits(text).unwrap_or((text, 10));
