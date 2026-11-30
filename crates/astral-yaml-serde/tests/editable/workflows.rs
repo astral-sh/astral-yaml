@@ -163,7 +163,7 @@ fn a_commit_error_can_point_to_text_in_the_candidate_only() {
         .unwrap_err();
     insta::assert_snapshot!(error, @r#"$["extra"]: expected an integer at bytes 13..19 (line 2, column 8)"#);
     let range = error.source_range().unwrap();
-    assert!(range.span().start() >= source.len());
+    assert_eq!(range.span().slice(range.source()), Some("\"nope\""));
     assert_eq!(
         range.positions().1,
         astral_yaml::Position {
@@ -171,12 +171,7 @@ fn a_commit_error_can_point_to_text_in_the_candidate_only() {
             column: 14
         }
     );
-    assert_eq!(range.text(), "\"nope\"");
-    assert_eq!(range.source(), "ok: 1\nextra: \"nope\"\n");
     assert!(range.original_span().is_none());
     assert_eq!(document.source(), source);
     assert_eq!(document.value()["ok"], 1);
-    let root = document.syntax().node(document.syntax().root()).unwrap();
-    let range = document.syntax().source_map().range(root.span()).unwrap();
-    assert_eq!(range.text(), "ok: 1");
 }

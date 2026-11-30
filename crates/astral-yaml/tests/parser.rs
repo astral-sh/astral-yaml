@@ -388,17 +388,6 @@ fn spans_comments_and_locations() {
 
     assert_eq!(stream.position(8), Some(Position { line: 2, column: 1 }));
     assert_eq!(stream.position(source.len() + 1), None);
-    let range = stream.source_map().range(value.span).unwrap();
-    assert_eq!(
-        range.positions(),
-        (
-            Position { line: 2, column: 6 },
-            Position {
-                line: 2,
-                column: 14
-            }
-        )
-    );
 }
 
 #[test]

@@ -169,6 +169,8 @@ fn typed_metadata_and_errors_use_the_lf_source() {
     let mut config = Editable::<Config>::parse(&source.replace('\n', "\r\n")).unwrap();
     let expected: Config = astral_yaml_serde::from_str(source).unwrap();
     assert_eq!(config.value().timeout, expected.timeout);
+    let map = config.syntax().source_map();
+    assert_eq!(map.range(config.value().timeout.span).unwrap().text(), "30");
 
     config.edit(|root| root.field("timeout")?.set(100)).unwrap();
     let expected: Config = astral_yaml_serde::from_str(config.source()).unwrap();
