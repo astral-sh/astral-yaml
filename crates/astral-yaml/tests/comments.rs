@@ -9,7 +9,7 @@ fn slot_allocation_requires_budget_for_all_direct_children(collection: &str) {
     let stream = astral_yaml::parse(&source).unwrap();
     // Reading the line and the root leaves room for only one child.
     let error = CommentIndex::with_work_budget(&stream, 0, &Budget::new(3)).unwrap_err();
-    assert_eq!(error.span.slice(&source), Some(collection));
+    assert_eq!(error.location.span.slice(&source), Some(collection));
 }
 
 // The budget covers source lines, syntax nodes, then visits during owner lookup.
@@ -18,7 +18,7 @@ fn slot_allocation_requires_budget_for_all_direct_children(collection: &str) {
 fn comment_owner_lookup_charges_each_visit(source: &str, required: usize) {
     let stream = astral_yaml::parse(source).unwrap();
     let error = CommentIndex::with_work_budget(&stream, 0, &Budget::new(required - 1)).unwrap_err();
-    assert_eq!(error.span.slice(source), Some("# note"));
+    assert_eq!(error.location.span.slice(source), Some("# note"));
     assert!(CommentIndex::with_work_budget(&stream, 0, &Budget::new(required)).is_ok());
 }
 

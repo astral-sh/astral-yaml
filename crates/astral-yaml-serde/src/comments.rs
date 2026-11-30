@@ -61,7 +61,7 @@ mod tests {
                 assert_eq!(budget.remaining(), 100);
                 spans.push((
                     format!("budget {limit}: {}", error.message),
-                    error.span.unwrap(),
+                    error.location.unwrap().span,
                 ));
             }
         }

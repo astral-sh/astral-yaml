@@ -282,9 +282,9 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         }
     }
 
-    fn locate(self, mut error: Error) -> Error {
-        if error.span.is_none() {
-            error.span = self.context.input.node(self.id).ok().and_then(Node::span);
+    fn locate(self, error: Error) -> Error {
+        if error.location.is_none() {
+            return error.located(self.context.input.node(self.id).ok().and_then(Node::span));
         }
         error
     }
@@ -1473,7 +1473,7 @@ mod tests {
             let error = result.unwrap_err();
             let message = format!("{}: {}", error.path.unwrap(), error.message);
             let diagnostic =
-                astral_yaml_dev::span_snapshot(source, [(message, error.span.unwrap())]);
+                astral_yaml_dev::span_snapshot(source, [(message, error.location.unwrap().span)]);
             insta::assert_snapshot!(diagnostic, @"
               |
             1 | [&a !shared x, {? [*a, 1]: null, ? [*a, 2]: null}]
@@ -1547,7 +1547,7 @@ mod tests {
                     assert_eq!(bytes, 7);
                     let snippet = astral_yaml_dev::span_snapshot(
                         stream.source(),
-                        [(error.message, error.span.unwrap())],
+                        [(error.message, error.location.unwrap().span)],
                     );
                     insta::assert_snapshot!(snippet, @"
                       |
@@ -1607,7 +1607,7 @@ mod tests {
                 let error = result.unwrap_err();
                 spans.push((
                     format!("budget {budget}: {}", error.message),
-                    error.span.unwrap(),
+                    error.location.unwrap().span,
                 ));
             }
         }

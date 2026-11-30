@@ -34,7 +34,7 @@ fn a_failed_read_identifies_an_inserted_value_without_preventing_its_repair() {
         })
         .unwrap();
     insta::assert_snapshot!(error, @r#"$["settings"]["limits"][0]: expected an integer"#);
-    assert_eq!(error.position, None);
+    assert_eq!(error.location, None);
     assert_eq!(document.value()["settings"]["limits"][0], 5);
 }
 

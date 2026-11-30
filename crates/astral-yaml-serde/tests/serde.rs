@@ -539,7 +539,7 @@ fn converting_a_parse_error_preserves_its_location() {
     let source = "# menu\n[é";
     let parse_error = astral_yaml::parse(source).unwrap_err();
     let error = from_str::<Value>(source).unwrap_err();
-    assert_eq!(error.position, parse_error.position);
+    assert_eq!(error.location, Some(parse_error.location));
     assert_eq!(error.to_string(), parse_error.to_string());
 }
 

@@ -1,4 +1,4 @@
-use crate::{Error, ParseOptions, Position, Span, Stream};
+use crate::{Error, Location, ParseOptions, Position, Span, Stream};
 use std::borrow::Cow;
 
 /// An encoding recognized by YAML 1.2's byte-pattern detection rules.
@@ -235,9 +235,11 @@ fn word(bytes: &[u8], offset: usize, encoding: Encoding) -> Option<u16> {
 
 fn decoding_error(start: usize, end: usize, message: &'static str, decoded_prefix: &str) -> Error {
     Error {
-        span: Span { start, end },
         message,
-        position: Some(Position::after(decoded_prefix)),
+        location: Location {
+            span: Span { start, end },
+            position: Some(Position::after(decoded_prefix)),
+        },
     }
 }
 

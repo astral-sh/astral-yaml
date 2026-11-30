@@ -463,7 +463,7 @@ fn map_serializers_must_follow_the_protocol() {
     ] {
         let error = to_string(&BadSerializer(mode)).unwrap_err();
         assert_eq!(error.to_string(), expected);
-        assert!(error.span.is_none());
+        assert!(error.location.is_none());
         let _: &dyn std::error::Error = &error;
     }
 

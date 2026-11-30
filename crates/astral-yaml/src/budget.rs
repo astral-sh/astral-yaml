@@ -68,6 +68,6 @@ mod tests {
         budget.charge_at(1, span, message).unwrap();
         let error = budget.charge_at(1, span, message).unwrap_err();
         insta::assert_snapshot!(error, @"item limit exceeded at bytes 4..7");
-        assert_eq!(error.position, None);
+        assert_eq!(error.location.position, None);
     }
 }

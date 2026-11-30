@@ -629,7 +629,7 @@ fn disjoint_rewrites_share_the_output_byte_budget() {
 
     // The final replacement exceeds the bytes left by the first two.
     assert_eq!(error.message, "emitted YAML exceeds input byte limit");
-    assert_eq!(error.span.unwrap().slice(source), Some("'c'"));
+    assert_eq!(error.location.unwrap().span.slice(source), Some("'c'"));
     assert_eq!(document.source(), source);
 }
 

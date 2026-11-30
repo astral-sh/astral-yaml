@@ -295,8 +295,7 @@ impl<'source> Stream<'source> {
 
     /// Resolves a source offset to a one-based line and Unicode column.
     #[must_use]
-    pub fn location(&self, offset: usize) -> Option<(usize, usize)> {
-        let position = Position::from_offset(self.source, offset)?;
-        Some((position.line, position.column))
+    pub fn position(&self, offset: usize) -> Option<Position> {
+        Position::from_offset(self.source, offset)
     }
 }

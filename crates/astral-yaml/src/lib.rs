@@ -29,21 +29,21 @@ mod budget;
 pub mod comments;
 pub mod emit;
 mod error;
+mod location;
 mod model;
 mod parser;
-mod position;
 pub mod schema;
 mod source;
 mod warnings;
 
 pub use budget::Budget;
 pub use error::Error;
+pub use location::{Location, Position};
 pub use model::{
     CollectionStyle, Comment, Directive, Document, Entry, Node, NodeId, NodeKind, Property, Scalar,
     ScalarStyle, Span, Stream,
 };
 pub use parser::{ParseOptions, parse, parse_with_options};
-pub use position::Position;
 
 pub use source::{Encoding, Source};
 pub use warnings::{Warning, WarningKind};

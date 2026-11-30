@@ -139,7 +139,7 @@ fn a_commit_error_identifies_the_alias_use_instead_of_the_edit_path() {
     let mut config = Editable::<Config>::parse(source).unwrap();
     let error = config.set_at(["default"], "http").unwrap_err();
     assert_eq!(
-        error.position,
+        error.location.unwrap().position,
         Some(astral_yaml::Position {
             line: 1,
             column: 16

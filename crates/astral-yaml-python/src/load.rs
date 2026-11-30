@@ -6,7 +6,7 @@ use std::fmt;
 
 use astral_yaml::schema::{self, CoreType, ScalarType};
 use astral_yaml::{
-    Budget, Entry, NodeId, NodeKind, ParseOptions, Position, Scalar, ScalarStyle, Source, Span,
+    Budget, Entry, Location, NodeId, NodeKind, ParseOptions, Scalar, ScalarStyle, Source, Span,
     Stream,
 };
 use pyo3::exceptions::PyTypeError;
@@ -135,10 +135,11 @@ fn read_input(fp: &Bound<'_, PyAny>, limit: usize) -> PyResult<Input<'static>> {
     }
 }
 
-fn original_span(span: Span, source: Option<&Source<'_>>) -> Span {
-    source
-        .and_then(|source| source.original_span(span))
-        .unwrap_or(span)
+fn original_location(mut location: Location, source: Option<&Source<'_>>) -> Location {
+    if let Some(span) = source.and_then(|source| source.original_span(location.span)) {
+        location.span = span;
+    }
+    location
 }
 
 fn documents<'py>(
@@ -148,7 +149,7 @@ fn documents<'py>(
     mode: DocumentMode,
 ) -> PyResult<Bound<'py, PyAny>> {
     let stream = astral_yaml::parse(text).map_err(|mut error| {
-        error.span = original_span(error.span, encoded);
+        error.location = original_location(error.location, encoded);
         YAMLError::new_err(error.to_string())
     })?;
     let mut loader = Loader {
@@ -187,14 +188,9 @@ impl<'py> Loader<'py, '_> {
     }
 
     fn error(&self, message: impl fmt::Display, span: Span) -> PyErr {
-        let position = Position::from_offset(self.stream.source(), span.start())
-            .expect("node span starts at a UTF-8 boundary");
-        let span = original_span(span, self.encoded);
-        YAMLError::new_err(format!(
-            "{message} at bytes {}..{} ({position})",
-            span.start(),
-            span.end()
-        ))
+        let location = Location::from(span).with_source(self.stream.source());
+        let location = original_location(location, self.encoded);
+        YAMLError::new_err(format!("{message} at {location}"))
     }
 
     fn value(&mut self, id: NodeId) -> PyResult<Bound<'py, PyAny>> {

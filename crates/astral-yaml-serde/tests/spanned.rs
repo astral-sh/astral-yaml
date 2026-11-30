@@ -479,7 +479,7 @@ fn wrapping_preserves_validation_and_located_errors() {
     // https://yaml.org/spec/1.2.2/#333-recognized-and-valid-tags
     let errors = ["{a: 1, a: 2}", "&a [*a]", "!!str []"].map(|source| {
         let error = from_str::<Spanned<de::IgnoredAny>>(source).unwrap_err();
-        span_snapshot(source, [(error.message, error.span.unwrap())])
+        span_snapshot(source, [(error.message, error.location.unwrap().span)])
     });
     insta::assert_snapshot!(errors.join("\n\n"), @"
       |

@@ -1,4 +1,4 @@
-use astral_yaml::{Position, Span};
+use astral_yaml::{Location, Span};
 use std::fmt;
 
 /// A YAML error, optionally associated with a path and source location.
@@ -9,23 +9,18 @@ pub struct Error {
     /// The position being edited or deserialized, such as `$["ports"][1]`.
     /// A path through an alias describes its use, while the span can refer to its target.
     pub path: Option<String>,
-    /// The range in the YAML source, when the error can be traced to a node.
-    pub span: Option<Span>,
-    /// The position at the start of `span`, when it can be resolved.
-    pub position: Option<Position>,
+    /// The byte range and, when available, its line and column.
+    pub location: Option<Location>,
 }
 
 impl Error {
     pub(crate) fn located(mut self, span: impl Into<Option<Span>>) -> Self {
-        self.span = self.span.or(span.into());
+        self.location = self.location.or_else(|| span.into().map(Location::from));
         self
     }
 
     pub(crate) fn with_source(mut self, source: &str) -> Self {
-        self.position = self.position.or_else(|| {
-            let span = self.span?;
-            Position::from_offset(source, span.start())
-        });
+        self.location = self.location.map(|location| location.with_source(source));
         self
     }
 
@@ -33,8 +28,7 @@ impl Error {
         Self {
             message: message.into(),
             path: None,
-            span: span.into(),
-            position: None,
+            location: span.into().map(Location::from),
         }
     }
 
@@ -67,8 +61,9 @@ impl From<fmt::Error> for Error {
 impl From<astral_yaml::Error> for Error {
     fn from(error: astral_yaml::Error) -> Self {
         Self {
-            position: error.position,
-            ..Self::at(error.message, error.span)
+            message: error.message.into(),
+            path: None,
+            location: Some(error.location),
         }
     }
 }
@@ -79,11 +74,8 @@ impl fmt::Display for Error {
             write!(f, "{path}: ")?;
         }
         f.write_str(&self.message)?;
-        if let Some(span) = self.span {
-            write!(f, " at bytes {}..{}", span.start(), span.end())?;
-        }
-        if let Some(position) = self.position {
-            write!(f, " ({position})")?;
+        if let Some(location) = self.location {
+            write!(f, " at {location}")?;
         }
         Ok(())
     }

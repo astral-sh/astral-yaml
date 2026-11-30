@@ -65,7 +65,7 @@ fn a_non_ascii_initial_character_needs_a_bom(encoding: Encoding) {
     let bytes = encode("éx", encoding);
     let error = Source::from_bytes(&bytes).unwrap_err();
     assert_eq!(
-        error.span.slice_bytes(&bytes).unwrap(),
+        error.location.span.slice_bytes(&bytes).unwrap(),
         encode("é", encoding)
     );
     assert_eq!(
@@ -89,7 +89,7 @@ fn invalid_encodings_and_limits() {
         &[0, 0, 0xfe, 0xff, 0, 0x11, 0, 0],
     ] {
         let error = Source::try_from(bytes).unwrap_err();
-        assert!(error.span.slice_bytes(bytes).is_some());
+        assert!(error.location.span.slice_bytes(bytes).is_some());
     }
 
     assert!(Source::with_limit(b"abc", 2).is_err());
@@ -115,6 +115,12 @@ fn decoding_errors_locate_the_end_of_the_valid_prefix(encoding: Encoding, malfor
     } else {
         start
     };
-    assert_eq!(error.span, Span::new(expected_start, bytes.len()).unwrap());
-    assert_eq!(error.position, Some(Position { line: 2, column: 3 }));
+    assert_eq!(
+        error.location.span,
+        Span::new(expected_start, bytes.len()).unwrap()
+    );
+    assert_eq!(
+        error.location.position,
+        Some(Position { line: 2, column: 3 })
+    );
 }

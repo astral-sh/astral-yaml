@@ -19,7 +19,7 @@ fuzz_target!(|data: &[u8]| {
     match parse_with_options(source, options) {
         Ok(stream) => validate_spans(&stream).unwrap(),
         Err(error) => assert!(
-            error.span.slice(source).is_some(),
+            error.location.span.slice(source).is_some(),
             "invalid error span: {error:?}"
         ),
     }
