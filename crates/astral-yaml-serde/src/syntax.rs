@@ -29,10 +29,6 @@ fn span(start: usize, end: usize) -> Span {
     Span::new(start, end).expect("ordered source range")
 }
 
-fn contains(outer: Span, inner: Span) -> bool {
-    outer.start() <= inner.start() && inner.end() <= outer.end()
-}
-
 /// Charge the same work budget while editing the draft and planning its source rewrites.
 fn charge_work(work: &Budget, amount: usize, span: Span) -> Result<(), Error> {
     work.charge_at(amount, span, "editing resource limit exceeded")

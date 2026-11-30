@@ -475,6 +475,18 @@ fn span_construction() {
     assert_eq!(span.slice("é"), None);
 }
 
+#[test_case(2, 5, true; "equal")]
+#[test_case(2, 2, true; "empty at start")]
+#[test_case(5, 5, true; "empty at end")]
+#[test_case(1, 3, false; "overlaps start")]
+#[test_case(4, 6, false; "overlaps end")]
+#[test_case(5, 6, false; "adjacent")]
+fn span_contains_the_entire_range(start: usize, end: usize, expected: bool) {
+    let outer = Span::new(2, 5).unwrap();
+    let inner = Span::new(start, end).unwrap();
+    assert_eq!(outer.contains(inner), expected);
+}
+
 // https://yaml.org/spec/1.2.2/#742-flow-mappings
 #[test_case("[a: []]", "[{a: []}]", 3)]
 #[test_case("[[[]]: v]", "[{[[]]: v}]", 4)]

@@ -46,6 +46,14 @@ impl Span {
         self.start == self.end
     }
 
+    /// Returns whether `other` lies entirely within this span.
+    ///
+    /// An empty span at either boundary is contained.
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        self.start <= other.start && other.end <= self.end
+    }
+
     /// Returns the covered text if both offsets are in bounds and on UTF-8 boundaries.
     #[must_use]
     pub fn slice(self, source: &str) -> Option<&str> {
