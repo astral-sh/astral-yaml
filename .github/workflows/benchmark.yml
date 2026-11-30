@@ -99,7 +99,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      id-token: write
+      id-token: write # Authenticate uploads to CodSpeed with OIDC.
     env:
       BENCHMARK_GROUP: compare
       BENCHMARK_MARKER: compare
