@@ -41,9 +41,8 @@ label enables the same comparisons in CI.
 For local comparisons, read the per-call medians in nanoseconds from
 `benchmarks[].stats.median_ns` in `.codspeed/results_*.json`.
 
-Each public API is measured on a small configuration, the uv CI workflow,
-the Airflow Compose file, and synthetic repeated-string and unique-string
-documents. The Airflow file uses anchors and aliases. `loads` reads text and
+Each public API is measured on a small configuration, the uv CI workflow, and
+the Airflow Compose file, which uses anchors and aliases. `loads` reads text and
 `load` reads a fresh binary stream. The dump benchmarks start from Python
 objects constructed before timing. `dump` writes to a fresh text stream.
 
@@ -64,12 +63,3 @@ MATURIN_PGO=1 uv build --wheel
 
 Maturin builds an instrumented extension, runs the Python API tests to collect a
 profile, then uses it to build the optimized wheel.
-
-To compare retained Python-object memory and load times for synthetic documents:
-
-```sh
-uv run --locked --no-editable python benchmarks/string_memory.py
-```
-
-The script counts each reachable Python object once. It excludes the input text
-and temporary parser allocations, so it does not measure peak memory or RSS.

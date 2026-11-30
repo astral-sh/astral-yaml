@@ -27,10 +27,6 @@ configs = yaml.loads_all("---\nmode: on\n---\nports: [80, 443]\n")
 assert configs == [{"mode": "on"}, {"ports": [80, 443]}]
 ```
 
-Equal string keys and values share storage within each loaded document. The
-lookup table is discarded after the document is constructed. Mutable collections
-remain independent unless the input explicitly uses aliases.
-
 Mapping keys must be scalars and must stay unique when converted to Python.
 For example, `{true: first, 1: second}` raises `yaml.YAMLError` because
 `True == 1` in Python.

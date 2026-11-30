@@ -14,6 +14,9 @@ use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, 
 
 use crate::{YAMLError, unicode_text};
 
+// Bound temporary cache storage even when every string is unique.
+const MAX_CACHED_STRINGS: usize = 128;
+
 /// Deserialize a YAML document from text or encoded bytes.
 #[pyfunction]
 pub(super) fn loads<'py>(data: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
@@ -306,12 +309,20 @@ impl<'py, 'a> Loader<'py, 'a> {
             ScalarType::Bool => PyBool::new(self.py, text.eq_ignore_ascii_case("true"))
                 .to_owned()
                 .into_any(),
-            ScalarType::String => self
-                .strings
-                .entry(text)
-                .or_insert_with(|| PyString::new(self.py, text))
-                .clone()
-                .into_any(),
+            ScalarType::String => {
+                let value = if self.strings.len() < MAX_CACHED_STRINGS {
+                    self.strings
+                        .entry(text)
+                        .or_insert_with(|| PyString::new(self.py, text))
+                        .clone()
+                } else {
+                    self.strings
+                        .get(text)
+                        .cloned()
+                        .unwrap_or_else(|| PyString::new(self.py, text))
+                };
+                value.into_any()
+            }
             ScalarType::Int => {
                 // Base zero would reject YAML decimal integers with leading zeros.
                 let (digits, base) = schema::radix_digits(text).unwrap_or((text, 10));

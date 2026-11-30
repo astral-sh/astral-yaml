@@ -96,3 +96,27 @@ def test_dump(benchmark: BenchmarkFixture, document: str, api: YamlAPI) -> None:
     @benchmark
     def write() -> None:
         api.dump(value, StringIO())
+
+
+@pytest.fixture(scope="module")
+def corpus_documents() -> list[str]:
+    fixtures = Path(__file__).resolve().parents[1] / "fixtures" / "real-world"
+    documents = []
+    for path in sorted(fixtures.glob("*.yaml")):
+        source = path.read_text(encoding="utf-8")
+        try:
+            astral_yaml.loads(source)
+        except astral_yaml.YAMLError:
+            # The corpus also contains inputs outside the Python loader's contract.
+            continue
+        documents.append(source)
+    return documents
+
+
+def test_loads_corpus(
+    benchmark: BenchmarkFixture, corpus_documents: list[str], api: YamlAPI
+) -> None:
+    @benchmark
+    def read() -> None:
+        for source in corpus_documents:
+            api.loads(source)
