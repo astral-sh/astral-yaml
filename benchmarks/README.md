@@ -31,12 +31,18 @@ measure elapsed time and are not directly comparable to CodSpeed's simulation.
 Run the Python benchmarks locally with a release build of the extension:
 
 ```sh
-uv run --locked --python 3.14 --no-editable pytest benchmarks --codspeed
+uv run --locked --python 3.14 --no-editable pytest benchmarks --codspeed -m 'not compare'
 ```
 
-Add `--group compare` before `pytest` to include [ryaml](https://github.com/emmatyping/ryaml)
-and both the pure-Python and LibYAML versions of PyYAML's safe loader and
-dumper. The `benchmarks:compare` label enables the same comparisons in CI.
+Run [ryaml](https://github.com/emmatyping/ryaml) and both the pure-Python and
+LibYAML versions of PyYAML's safe loader and dumper in a separate process:
+
+```sh
+uv run --locked --python 3.14 --no-editable --group compare pytest benchmarks --codspeed -m compare
+```
+
+In CI, the `benchmarks:compare` label adds a separate job for these libraries.
+This keeps their allocations out of the process measuring astral-yaml.
 
 For local comparisons, read the per-call medians in nanoseconds from
 `benchmarks[].stats.median_ns` in `.codspeed/results_*.json`.

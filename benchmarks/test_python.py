@@ -19,9 +19,9 @@ class YamlAPI(NamedTuple):
 @pytest.fixture(
     params=[
         pytest.param("astral-yaml", id=pytest.HIDDEN_PARAM),
-        "pyyaml",
-        "pyyaml-libyaml",
-        "ryaml",
+        pytest.param("pyyaml", marks=pytest.mark.compare),
+        pytest.param("pyyaml-libyaml", marks=pytest.mark.compare),
+        pytest.param("ryaml", marks=pytest.mark.compare),
     ]
 )
 def api(request: pytest.FixtureRequest) -> YamlAPI:

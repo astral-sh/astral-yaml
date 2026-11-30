@@ -15,7 +15,7 @@ on:
 permissions: {}
 
 env:
-  COMPARE_IMPLEMENTATIONS: >-
+  COMPARE_IMPLEMENTATIONS: &compare >-
     ${{ (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'benchmarks:compare')) ||
         (github.event_name == 'workflow_dispatch' && inputs.compare) }}
 
@@ -71,7 +71,10 @@ jobs:
     permissions:
       contents: read
       id-token: write # Authenticate uploads to CodSpeed with OIDC.
-    steps:
+    env:
+      BENCHMARK_GROUP: dev
+      BENCHMARK_MARKER: not compare
+    steps: &python_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -81,12 +84,23 @@ jobs:
           enable-cache: false
 
       - name: Build the Python extension
-        env:
-          BENCHMARK_GROUP: ${{ env.COMPARE_IMPLEMENTATIONS == 'true' && 'compare' || 'dev' }}
         run: uv sync --locked --python 3.14 --no-editable --group "$BENCHMARK_GROUP"
 
       - name: Run Python benchmarks
         uses: CodSpeedHQ/action@af75f77f17a054769abefaa42fe8dc2975469b5f # v5.6.3
         with:
           mode: simulation
-          run: .venv/bin/pytest benchmarks --codspeed
+          run: .venv/bin/pytest benchmarks --codspeed -m "$BENCHMARK_MARKER"
+
+  python-compare:
+    name: CodSpeed (Python comparisons)
+    if: *compare
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      BENCHMARK_GROUP: compare
+      BENCHMARK_MARKER: compare
+    steps: *python_steps
