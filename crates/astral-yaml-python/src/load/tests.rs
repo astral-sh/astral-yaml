@@ -47,6 +47,7 @@ fn numeric_key_work_budget(source: &str, minimum_budget: usize) {
                 stream: &stream,
                 encoded: None,
                 anchors: std::collections::HashMap::new(),
+                strings: std::collections::HashMap::new(),
                 key_work: Budget::new(budget),
             }
             .value(stream.documents()[0].root)
@@ -70,6 +71,7 @@ fn numeric_key_work_budget_spans_documents() {
                 stream: &stream,
                 encoded: None,
                 anchors: std::collections::HashMap::new(),
+                strings: std::collections::HashMap::new(),
                 key_work: Budget::new(budget),
             }
             .all()
@@ -80,6 +82,47 @@ fn numeric_key_work_budget_spans_documents() {
         assert_eq!(
             error.value(py).to_string(),
             "numeric mapping key work limit exceeded at bytes 16..17"
+        );
+    });
+}
+
+#[test]
+fn string_cache_stops_growing_but_keeps_existing_entries() {
+    Python::initialize();
+    Python::attach(|py| {
+        let count = super::MAX_CACHED_STRINGS + 1;
+        let source = format!(
+            "[{}, value-0, value-{}]",
+            (0..count)
+                .map(|i| format!("value-{i}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            count - 1,
+        );
+        let stream = astral_yaml::parse(&source).unwrap();
+        let mut loader = Loader {
+            py,
+            stream: &stream,
+            encoded: None,
+            anchors: std::collections::HashMap::new(),
+            strings: std::collections::HashMap::new(),
+            key_work: Budget::new(0),
+        };
+        let value = loader.value(stream.documents()[0].root).unwrap();
+        assert_eq!(loader.strings.len(), super::MAX_CACHED_STRINGS);
+        assert!(
+            value
+                .get_item(0)
+                .unwrap()
+                .is(value.get_item(count).unwrap())
+        );
+        assert_eq!(
+            value
+                .get_item(count + 1)
+                .unwrap()
+                .extract::<String>()
+                .unwrap(),
+            format!("value-{}", count - 1),
         );
     });
 }
