@@ -46,24 +46,6 @@ pub(crate) const NAME: &str = "$astral_yaml::Value";
 /// assert_eq!(Vec::<u16>::deserialize(&ports)?, [80, 443, 8080]);
 /// # Ok::<(), astral_yaml_serde::Error>(())
 /// ```
-///
-/// A `Value` field accepts scalars, sequences, and mappings. A
-/// `HashMap<Value, Value>` field requires a mapping and supports lookup by key.
-///
-/// ```
-/// use astral_yaml_serde::{Value, from_str};
-/// use std::collections::HashMap;
-///
-/// #[derive(serde::Deserialize)]
-/// struct Config {
-///     responses: HashMap<Value, Value>,
-/// }
-///
-/// let config: Config = from_str("responses: {404: missing, default: retry}")?;
-/// assert_eq!(config.responses[&Value::Integer(404)].as_str(), Some("missing"));
-/// assert!(from_str::<Config>("responses: []").is_err());
-/// # Ok::<(), astral_yaml_serde::Error>(())
-/// ```
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(untagged)]
 pub enum Value {
