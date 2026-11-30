@@ -1,6 +1,7 @@
-use super::{Input, Loader, read_input};
+use super::{DocumentMode, Input, documents, read_input};
 use astral_yaml::Budget;
 use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyString};
 use test_case::test_case;
 
 #[test]
@@ -40,17 +41,7 @@ fn text_reader_byte_limit(limit: usize, accepted: bool) {
 fn numeric_key_work_budget(source: &str, minimum_budget: usize) {
     Python::initialize();
     Python::attach(|py| {
-        let stream = astral_yaml::parse(source).unwrap();
-        let load = |budget| {
-            Loader {
-                py,
-                stream: &stream,
-                encoded: None,
-                anchors: std::collections::HashMap::new(),
-                key_work: Budget::new(budget),
-            }
-            .value(stream.documents()[0].root)
-        };
+        let load = |budget| documents(py, source, None, DocumentMode::Single, Budget::new(budget));
 
         load(minimum_budget).unwrap();
         if minimum_budget > 0 {
@@ -63,17 +54,8 @@ fn numeric_key_work_budget(source: &str, minimum_budget: usize) {
 fn numeric_key_work_budget_spans_documents() {
     Python::initialize();
     Python::attach(|py| {
-        let stream = astral_yaml::parse("--- {1: a}\n--- {2: b}\n").unwrap();
-        let load = |budget| {
-            Loader {
-                py,
-                stream: &stream,
-                encoded: None,
-                anchors: std::collections::HashMap::new(),
-                key_work: Budget::new(budget),
-            }
-            .all()
-        };
+        let source = "--- {1: a}\n--- {2: b}\n";
+        let load = |budget| documents(py, source, None, DocumentMode::All, Budget::new(budget));
 
         load(2).unwrap();
         let error = load(1).unwrap_err();
@@ -81,5 +63,19 @@ fn numeric_key_work_budget_spans_documents() {
             error.value(py).to_string(),
             "numeric mapping key work limit exceeded at bytes 16..17"
         );
+    });
+}
+
+#[test]
+fn nested_keys_reuse_decoded_text_after_a_collision() {
+    Python::initialize();
+    Python::attach(|py| {
+        // "node" replaces "name" in the same slot. The empty key bypasses it.
+        let source = r#"[{name: 1, node: 2}, {"": 3, "no\u0064e": 4}]"#;
+        let items = super::loads(&PyString::new(py, source)).unwrap();
+        let maps: Vec<Bound<'_, PyDict>> = items.extract().unwrap();
+        let node = maps[0].keys().get_item(1).unwrap();
+        assert_eq!(node.extract::<String>().unwrap(), "node");
+        assert!(node.is(maps[1].keys().get_item(1).unwrap()));
     });
 }

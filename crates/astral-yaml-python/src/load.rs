@@ -14,6 +14,9 @@ use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, 
 
 use crate::{YAMLError, unicode_text};
 
+const KEY_SLOTS: usize = 64;
+const MAX_KEY_BYTES: usize = 64;
+
 /// Deserialize a YAML document from text or encoded bytes.
 #[pyfunction]
 pub(super) fn loads<'py>(data: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
@@ -83,12 +86,13 @@ impl<'a> Input<'a> {
     }
 
     fn deserialize<'py>(&self, py: Python<'py>, mode: DocumentMode) -> PyResult<Bound<'py, PyAny>> {
+        let key_work = Budget::new(ParseOptions::default().max_input_bytes);
         match self {
-            Self::Text(text) => documents(py, text, None, mode),
+            Self::Text(text) => documents(py, text, None, mode, key_work),
             Self::Bytes(bytes) => {
                 let source =
                     Source::from_bytes(bytes).map_err(|err| YAMLError::new_err(err.to_string()))?;
-                documents(py, source.text(), Some(&source), mode)
+                documents(py, source.text(), Some(&source), mode, key_work)
             }
         }
     }
@@ -150,48 +154,59 @@ fn documents<'py>(
     text: &str,
     encoded: Option<&Source<'_>>,
     mode: DocumentMode,
+    mut key_work: Budget,
 ) -> PyResult<Bound<'py, PyAny>> {
     let stream = astral_yaml::parse(text).map_err(|err| located(err.message, err.span, encoded))?;
-    let mut loader = Loader {
-        py,
-        stream: &stream,
-        encoded,
-        anchors: HashMap::new(),
-        key_work: Budget::new(ParseOptions::default().max_input_bytes),
+    let mut document = |root| {
+        Loader {
+            py,
+            stream: &stream,
+            encoded,
+            root,
+            anchors: HashMap::new(),
+            keys: None,
+            key_work: &mut key_work,
+        }
+        .value(root)
     };
     match mode {
         DocumentMode::Single => match stream.documents() {
             [] => Ok(py.None().into_bound(py)),
-            [doc] => loader.value(doc.root),
+            [doc] => document(doc.root),
             [_, second, ..] => Err(located("expected one YAML document", second.span, encoded)),
         },
-        DocumentMode::All => Ok(loader.all()?.into_any()),
+        DocumentMode::All => {
+            let list = PyList::empty(py);
+            for doc in stream.documents() {
+                list.append(document(doc.root)?)?;
+            }
+            Ok(list.into_any())
+        }
     }
 }
+
+type KeyCache<'py, 'a> = [Option<(&'a str, Bound<'py, PyString>)>; KEY_SLOTS];
 
 struct Loader<'py, 'a> {
     py: Python<'py>,
     stream: &'a Stream<'a>,
     encoded: Option<&'a Source<'a>>,
+    root: NodeId,
     anchors: HashMap<NodeId, Bound<'py, PyAny>>,
-    key_work: Budget,
+    keys: Option<KeyCache<'py, 'a>>,
+    key_work: &'a mut Budget,
 }
 
-impl<'py> Loader<'py, '_> {
-    fn all(mut self) -> PyResult<Bound<'py, PyList>> {
-        let list = PyList::empty(self.py);
-        for doc in self.stream.documents() {
-            list.append(self.value(doc.root)?)?;
-            self.anchors = HashMap::new();
-        }
-        Ok(list)
-    }
-
+impl<'py, 'a> Loader<'py, 'a> {
     fn error(&self, message: impl fmt::Display, span: Span) -> PyErr {
         located(message, span, self.encoded)
     }
 
     fn value(&mut self, id: NodeId) -> PyResult<Bound<'py, PyAny>> {
+        self.node(id, false)
+    }
+
+    fn node(&mut self, id: NodeId, cache_key: bool) -> PyResult<Bound<'py, PyAny>> {
         let node = &self.stream.nodes()[id.index()];
         if let NodeKind::Alias { target, .. } = &node.kind {
             // YAML aliases refer to preceding anchors. Collections enter this cache
@@ -222,7 +237,11 @@ impl<'py> Loader<'py, '_> {
                     ScalarType::String
                 };
 
-                let object = self.scalar(scalar, kind)?;
+                let object = if cache_key && kind == ScalarType::String {
+                    self.string_key(&scalar.value).into_any()
+                } else {
+                    self.scalar(scalar, kind)?
+                };
                 self.remember(id, &object);
                 Ok(object)
             }
@@ -248,6 +267,9 @@ impl<'py> Loader<'py, '_> {
         let mut hashes = BTreeMap::new();
         let mut numeric_keys = 0;
 
+        // Root keys must be unique. Skip them so flat mappings never initialize
+        // the cache. Nested mappings often repeat the same field names.
+        let cache_keys = id != self.root;
         for entry in entries {
             let key_node = &self.stream.nodes()[entry.key.index()];
             let span = key_node.span;
@@ -259,7 +281,7 @@ impl<'py> Loader<'py, '_> {
                 return Err(self.error("collection keys cannot be used in a Python dict", span));
             };
 
-            let key = self.value(entry.key)?;
+            let key = self.node(entry.key, cache_keys)?;
             // Scalar keys other than strings and None are numbers (including bool).
             let is_numeric = !key.is_exact_instance_of::<PyString>() && !key.is_none();
             let work = if is_numeric {
@@ -294,6 +316,33 @@ impl<'py> Loader<'py, '_> {
         if self.stream.nodes()[id.index()].anchor.is_some() {
             self.anchors.insert(id, value.clone());
         }
+    }
+
+    fn string_key(&mut self, text: &'a str) -> Bound<'py, PyString> {
+        // CPython already shares empty and single-byte strings.
+        if !(2..=MAX_KEY_BYTES).contains(&text.len()) {
+            return PyString::new(self.py, text);
+        }
+
+        // Use the length and end bytes to pick one slot. Compare the full
+        // decoded key on a hit and let newer field names replace older ones.
+        let bytes = text.as_bytes();
+        let first = usize::from(bytes[0]);
+        let last = usize::from(bytes[bytes.len() - 1]);
+        let index = (bytes.len() * 11 + first * 3 + last) % KEY_SLOTS;
+        let keys = self
+            .keys
+            .get_or_insert_with(|| std::array::from_fn(|_| None));
+        let slot = &mut keys[index];
+        if let Some((previous, value)) = slot
+            && *previous == text
+        {
+            return value.clone();
+        }
+
+        let value = PyString::new(self.py, text);
+        *slot = Some((text, value.clone()));
+        value
     }
 
     fn scalar(&self, scalar: &Scalar<'_>, kind: ScalarType) -> PyResult<Bound<'py, PyAny>> {
