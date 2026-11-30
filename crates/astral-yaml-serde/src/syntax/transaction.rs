@@ -60,6 +60,10 @@ impl<'doc> Editor<'doc> {
         self.draft.root()
     }
 
+    pub(crate) fn source(&self) -> &'doc str {
+        self.original.source()
+    }
+
     pub(crate) fn value(&self, root: NodeId) -> ValueRef<'_> {
         ValueRef {
             draft: &self.draft,
@@ -250,13 +254,14 @@ impl<'doc> Editor<'doc> {
         self,
         rewrites: impl IntoIterator<Item = NodeId>,
     ) -> Result<DocumentSyntax, Error> {
-        let mut candidate = self.draft.freeze()?;
-        let mut syntax = Layout::new(&candidate);
         let original = &self.original.source;
+        let locate = |error: Error| error.with_source(&original.text);
+        let mut candidate = self.draft.freeze().map_err(locate)?;
+        let mut syntax = Layout::new(&candidate);
         let mut changes = Changes::between(original, &candidate, &syntax);
         changes.roots.extend(rewrites);
         if changes.is_empty() {
-            return candidate.commit(&original.text);
+            return candidate.commit(&original.text).map_err(locate);
         }
 
         syntax.preserve_items(original, (&candidate).into());
@@ -273,8 +278,9 @@ impl<'doc> Editor<'doc> {
             changes,
             work: candidate.work(),
         }
-        .render(&syntax)?;
-        candidate.commit(&output)
+        .render(&syntax)
+        .map_err(|error| error.with_source(&source.text))?;
+        candidate.commit(&output).map_err(locate)
     }
 }
 

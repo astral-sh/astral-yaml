@@ -84,6 +84,7 @@ pub(crate) fn transaction<R, E: From<Error>>(
     let context = EditContext {
         failure: &mut failure,
         path: Cow::Borrowed("$"),
+        source: editor.source(),
     };
     let root = editor.root();
     let result = edit(context.cursor(editor, root))?;
@@ -669,6 +670,7 @@ impl<'edit, 'doc, Kind> Cursor<'edit, 'doc, Collection<Kind>> {
 struct EditContext<'edit> {
     failure: &'edit mut Option<Error>,
     path: Cow<'edit, str>,
+    source: &'edit str,
 }
 
 impl<'edit> EditContext<'edit> {
@@ -689,6 +691,7 @@ impl<'edit> EditContext<'edit> {
         EditContext {
             path: Cow::Borrowed(&self.path),
             failure: self.failure,
+            source: self.source,
         }
     }
 
@@ -704,7 +707,12 @@ impl<'edit> EditContext<'edit> {
     }
 
     fn with_path<T>(&self, result: Result<T, impl Into<Error>>) -> Result<T, Error> {
-        result.map_err(|error| error.into().with_path_prefix(&self.path))
+        result.map_err(|error| {
+            error
+                .into()
+                .with_path_prefix(&self.path)
+                .with_source(self.source)
+        })
     }
 
     fn mutate<T, E: Into<Error>>(

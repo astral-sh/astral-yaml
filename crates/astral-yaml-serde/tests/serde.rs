@@ -529,9 +529,18 @@ fn serialization_escapes_at_different_offsets(padding: usize) {
 }
 
 #[test]
-fn error_display_includes_the_path_and_utf8_byte_offsets() {
-    let error = from_str::<BTreeMap<&str, u8>>("café: nope").unwrap_err();
-    insta::assert_snapshot!(error, @r#"$["café"]: expected an integer at bytes 7..11"#);
+fn error_display_includes_the_path_position_and_utf8_byte_offsets() {
+    let error = from_str::<BTreeMap<&str, u8>>("# menu\r\ncafé: nope").unwrap_err();
+    insta::assert_snapshot!(error, @r#"$["café"]: expected an integer at bytes 15..19 (line 2, column 7)"#);
+}
+
+#[test]
+fn converting_a_parse_error_preserves_its_location() {
+    let source = "# menu\n[é";
+    let parse_error = astral_yaml::parse(source).unwrap_err();
+    let error = from_str::<Value>(source).unwrap_err();
+    assert_eq!(error.position, parse_error.position);
+    assert_eq!(error.to_string(), parse_error.to_string());
 }
 
 // A YAML stream can contain zero documents.
@@ -560,7 +569,7 @@ fn zero_document_streams_share_the_work_budget() {
     );
 
     let error = from_str_with_policy::<Value>("# comment", policy).unwrap_err();
-    insta::assert_snapshot!(error, @"deserialization resource limit exceeded at bytes 0..9");
+    insta::assert_snapshot!(error, @"deserialization resource limit exceeded at bytes 0..9 (line 1, column 1)");
 }
 
 #[test]

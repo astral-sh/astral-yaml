@@ -104,9 +104,10 @@ fn from_stream_with_policy<'de, T: Deserialize<'de>>(
             T::deserialize(value::Value::Null.deserializer(Some(budget)))
                 .map_err(|error| error.located(stream.span()))
         }
-        [_] => from_document_with_policy(stream, 0, policy),
+        [_] => return from_document_with_policy(stream, 0, policy),
         _ => Err(Error::at("expected at most one document", stream.span())),
     }
+    .map_err(|error| error.with_source(stream.source()))
 }
 
 /// Deserialize the document at zero-based `index` in `stream`.
@@ -127,14 +128,15 @@ pub fn from_document_with_policy<'de, T: Deserialize<'de>>(
     index: usize,
     policy: DeserializationPolicy<'_>,
 ) -> Result<T> {
-    let doc = stream
-        .documents()
-        .get(index)
-        .ok_or_else(|| Error::at("document index out of bounds", stream.span()))?;
+    let doc = stream.documents().get(index).ok_or_else(|| {
+        Error::at("document index out of bounds", stream.span()).with_source(stream.source())
+    })?;
 
     let default_budget = Budget::new(DEFAULT_WORK_LIMIT);
     let budget = policy.work_budget.unwrap_or(&default_budget);
-    Context::new(Parsed::new(stream, index), budget).deserialize(doc.root)
+    Context::new(Parsed::new(stream, index), budget)
+        .deserialize(doc.root)
+        .map_err(|error| error.with_source(stream.source()))
 }
 
 #[cfg(feature = "editable")]
@@ -196,7 +198,10 @@ pub(crate) fn check_document_keys(stream: &Stream<'_>) -> Result<()> {
             context
                 .deserializer(NodeId::from_index(index))
                 .check_mapping_keys(entries, Some(node.span))
-                .map_err(|error| Error::at(error.message, error.span))?;
+                .map_err(|mut error| {
+                    error.path = None;
+                    error.with_source(stream.source())
+                })?;
         }
     }
     Ok(())

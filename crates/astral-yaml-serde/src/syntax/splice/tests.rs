@@ -53,17 +53,7 @@ fn normalization_limit_includes_retained_framing() {
         },
     )
     .unwrap();
-    insta::assert_debug_snapshot!(document.normalized_yaml(), @r#"
-    Err(
-        Error {
-            span: Span {
-                start: 0,
-                end: 5,
-            },
-            message: "emitted YAML exceeds input byte limit",
-        },
-    )
-    "#);
+    insta::assert_snapshot!(document.normalized_yaml().unwrap_err(), @"emitted YAML exceeds input byte limit at bytes 0..5 (line 1, column 1)");
 }
 
 #[test]
@@ -205,17 +195,7 @@ fn completing_a_boundary_checks_new_separation_against_the_limit() {
         },
         3,
     );
-    insta::assert_debug_snapshot!(result, @r#"
-    Err(
-        Error {
-            span: Span {
-                start: 0,
-                end: 4,
-            },
-            message: "emitted YAML exceeds input byte limit",
-        },
-    )
-    "#);
+    insta::assert_snapshot!(result.unwrap_err(), @"emitted YAML exceeds input byte limit at bytes 0..4");
 }
 
 #[test]

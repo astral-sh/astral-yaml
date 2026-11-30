@@ -240,10 +240,7 @@ impl RootComments {
             bytes = bytes
                 .checked_add(anchor.before.len() + 1 + comment.text.len() + anchor.after.len())
                 .filter(|&size| size <= original.options.max_input_bytes)
-                .ok_or(Error {
-                    span: region,
-                    message: "emitted YAML exceeds input byte limit",
-                })?;
+                .ok_or(Error::new("emitted YAML exceeds input byte limit", region))?;
             previous_position = anchor.at;
             if comment.placement == CommentPlacement::Trailing {
                 plan.trailing_end = Some(anchor.at);

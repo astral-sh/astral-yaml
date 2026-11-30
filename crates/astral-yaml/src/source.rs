@@ -1,4 +1,4 @@
-use crate::{Error, ParseOptions, Span, Stream};
+use crate::{Error, ParseOptions, Position, Span, Stream};
 use std::borrow::Cow;
 
 /// An encoding recognized by YAML 1.2's byte-pattern detection rules.
@@ -63,7 +63,8 @@ impl<'bytes> Source<'bytes> {
     ///
     /// # Errors
     /// Returns an error if the input is malformed or exceeds the default size limit.
-    /// Decoding errors use offsets in the original bytes.
+    /// Decoding errors use offsets in the original bytes and positions in the
+    /// decoded text.
     pub fn from_bytes(bytes: &'bytes [u8]) -> Result<Self, Error> {
         Self::with_limit(bytes, ParseOptions::default().max_input_bytes)
     }
@@ -72,7 +73,8 @@ impl<'bytes> Source<'bytes> {
     ///
     /// # Errors
     /// Returns an error if the input is malformed or either length exceeds `max_bytes`.
-    /// Decoding errors use offsets in the original bytes.
+    /// Decoding errors use offsets in the original bytes and positions in the
+    /// decoded text.
     pub fn with_limit(bytes: &'bytes [u8], max_bytes: usize) -> Result<Self, Error> {
         enum CodeUnit {
             Utf16,
@@ -80,7 +82,7 @@ impl<'bytes> Source<'bytes> {
         }
 
         if bytes.len() > max_bytes {
-            return Err(error(0, 0, "input byte limit exceeded"));
+            return Err(decoding_error(0, 0, "input byte limit exceeded", ""));
         }
 
         let encoding = Encoding::detect(bytes);
@@ -88,13 +90,7 @@ impl<'bytes> Source<'bytes> {
             Encoding::Utf16Be | Encoding::Utf16Le => CodeUnit::Utf16,
             Encoding::Utf32Be | Encoding::Utf32Le => CodeUnit::Utf32,
             Encoding::Utf8 => {
-                let text = std::str::from_utf8(bytes).map_err(|e| {
-                    error(
-                        e.valid_up_to(),
-                        e.valid_up_to() + e.error_len().unwrap_or(bytes.len() - e.valid_up_to()),
-                        "invalid UTF-8",
-                    )
-                })?;
+                let text = std::str::from_utf8(bytes).map_err(|error| utf8_error(bytes, error))?;
 
                 if let Some(first) = text.chars().next() {
                     check_initial_character(first, first.len_utf8())?;
@@ -113,12 +109,17 @@ impl<'bytes> Source<'bytes> {
 
         while offset < bytes.len() {
             let start = offset;
+            let error = |start, end, message| decoding_error(start, end, message, &text);
             let c = match unit {
                 CodeUnit::Utf16 => {
-                    let first = word(bytes, offset, encoding)?;
+                    let word = |offset| {
+                        word(bytes, offset, encoding)
+                            .ok_or_else(|| error(offset, bytes.len(), "truncated UTF-16 code unit"))
+                    };
+                    let first = word(offset)?;
                     offset += 2;
                     let value = if (0xd800..=0xdbff).contains(&first) {
-                        let low = word(bytes, offset, encoding)?;
+                        let low = word(offset)?;
                         if !(0xdc00..=0xdfff).contains(&low) {
                             return Err(error(start, offset + 2, "invalid UTF-16 surrogate pair"));
                         }
@@ -213,30 +214,36 @@ fn check_initial_character(first: char, end: usize) -> Result<(), Error> {
     if first.is_ascii() || first == '\u{feff}' {
         Ok(())
     } else {
-        Err(error(
+        Err(decoding_error(
             0,
             end,
             "non-ASCII stream start requires a byte order mark",
+            "",
         ))
     }
 }
 
-fn word(bytes: &[u8], offset: usize, encoding: Encoding) -> Result<u16, Error> {
-    let Some(chunk) = bytes.get(offset..offset + 2) else {
-        return Err(error(offset, bytes.len(), "truncated UTF-16 code unit"));
-    };
-
+fn word(bytes: &[u8], offset: usize, encoding: Encoding) -> Option<u16> {
+    let chunk = bytes.get(offset..offset + 2)?;
     let array = [chunk[0], chunk[1]];
-    Ok(if encoding == Encoding::Utf16Be {
+    Some(if encoding == Encoding::Utf16Be {
         u16::from_be_bytes(array)
     } else {
         u16::from_le_bytes(array)
     })
 }
 
-fn error(start: usize, end: usize, message: &'static str) -> Error {
+fn decoding_error(start: usize, end: usize, message: &'static str, decoded_prefix: &str) -> Error {
     Error {
         span: Span { start, end },
         message,
+        position: Some(Position::after(decoded_prefix)),
     }
+}
+
+fn utf8_error(bytes: &[u8], error: std::str::Utf8Error) -> Error {
+    let start = error.valid_up_to();
+    let prefix = std::str::from_utf8(&bytes[..start]).expect("valid UTF-8 prefix");
+    let end = error.error_len().map_or(bytes.len(), |len| start + len);
+    decoding_error(start, end, "invalid UTF-8", prefix)
 }

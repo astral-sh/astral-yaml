@@ -1,16 +1,18 @@
-use astral_yaml::Span;
+use astral_yaml::{Position, Span};
 use std::fmt;
 
-/// A YAML error, optionally associated with a path and source span.
+/// A YAML error, optionally associated with a path and source location.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Error {
-    /// The diagnostic text without its path or byte range.
+    /// The diagnostic text without its path or source location.
     pub message: String,
     /// The position being edited or deserialized, such as `$["ports"][1]`.
     /// A path through an alias describes its use, while the span can refer to its target.
     pub path: Option<String>,
     /// The range in the YAML source, when the error can be traced to a node.
     pub span: Option<Span>,
+    /// The position at the start of `span`, when it can be resolved.
+    pub position: Option<Position>,
 }
 
 impl Error {
@@ -19,11 +21,20 @@ impl Error {
         self
     }
 
+    pub(crate) fn with_source(mut self, source: &str) -> Self {
+        self.position = self.position.or_else(|| {
+            let span = self.span?;
+            Position::from_offset(source, span.start())
+        });
+        self
+    }
+
     pub(crate) fn at(message: impl Into<String>, span: impl Into<Option<Span>>) -> Self {
         Self {
             message: message.into(),
             path: None,
             span: span.into(),
+            position: None,
         }
     }
 
@@ -55,7 +66,10 @@ impl From<fmt::Error> for Error {
 
 impl From<astral_yaml::Error> for Error {
     fn from(error: astral_yaml::Error) -> Self {
-        Self::at(error.message, error.span)
+        Self {
+            position: error.position,
+            ..Self::at(error.message, error.span)
+        }
     }
 }
 
@@ -68,7 +82,9 @@ impl fmt::Display for Error {
         if let Some(span) = self.span {
             write!(f, " at bytes {}..{}", span.start(), span.end())?;
         }
-
+        if let Some(position) = self.position {
+            write!(f, " ({position})")?;
+        }
         Ok(())
     }
 }

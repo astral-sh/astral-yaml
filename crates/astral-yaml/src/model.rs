@@ -1,3 +1,4 @@
+use crate::Position;
 use std::borrow::Cow;
 
 /// A half-open byte range.
@@ -295,24 +296,7 @@ impl<'source> Stream<'source> {
     /// Resolves a source offset to a one-based line and Unicode column.
     #[must_use]
     pub fn location(&self, offset: usize) -> Option<(usize, usize)> {
-        let prefix = self.source.get(..offset)?;
-        let mut line = 1;
-        let mut column = 1;
-        let mut cr = false;
-
-        for c in prefix.chars() {
-            match c {
-                '\n' if cr => {}
-                '\r' | '\n' => {
-                    line += 1;
-                    column = 1;
-                }
-                _ => column += 1,
-            }
-
-            cr = c == '\r';
-        }
-
-        Some((line, column))
+        let position = Position::from_offset(self.source, offset)?;
+        Some((position.line, position.column))
     }
 }

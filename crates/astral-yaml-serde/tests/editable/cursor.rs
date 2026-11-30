@@ -176,7 +176,7 @@ fn named_edits_detect_ambiguity_after_an_alias_target_changes() {
             Ok(())
         })
         .unwrap_err();
-    insta::assert_snapshot!(error, @r#"$["map"]["other"]: ambiguous mapping key at bytes 0..40"#);
+    insta::assert_snapshot!(error, @r#"$["map"]["other"]: ambiguous mapping key at bytes 0..40 (line 1, column 1)"#);
     assert_eq!(document.source(), source);
 }
 

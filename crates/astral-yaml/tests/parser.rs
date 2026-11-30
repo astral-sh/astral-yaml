@@ -2,7 +2,7 @@ use test_case::{test_case, test_matrix};
 
 use std::borrow::Cow;
 
-use astral_yaml::{NodeKind, ParseOptions, ScalarStyle, Span, parse, parse_with_options};
+use astral_yaml::{NodeKind, ParseOptions, Position, ScalarStyle, Span, parse, parse_with_options};
 use astral_yaml_dev::span_snapshot;
 
 // https://yaml.org/spec/1.2.2/#51-character-set
@@ -410,6 +410,25 @@ fn scalar_borrowing_and_unicode() {
     assert_eq!(stream.location(5), Some((2, 2)));
 }
 
+// https://yaml.org/spec/1.2.2/#51-character-set
+// https://yaml.org/spec/1.2.2/#54-line-break-characters
+#[test_case("\n"; "LF")]
+#[test_case("\r"; "CR")]
+#[test_case("\r\n"; "CRLF")]
+fn error_positions_count_unicode_scalars_and_line_breaks(newline: &str) {
+    let source = format!("# header{newline}# é\0");
+    let error = parse(&source).unwrap_err();
+    assert_eq!(error.span.slice(&source), Some("\0"));
+    assert_eq!(error.position, Some(Position { line: 2, column: 4 }));
+}
+
+// https://yaml.org/spec/1.2.2/#rule-c-flow-sequence
+#[test]
+fn an_error_at_eof_has_a_position() {
+    let error = parse("# first\n[é").unwrap_err();
+    insta::assert_snapshot!(error, @"expected ',' or ']' at bytes 11..11 (line 2, column 3)");
+}
+
 // https://yaml.org/spec/1.2.2/#733-plain-style
 #[test]
 fn plain_scalars_preserve_unicode_and_embedded_indicators() {
@@ -518,7 +537,8 @@ fn budgets_and_adversarial_nesting() {
 
     options = ParseOptions::default();
     options.max_input_bytes = 2;
-    assert!(parse_with_options("abc", options).is_err());
+    let error = parse_with_options("abc", options).unwrap_err();
+    insta::assert_snapshot!(error, @"input byte limit exceeded at bytes 0..0 (line 1, column 1)");
     assert!(parse_with_options("ab", options).is_ok());
 
     let deep = format!("{}0{}", "[".repeat(10_000), "]".repeat(10_000));

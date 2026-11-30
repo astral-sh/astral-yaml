@@ -6,7 +6,8 @@ use std::fmt;
 
 use astral_yaml::schema::{self, CoreType, ScalarType};
 use astral_yaml::{
-    Budget, Entry, NodeId, NodeKind, ParseOptions, Scalar, ScalarStyle, Source, Span, Stream,
+    Budget, Entry, NodeId, NodeKind, ParseOptions, Position, Scalar, ScalarStyle, Source, Span,
+    Stream,
 };
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
@@ -134,15 +135,10 @@ fn read_input(fp: &Bound<'_, PyAny>, limit: usize) -> PyResult<Input<'static>> {
     }
 }
 
-fn located(message: impl fmt::Display, span: Span, source: Option<&Source<'_>>) -> PyErr {
-    let span = source
+fn original_span(span: Span, source: Option<&Source<'_>>) -> Span {
+    source
         .and_then(|source| source.original_span(span))
-        .unwrap_or(span);
-    YAMLError::new_err(format!(
-        "{message} at bytes {}..{}",
-        span.start(),
-        span.end()
-    ))
+        .unwrap_or(span)
 }
 
 fn documents<'py>(
@@ -151,7 +147,10 @@ fn documents<'py>(
     encoded: Option<&Source<'_>>,
     mode: DocumentMode,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let stream = astral_yaml::parse(text).map_err(|err| located(err.message, err.span, encoded))?;
+    let stream = astral_yaml::parse(text).map_err(|mut error| {
+        error.span = original_span(error.span, encoded);
+        YAMLError::new_err(error.to_string())
+    })?;
     let mut loader = Loader {
         py,
         stream: &stream,
@@ -163,7 +162,7 @@ fn documents<'py>(
         DocumentMode::Single => match stream.documents() {
             [] => Ok(py.None().into_bound(py)),
             [doc] => loader.value(doc.root),
-            [_, second, ..] => Err(located("expected one YAML document", second.span, encoded)),
+            [_, second, ..] => Err(loader.error("expected one YAML document", second.span)),
         },
         DocumentMode::All => Ok(loader.all()?.into_any()),
     }
@@ -188,7 +187,14 @@ impl<'py> Loader<'py, '_> {
     }
 
     fn error(&self, message: impl fmt::Display, span: Span) -> PyErr {
-        located(message, span, self.encoded)
+        let position = Position::from_offset(self.stream.source(), span.start())
+            .expect("node span starts at a UTF-8 boundary");
+        let span = original_span(span, self.encoded);
+        YAMLError::new_err(format!(
+            "{message} at bytes {}..{} ({position})",
+            span.start(),
+            span.end()
+        ))
     }
 
     fn value(&mut self, id: NodeId) -> PyResult<Bound<'py, PyAny>> {

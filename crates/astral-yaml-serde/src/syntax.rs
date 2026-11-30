@@ -35,10 +35,8 @@ fn contains(outer: Span, inner: Span) -> bool {
 
 /// Charge the same work budget while editing the draft and planning its source rewrites.
 fn charge_work(work: &Budget, amount: usize, span: Span) -> Result<(), Error> {
-    work.try_charge(amount).ok_or(Error {
-        span,
-        message: "editing resource limit exceeded",
-    })
+    work.try_charge(amount)
+        .ok_or(Error::new("editing resource limit exceeded", span))
 }
 
 fn single_document<'stream, 'source>(
@@ -46,9 +44,9 @@ fn single_document<'stream, 'source>(
 ) -> Result<&'stream astral_yaml::Document<'source>, Error> {
     match stream.documents() {
         [document] => Ok(document),
-        _ => Err(Error {
-            span: stream.span(),
-            message: "expected exactly one document",
-        }),
+        _ => {
+            Err(Error::new("expected exactly one document", stream.span())
+                .with_source(stream.source()))
+        }
     }
 }

@@ -34,7 +34,17 @@ fn a_failed_read_identifies_an_inserted_value_without_preventing_its_repair() {
         })
         .unwrap();
     insta::assert_snapshot!(error, @r#"$["settings"]["limits"][0]: expected an integer"#);
+    assert_eq!(error.position, None);
     assert_eq!(document.value()["settings"]["limits"][0], 5);
+}
+
+#[test]
+fn a_failed_read_uses_the_normalized_document_position() {
+    let mut document = Editable::<Value>::parse("ok: 1\rcafé: nope\r\n").unwrap();
+    let error = document
+        .edit_at(["café"], |value| Ok(value.read::<u8>().unwrap_err()))
+        .unwrap();
+    insta::assert_snapshot!(error, @r#"$["café"]: expected an integer at bytes 13..17 (line 2, column 7)"#);
 }
 
 #[test]

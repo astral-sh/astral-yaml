@@ -242,10 +242,10 @@ impl Plan<'_> {
             )?;
             retained_bytes
                 .try_charge(rendered.text.len())
-                .ok_or(Error {
-                    span: rewrite.boundary.body(),
-                    message: "emitted YAML exceeds input byte limit",
-                })?;
+                .ok_or(Error::new(
+                    "emitted YAML exceeds input byte limit",
+                    rewrite.boundary.body(),
+                ))?;
             patches.push((rendered.span, rendered.text));
         }
         patches.append(&mut root_comments.after_body);

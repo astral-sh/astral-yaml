@@ -107,6 +107,8 @@ impl<T: DeserializeOwned> Editable<T> {
     /// Propagates callback and mutation errors. Also returns an error if the output
     /// cannot preserve the requested edits, cannot deserialize as `T`, contains
     /// duplicate keys, or exceeds a resource limit.
+    /// Errors in the edited YAML can have spans and positions in the candidate
+    /// text, even when the edit is discarded.
     pub fn edit<R>(
         &mut self,
         edit: impl FnOnce(Cursor<'_, '_>) -> Result<R, Error>,

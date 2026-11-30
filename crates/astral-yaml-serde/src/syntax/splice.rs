@@ -220,10 +220,10 @@ impl<'source> Boundary<'source> {
             fragment.text.push('\n');
         }
         if fragment.text.len() > limit {
-            return Err(Error {
-                span: self.body,
-                message: "emitted YAML exceeds input byte limit",
-            });
+            return Err(Error::new(
+                "emitted YAML exceeds input byte limit",
+                self.body,
+            ));
         }
         Ok(Replacement {
             span,
@@ -390,7 +390,7 @@ pub(super) fn apply(
     patches: Vec<(Span, String)>,
     span: Span,
 ) -> Result<String, Error> {
-    let error = |message| Error { span, message };
+    let error = |message| Error::new(message, span);
     let marks = &source.byte_order_marks;
     let mut regions = Vec::new();
     if !marks.is_empty() {

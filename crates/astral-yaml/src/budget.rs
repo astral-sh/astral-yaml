@@ -40,14 +40,14 @@ impl Budget {
     /// and leave the balance unchanged.
     #[inline]
     pub fn charge_at(&self, amount: usize, span: Span, message: &'static str) -> Result<(), Error> {
-        self.try_charge(amount).ok_or(Error { span, message })
+        self.try_charge(amount).ok_or(Error::new(message, span))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::Budget;
-    use crate::{Error, Span};
+    use crate::Span;
 
     #[test]
     fn a_failed_charge_preserves_the_balance() {
@@ -66,9 +66,8 @@ mod tests {
         let message = "item limit exceeded";
 
         budget.charge_at(1, span, message).unwrap();
-        assert_eq!(
-            budget.charge_at(1, span, message),
-            Err(Error { span, message })
-        );
+        let error = budget.charge_at(1, span, message).unwrap_err();
+        insta::assert_snapshot!(error, @"item limit exceeded at bytes 4..7");
+        assert_eq!(error.position, None);
     }
 }

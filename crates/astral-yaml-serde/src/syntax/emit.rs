@@ -307,10 +307,7 @@ struct Emitter<'syntax, 'layout, Location> {
 
 impl<'syntax, Location: Copy + Into<Option<Span>>> Emitter<'syntax, '_, Location> {
     fn error(&self, message: &'static str) -> Error {
-        Error {
-            span: self.region,
-            message,
-        }
+        Error::new(message, self.region)
     }
 
     fn push(&mut self, text: &str) -> Result<(), Error> {
@@ -1165,7 +1162,7 @@ pub(super) fn parse_rendered<Location: Copy>(
     span: Span,
     requested_styles: &[NodeId],
 ) -> Result<DocumentSyntax, Error> {
-    let error = |message| Error { span, message };
+    let error = |message| Error::new(message, span);
     let parsed = DocumentSyntax::parse_with_options(output, options)?;
     let matched = correspondence(expected, &parsed)
         .ok_or_else(|| error("emission changed YAML content or alias identity"))?;

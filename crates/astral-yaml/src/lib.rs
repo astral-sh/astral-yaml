@@ -31,6 +31,7 @@ pub mod emit;
 mod error;
 mod model;
 mod parser;
+mod position;
 pub mod schema;
 mod source;
 mod warnings;
@@ -42,6 +43,7 @@ pub use model::{
     ScalarStyle, Span, Stream,
 };
 pub use parser::{ParseOptions, parse, parse_with_options};
+pub use position::Position;
 
 pub use source::{Encoding, Source};
 pub use warnings::{Warning, WarningKind};
