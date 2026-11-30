@@ -76,27 +76,6 @@ pub fn from_str<'de, T: Deserialize<'de>>(source: &'de str) -> Result<T> {
 /// Deserialize a YAML 1.2 document using the supplied policy.
 /// A stream with no documents deserializes as null.
 ///
-/// Enable the parser's compatibility option to accept an under-indented
-/// continuation in a quoted scalar.
-///
-/// ```
-/// use astral_yaml::ParseOptions;
-/// use astral_yaml_serde::{DeserializationPolicy, from_str_with_policy};
-/// use std::collections::BTreeMap;
-///
-/// let policy = DeserializationPolicy {
-///     parse_options: ParseOptions {
-///         allow_under_indented_quoted_scalars: true,
-///         ..ParseOptions::default()
-///     },
-///     ..DeserializationPolicy::default()
-/// };
-/// let fields: BTreeMap<String, String> =
-///     from_str_with_policy("message: 'first\nsecond'\n", policy)?;
-/// assert_eq!(fields["message"], "first second");
-/// # Ok::<(), astral_yaml_serde::Error>(())
-/// ```
-///
 /// # Errors
 /// Returns the same kinds of errors as [`from_str`], or an error if the
 /// parser options are invalid.

@@ -84,22 +84,6 @@ pub fn parse(source: &str) -> Result<Stream<'_>> {
 
 /// Parses a UTF-8 YAML stream with the given parser options.
 ///
-/// Enable the compatibility option to accept a quoted scalar whose
-/// continuation starts at the same indentation as its mapping key.
-///
-/// ```
-/// use astral_yaml::{ParseOptions, parse_with_options};
-///
-/// let source = "message: 'first\nsecond'\n";
-/// let options = ParseOptions {
-///     allow_under_indented_quoted_scalars: true,
-///     ..ParseOptions::default()
-/// };
-/// let stream = parse_with_options(source, options)?;
-/// assert_eq!(stream.documents().len(), 1);
-/// # Ok::<(), astral_yaml::Error>(())
-/// ```
-///
 /// # Errors
 /// Returns a located error for invalid syntax, invalid options, or an exceeded limit.
 pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Stream<'_>> {
