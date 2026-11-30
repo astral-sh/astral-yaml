@@ -1,4 +1,4 @@
-use astral_yaml::{Location, Span};
+use astral_yaml::{Location, SourceMap, SourceRange, Span};
 use std::fmt;
 
 /// A YAML error, optionally associated with a path and source location.
@@ -11,6 +11,7 @@ pub struct Error {
     pub path: Option<String>,
     /// The byte range and, when available, its line and column.
     pub location: Option<Location>,
+    source: Option<String>,
 }
 
 impl Error {
@@ -28,12 +29,29 @@ impl Error {
         Self::new(message).located(span)
     }
 
-    pub(crate) fn new(message: impl Into<String>) -> Self {
+    /// Create a diagnostic without source information.
+    pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             path: None,
             location: None,
+            source: None,
         }
+    }
+
+    /// Resolve the diagnostic against its retained source, when available.
+    ///
+    /// Editable documents retain the normalized or candidate text when
+    /// deserialization fails.
+    #[must_use]
+    pub fn source_range(&self) -> Option<SourceRange<'_>> {
+        SourceMap::new(self.source.as_deref()?).range(self.location?.span)
+    }
+
+    #[cfg(feature = "editable")]
+    pub(crate) fn retain_source(mut self, source: String) -> Self {
+        self.source = Some(source);
+        self
     }
 
     // Deserialization discovers the path from leaf to root as it returns the error.

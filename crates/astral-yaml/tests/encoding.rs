@@ -32,6 +32,7 @@ fn encodings_and_original_spans(encoding: Encoding, prefix: &str) {
     assert_eq!(source.bytes(), bytes);
 
     let stream = source.parse().unwrap();
+    let map = source.source_map();
 
     let spans = stream
         .nodes()
@@ -40,14 +41,16 @@ fn encodings_and_original_spans(encoding: Encoding, prefix: &str) {
         .chain(stream.comments().iter().map(|c| c.span))
         .chain(stream.byte_order_marks().iter().copied());
     for span in spans {
-        let original = source.original_span(span).unwrap();
+        let range = map.range(span).unwrap();
+        let original = range.original_span().unwrap();
         assert_eq!(
             original.slice_bytes(&bytes).unwrap(),
-            encode(span.slice(&text).unwrap(), encoding)
+            encode(range.text(), encoding)
         );
     }
 
     let inside = text.find('🌍').unwrap() + 1;
+    assert!(map.range(Span::new(0, inside).unwrap()).is_none());
     assert!(
         source
             .original_span(Span::new(inside, inside).unwrap())

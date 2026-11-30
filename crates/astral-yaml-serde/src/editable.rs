@@ -86,15 +86,22 @@ impl<T: DeserializeOwned> Editable<T> {
     /// exceeds a resource limit.
     pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Self, Error> {
         let syntax = DocumentSyntax::parse_with_options(source, options)?.escape_non_printable()?;
-        let value = Self::deserialize_syntax(&syntax)?;
-        Ok(Self { value, syntax })
+        Self::from_syntax(syntax)
     }
 
-    fn deserialize_syntax(syntax: &DocumentSyntax) -> Result<T, Error> {
-        let stream = astral_yaml::parse_with_options(syntax.source(), syntax.options())?;
-        let value = crate::from_stream(&stream)?;
-        crate::de::check_document_keys(&stream)?;
-        Ok(value)
+    fn from_syntax(syntax: DocumentSyntax) -> Result<Self, Error> {
+        let value = astral_yaml::parse_with_options(syntax.source(), syntax.options())
+            .map_err(Error::from)
+            .and_then(|stream| {
+                let value = crate::from_stream(&stream)?;
+                crate::de::check_document_keys(&stream)?;
+                Ok(value)
+            });
+
+        match value {
+            Ok(value) => Ok(Self { value, syntax }),
+            Err(error) => Err(error.retain_source(syntax.into_yaml())),
+        }
     }
 
     /// Edit the document starting at its root, and return the callback's result.
@@ -107,8 +114,8 @@ impl<T: DeserializeOwned> Editable<T> {
     /// Propagates callback and mutation errors. Also returns an error if the output
     /// cannot preserve the requested edits, cannot deserialize as `T`, contains
     /// duplicate keys, or exceeds a resource limit.
-    /// Errors in the edited YAML can have spans and positions in the candidate
-    /// text, even when the edit is discarded.
+    /// If the rendered candidate fails deserialization, the error retains that
+    /// text for [`Error::source_range`].
     pub fn edit<R>(
         &mut self,
         edit: impl FnOnce(Cursor<'_, '_>) -> Result<R, Error>,
@@ -129,8 +136,7 @@ impl<T: DeserializeOwned> Editable<T> {
         let mut editor = Editor::new(&self.syntax);
         let result = edit::transaction(&mut editor, edit)?;
         let syntax = editor.finish().map_err(Error::from)?;
-        let value = Self::deserialize_syntax(&syntax)?;
-        *self = Self { value, syntax };
+        *self = Self::from_syntax(syntax)?;
         Ok(result)
     }
 

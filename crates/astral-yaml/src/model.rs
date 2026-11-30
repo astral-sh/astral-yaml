@@ -1,4 +1,4 @@
-use crate::Position;
+use crate::{Position, SourceMap};
 use std::borrow::Cow;
 
 /// A half-open byte range.
@@ -248,6 +248,12 @@ impl<'source> Stream<'source> {
     #[must_use]
     pub fn source(&self) -> &'source str {
         self.source
+    }
+
+    /// Build a reusable map for spans from this stream.
+    #[must_use]
+    pub fn source_map(&self) -> SourceMap<'source> {
+        SourceMap::new(self.source)
     }
 
     /// The range of the entire input, including leading and trailing trivia.

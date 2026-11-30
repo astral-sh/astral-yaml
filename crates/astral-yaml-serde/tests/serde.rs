@@ -532,6 +532,7 @@ fn serialization_escapes_at_different_offsets(padding: usize) {
 fn error_display_includes_the_path_position_and_utf8_byte_offsets() {
     let error = from_str::<BTreeMap<&str, u8>>("# menu\r\ncafé: nope").unwrap_err();
     insta::assert_snapshot!(error, @r#"$["café"]: expected an integer at bytes 15..19 (line 2, column 7)"#);
+    assert!(error.source_range().is_none());
 }
 
 // A YAML stream can contain zero documents.
