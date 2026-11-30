@@ -9,11 +9,9 @@ license.workspace = true
 
 [features]
 editable = []
-preserve_order = ["dep:indexmap"]
 
 [dependencies]
 astral-yaml.workspace = true
-indexmap = { workspace = true, optional = true }
 memchr.workspace = true
 serde.workspace = true
 

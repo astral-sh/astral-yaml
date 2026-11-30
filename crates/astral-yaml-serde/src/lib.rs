@@ -1,6 +1,5 @@
 //! Serialize and deserialize YAML 1.2 with Serde.
 //! Enable `editable` for YAML editing.
-//! Enable `preserve_order` to retain insertion order in [`Mapping`].
 
 #![warn(missing_docs)]
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
@@ -34,4 +33,4 @@ pub use error::Error;
 pub use ser::to_string;
 pub use spanned::Spanned;
 pub use tagged::Tagged;
-pub use value::{Mapping, Value, mapping};
+pub use value::{Mapping, Value};

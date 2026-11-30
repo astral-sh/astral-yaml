@@ -145,7 +145,6 @@ version = "0.0.7"
 dependencies = [
  "astral-yaml",
  "astral-yaml-dev",
- "indexmap",
  "insta",
  "memchr",
  "serde",

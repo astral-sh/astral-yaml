@@ -286,8 +286,7 @@ impl<'de> ValueDeserializer<'_, 'de> {
             return BorrowedStrDeserializer::new(tag).deserialize_enum(name, variants, visitor);
         }
         if let Value::Mapping(entries) = self.value
-            && entries.len() == 1
-            && let Some((Value::String(tag), value)) = entries.iter().next()
+            && let [(Value::String(tag), value)] = entries.as_slice()
         {
             return visitor.visit_enum(variant(tag, self.child(value)));
         }

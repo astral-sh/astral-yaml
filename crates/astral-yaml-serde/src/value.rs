@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::mem::discriminant;
 
 mod de;
-pub mod mapping;
+mod mapping;
 
 pub use mapping::Mapping;
 
@@ -18,8 +18,8 @@ pub(crate) const NAME: &str = "$astral_yaml::Value";
 /// Pass `&Value` to [`Deserialize::deserialize`] to decode a Rust type from the
 /// stored values, with borrowing supported. The tree lacks original scalar
 /// spellings and source metadata. Ordinary enums use string names and
-/// single-entry mappings. Enable `preserve_order` to pass mapping entries
-/// to the destination in insertion order.
+/// single-entry mappings. Mapping entries are passed to the destination in
+/// order, including duplicates in manually built values.
 ///
 /// Deserializing from `&Value` enforces the document deserializer's
 /// [depth limit](crate::DeserializationPolicy) without imposing a work budget.
@@ -66,7 +66,9 @@ pub enum Value {
     String(String),
     /// An ordered sequence of values.
     Sequence(Vec<Self>),
-    /// A mapping whose keys and values can be any YAML value.
+    /// Mapping entries in input order. Both keys and values can be any YAML value.
+    ///
+    /// YAML serialization rejects duplicate keys.
     Mapping(Mapping),
     /// A value with an explicit application tag.
     ///

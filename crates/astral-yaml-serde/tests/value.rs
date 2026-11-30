@@ -4,6 +4,7 @@ use astral_yaml_serde::{
     to_string,
 };
 use serde::Deserialize;
+use std::collections::HashMap;
 use test_case::test_case;
 
 fn roundtrip(source: &str) -> String {
@@ -38,47 +39,41 @@ fn equality(left: &str, right: &str, expected: bool) {
     assert_eq!((left == right, right == left), (expected, expected));
 }
 
-// https://yaml.org/spec/1.2.2/#3213-node-comparison
-#[test_case(Value::Integer(42), Value::Unsigned(42); "integer signedness")]
-#[test_case(Value::Float(-0.0), Value::Float(0.0); "signed zero")]
-#[test_case(Value::Float(-f64::NAN), Value::Float(f64::NAN); "nan payloads")]
-#[test_case(from_str("{a: 1, b: 2}").unwrap(), from_str("{b: 2, a: 1}").unwrap(); "mapping order")]
-fn equal_keys_replace_the_previous_value(first: Value, second: Value) {
-    let mut mapping: Mapping = from_str("{}").unwrap();
-    assert!(mapping.is_empty());
-    mapping.insert(first, Value::Bool(true));
-    assert_eq!(mapping.insert(second, Value::Null), Some(Value::Bool(true)));
+#[test]
+fn equality_handles_nan_payloads_and_repeated_entries() {
+    assert_eq!(Value::Float(-f64::NAN), Value::Float(f64::NAN));
+
+    let entry = (Value::Null, Value::Bool(true));
+    assert_ne!(
+        Mapping::from(vec![entry.clone(); 2]),
+        Mapping::from(vec![entry, (Value::Null, Value::Bool(false))]),
+    );
 }
 
+// https://yaml.org/spec/1.2.2/#3213-node-comparison
+#[test_case("42", &Value::Integer(42); "integer signedness")]
+#[test_case("-0.0", &Value::Float(0.0); "signed zero")]
+#[test_case(".nan", &Value::Float(-f64::NAN); "nan sign")]
+#[test_case("{a: [true, null], b: -1}", &from_str("{b: -1, a: [true, null]}").unwrap(); "mapping order")]
+#[test_case("!Point [1.5]", &from_str("!Point [1.5]").unwrap(); "tagged sequence")]
+fn hash_maps_find_equivalent_yaml_keys(source: &str, key: &Value) {
+    let map: HashMap<Value, Value> = from_str(&format!("{{? {source}: true}}")).unwrap();
+    assert_eq!(map.get(key), Some(&Value::Bool(true)));
+}
+
+// https://yaml.org/spec/1.2.2/#3211-nodes
 #[test]
-fn mapping_edits_roundtrip() {
-    let mut mapping: Mapping = from_str("{z: 1, remove: null, a: 2, b: 3}").unwrap();
-    mapping.insert(Value::String("z".into()), Value::Unsigned(4));
-    assert_eq!(mapping.remove("remove"), Some(Value::Null));
-    for (_, value) in &mut mapping {
-        *value = Value::Unsigned(value.as_u128().unwrap() + 1);
+fn edited_mapping_roundtrips_in_entry_order() {
+    let mut mapping: Mapping = from_str("{[1, 2]: z, !Port 080: {}}").unwrap();
+    for (key, value) in &mut mapping {
+        std::mem::swap(key, value);
     }
 
     let yaml = to_string(&mapping).unwrap();
-    #[cfg(feature = "preserve_order")]
-    insta::assert_snapshot!(yaml, @r#"{? "z": 5, ? "a": 3, ? "b": 4}"#);
+    insta::assert_snapshot!(yaml, @r#"{? "z": [1, 2], ? {}: !Port "080"}"#);
     let value: Value = from_str(&yaml).unwrap();
     let decoded = Mapping::deserialize(&value).unwrap();
-    assert_eq!(decoded, mapping);
-    assert_eq!(decoded.get("z"), Some(&Value::Unsigned(5)));
-}
-
-#[test]
-fn collecting_repeated_keys_keeps_the_last_value() {
-    let last = (Value::Integer(-1), Value::Bool(true));
-    let mapping = Mapping::from(vec![(Value::Integer(-1), Value::Null), last.clone()]);
-    assert!(mapping.into_iter().eq([last]));
-}
-
-#[test]
-fn mapping_rejects_duplicate_keys_from_other_deserializers() {
-    let error = serde_json::from_str::<Mapping>(r#"{"x": 1, "x": 2}"#).unwrap_err();
-    insta::assert_snapshot!(error, @"duplicate mapping key at line 1 column 16");
+    assert!(mapping.into_iter().eq(decoded));
 }
 
 #[test_case("text")]
@@ -101,10 +96,7 @@ fn tagged_values_keep_the_expanded_name_and_scalar_text() {
 #[test]
 fn core_values_roundtrip_in_mapping_keys_and_values() {
     let source = "{!Port 080: one, !Port 80: two, [0, ! 4]: !!int '0x2a', {right: 2, left: 1}: [-.inf, .inf, .nan]}";
-    let yaml = roundtrip(source);
-    if cfg!(feature = "preserve_order") {
-        insta::assert_snapshot!(yaml, @r#"{? !Port "080": "one", ? !Port "80": "two", ? [0, "4"]: 42, ? {? "right": 2, ? "left": 1}: [-.inf, .inf, .nan]}"#);
-    }
+    insta::assert_snapshot!(roundtrip(source), @r#"{? !Port "080": "one", ? !Port "80": "two", ? [0, "4"]: 42, ? {? "right": 2, ? "left": 1}: [-.inf, .inf, .nan]}"#);
 }
 
 #[test_case(&tagged("tag:yaml.org,2002:str", Value::String("text".into())), "expected an application YAML tag"; "explicit core tag")]
@@ -258,13 +250,9 @@ fn accessors_check_the_value_type_and_integer_range() {
     assert_eq!(Value::Float(1.25).as_f64(), Some(1.25));
 
     let mut value = Value::Mapping(vec![(Value::Null, Value::Sequence(vec![]))].into());
-    let list = value
-        .as_mapping_mut()
-        .unwrap()
-        .get_mut(&Value::Null)
-        .unwrap();
+    let (_, list) = &mut value.as_mapping_mut().unwrap()[0];
     list.as_sequence_mut().unwrap().push(Value::Integer(42));
-    let list = value.as_mapping().unwrap().get(&Value::Null).unwrap();
+    let (_, list) = &value.as_mapping().unwrap()[0];
     assert_eq!(list.as_sequence(), Some([Value::Unsigned(42)].as_slice()));
 }
 
