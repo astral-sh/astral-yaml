@@ -9,7 +9,7 @@ mod tag;
 pub(crate) use astral_yaml::emit::{non_printable, requires_double_quotes};
 pub use serializer::to_string;
 #[cfg(feature = "editable")]
-pub(crate) use serializer::{quote_with_limit, to_string_with_limit};
+pub(crate) use serializer::{Fragment, quote_with_limit, serialize_fragment};
 
 #[inline]
 pub(crate) fn write_quoted(output: &mut String, value: &str) {

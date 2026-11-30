@@ -250,6 +250,10 @@ impl<'edit, 'doc> Cursor<'edit, 'doc> {
 
     /// Request a style for the selected scalar.
     ///
+    /// For a variant written with [`crate::with::yaml_tag`] in this transaction,
+    /// the style must preserve the payload's implicit type. Serde can buffer
+    /// the payload before selecting the variant.
+    ///
     /// # Errors
     /// Returns an error if the node is not a scalar or the style changes its YAML type.
     /// The edit fails at commit if the requested style cannot represent the final value.
@@ -338,7 +342,7 @@ impl<'doc> MappingMut<'_, 'doc> {
                     self.id,
                     &mut self.state.len,
                     name,
-                    |remaining, span| crate::ser::to_string_with_limit(&value, remaining, span),
+                    |remaining, span| crate::ser::serialize_fragment(&value, remaining, span),
                 )
             }
         })?;
@@ -456,8 +460,8 @@ impl<'doc> SequenceMut<'_, 'doc> {
         value: impl Serialize,
     ) -> Result<Cursor<'_, 'doc>, Error> {
         let id = self.context.mutate(|| -> Result<_, Error> {
-            let yaml = self.editor.serialize(&value)?;
-            Ok(self.editor.insert_item(self.id, index, &yaml)?)
+            let fragment = self.editor.serialize(&value)?;
+            Ok(self.editor.insert_item(self.id, index, fragment)?)
         })?;
         self.state.len += 1;
         let context = self.context.child(format_args!("[{index}]"));
@@ -508,13 +512,13 @@ impl<'edit, 'doc> Entry<'edit, 'doc> {
     /// Returns an error if serialization fails or an editing limit is exceeded.
     pub fn or_insert(self, value: impl Serialize) -> Result<Cursor<'edit, 'doc>, Error> {
         self.or_insert_with(|remaining, span| {
-            crate::ser::to_string_with_limit(&value, remaining, span)
+            crate::ser::serialize_fragment(&value, remaining, span)
         })
     }
 
-    fn or_insert_with<S: AsRef<str>>(
+    fn or_insert_with(
         mut self,
-        default: impl FnOnce(usize, Span) -> Result<S, Error>,
+        default: impl FnOnce(usize, Span) -> Result<crate::ser::Fragment<'static>, Error>,
     ) -> Result<Cursor<'edit, 'doc>, Error> {
         let id = self.context.mutate(|| -> Result<_, Error> {
             match self.state {
@@ -532,7 +536,7 @@ impl<'edit, 'doc> Entry<'edit, 'doc> {
     /// # Errors
     /// Returns an error if the existing value is not a mapping or the edit exceeds a limit.
     pub fn or_mapping(self) -> Result<MappingMut<'edit, 'doc>, Error> {
-        self.or_insert_with(|_, _| Ok("{}"))?.into_mapping()
+        self.or_insert_with(|_, _| Ok("{}".into()))?.into_mapping()
     }
 
     /// Edit the entry's sequence, inserting an empty sequence only if the entry is absent.
@@ -540,7 +544,7 @@ impl<'edit, 'doc> Entry<'edit, 'doc> {
     /// # Errors
     /// Returns an error if the existing value is not a sequence or the edit exceeds a limit.
     pub fn or_sequence(self) -> Result<SequenceMut<'edit, 'doc>, Error> {
-        self.or_insert_with(|_, _| Ok("[]"))?.into_sequence()
+        self.or_insert_with(|_, _| Ok("[]".into()))?.into_sequence()
     }
 }
 

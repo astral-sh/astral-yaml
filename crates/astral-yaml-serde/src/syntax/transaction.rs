@@ -132,22 +132,22 @@ impl<'doc> Editor<'doc> {
     pub(crate) fn serialize(
         &self,
         value: &(impl Serialize + ?Sized),
-    ) -> Result<String, crate::Error> {
+    ) -> Result<ser::Fragment<'static>, crate::Error> {
         let (remaining, span) = self.draft.byte_budget();
-        ser::to_string_with_limit(value, remaining, span)
+        ser::serialize_fragment(value, remaining, span)
     }
 
-    pub(crate) fn append_string_entry<S: AsRef<str>>(
+    pub(crate) fn append_string_entry(
         &mut self,
         id: NodeId,
         len: &mut usize,
         name: &str,
-        serialize: impl FnOnce(usize, Span) -> Result<S, crate::Error>,
+        serialize: impl FnOnce(usize, Span) -> Result<ser::Fragment<'static>, crate::Error>,
     ) -> Result<NodeId, crate::Error> {
         let (remaining, span) = self.draft.byte_budget();
         let key = ser::quote_with_limit(name, remaining, span)?;
-        let yaml = serialize(remaining - key.len(), span)?;
-        let (_, value) = self.insert_entry(id, *len, &key, yaml.as_ref())?;
+        let fragment = serialize(remaining - key.len(), span)?;
+        let (_, value) = self.insert_entry(id, *len, &key, fragment)?;
         *len += 1;
         Ok(value)
     }
@@ -157,8 +157,8 @@ impl<'doc> Editor<'doc> {
         id: NodeId,
         value: &(impl Serialize + ?Sized),
     ) -> Result<(), crate::Error> {
-        let yaml = self.serialize(value)?;
-        Ok(self.replace_preserving_style(id, &yaml)?)
+        let fragment = self.serialize(value)?;
+        Ok(self.replace_preserving_style(id, fragment)?)
     }
 
     #[cfg(test)]
@@ -168,17 +168,21 @@ impl<'doc> Editor<'doc> {
         })
     }
 
-    pub(crate) fn replace_preserving_style(&mut self, id: NodeId, yaml: &str) -> Result<(), Error> {
+    pub(crate) fn replace_preserving_style<'a>(
+        &mut self,
+        id: NodeId,
+        yaml: impl Into<ser::Fragment<'a>>,
+    ) -> Result<(), Error> {
         self.mutate(id, |draft, id| {
             draft.replace(id, yaml, ReplacementStyle::Preserve)
         })
     }
 
-    pub(crate) fn insert_item(
+    pub(crate) fn insert_item<'a>(
         &mut self,
         id: NodeId,
         index: usize,
-        yaml: &str,
+        yaml: impl Into<ser::Fragment<'a>>,
     ) -> Result<NodeId, Error> {
         self.mutate(id, |draft, id| draft.insert_item(id, index, yaml))
     }
@@ -187,12 +191,12 @@ impl<'doc> Editor<'doc> {
         self.mutate(id, |draft, id| draft.remove_item(id, index))
     }
 
-    pub(crate) fn insert_entry(
+    pub(crate) fn insert_entry<'a>(
         &mut self,
         id: NodeId,
         index: usize,
         key: &str,
-        value: &str,
+        value: impl Into<ser::Fragment<'a>>,
     ) -> Result<(NodeId, NodeId), Error> {
         self.mutate(id, |draft, id| draft.insert_entry(id, index, key, value))
     }

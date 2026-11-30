@@ -3,8 +3,150 @@ use test_case::{test_case, test_matrix};
 use super::support::edit;
 use astral_yaml_dev::{edit_diff, indoc};
 use astral_yaml_serde::edit::{CollectionStyle, CommentPlacement, PathSegment, ScalarStyle};
-use astral_yaml_serde::{Editable, Tagged};
+use astral_yaml_serde::{Editable, Tagged, Value};
 use serde::Deserialize;
+
+#[test]
+fn updating_a_tagged_null_through_value_keeps_its_spelling_and_typed_value() {
+    let source = "!T null\n";
+    let document =
+        edit::<Tagged<Option<String>>>(source, |mut root| root.update(|value: Value| value));
+    assert_eq!(document.source(), source);
+    assert_eq!(document.value().value, None);
+}
+
+#[test]
+fn updating_a_quoted_tagged_number_keeps_its_quotes() {
+    let source = "!Port '42'\n";
+    let document = edit::<Tagged<u16>>(source, |mut root| root.update(|port: Tagged<u16>| port));
+    assert_eq!(document.source(), source);
+    assert_eq!(document.value().value, 42);
+}
+
+// https://yaml.org/spec/1.2.2/#73-flow-scalar-styles
+#[test]
+fn quoting_a_tagged_number_preserves_its_text_and_numeric_value() {
+    let document = edit::<Tagged<u16>>("!Port 080\n", |mut root| {
+        root.set_scalar_style(ScalarStyle::SingleQuoted)?;
+        assert_eq!(root.read::<Tagged<String>>()?.value, "080");
+        Ok(())
+    });
+    assert_eq!(document.value().value, 80);
+    insta::assert_snapshot!(document.source(), @"!<!Port> '080'");
+}
+
+#[derive(Debug, Deserialize, PartialEq, serde::Serialize)]
+enum Message {
+    Text(String),
+    Payload(serde_json::Value),
+    #[serde(untagged)]
+    Number(u16),
+}
+
+#[derive(Deserialize, serde::Serialize)]
+struct Local(#[serde(with = "astral_yaml_serde::with::yaml_tag")] Message);
+
+#[test]
+fn replacing_a_buffered_enum_payload_keeps_its_string_type() {
+    let document = edit::<Local>("!Text hi\n", |mut root| {
+        root.set(Local(Message::Text("null".into())))
+    });
+    assert_eq!(document.value().0, Message::Text("null".into()));
+    insta::assert_snapshot!(document.source(), @r#"!<!Text> "null""#);
+}
+
+#[test_case("!Payload 42", serde_json::json!("42"); "number to string")]
+#[test_case("!Payload '42'", serde_json::json!(42); "string to number")]
+fn replacing_a_buffered_payload_can_change_type_without_changing_text(
+    source: &str,
+    payload: serde_json::Value,
+) {
+    let replacement = Local(Message::Payload(payload));
+    let document = edit::<Local>(source, |mut root| {
+        root.set(&replacement)?;
+        assert_eq!(root.read::<Local>()?.0, replacement.0);
+        Ok(())
+    });
+    assert_eq!(document.value().0, replacement.0);
+}
+
+#[test_case("!Payload 42\n"; "number")]
+#[test_case("!Payload '42'\n"; "string")]
+fn updating_a_buffered_payload_through_value_keeps_its_original_style(source: &str) {
+    let document = edit::<Local>(source, |mut root| root.update(|value: Value| value));
+    assert_eq!(document.source(), source);
+}
+
+#[test_case(true; "style before replacement")]
+#[test_case(false; "style after replacement")]
+fn a_requested_style_cannot_undo_a_typed_enum_replacement(style_first: bool) {
+    let source = "!Payload 42\n";
+    let mut document = Editable::<Local>::parse(source).unwrap();
+    let error = document
+        .edit(|mut root| {
+            if style_first {
+                root.set_scalar_style(ScalarStyle::Plain)?;
+            }
+
+            root.set(Local(Message::Payload(serde_json::json!("42"))))?;
+            if !style_first {
+                root.set_scalar_style(ScalarStyle::Plain)?;
+            }
+            Ok(())
+        })
+        .unwrap_err();
+    assert_eq!(error.message, "requested style changes the scalar type");
+    assert_eq!(document.source(), source);
+    assert_eq!(document.value().0, Message::Payload(serde_json::json!(42)));
+}
+
+#[test]
+fn an_inserted_enum_accepts_a_compatible_style() {
+    let document = edit::<Vec<Local>>("[]", |root| {
+        root.into_sequence()?
+            .push(Local(Message::Text("42".into())))?
+            .set_scalar_style(ScalarStyle::SingleQuoted)
+    });
+    assert_eq!(document.value()[0].0, Message::Text("42".into()));
+}
+
+#[test]
+fn nested_variants_and_data_tags_with_the_same_name_have_distinct_style_rules() {
+    let mut document = Editable::<Value>::parse("{}").unwrap();
+    let error = document
+        .edit(|root| {
+            let mut map = root.into_mapping()?;
+            let data = Tagged {
+                tag: "!Payload".to_owned(),
+                value: 42,
+            };
+            let variant = Local(Message::Payload(serde_json::json!(42)));
+            let mut items = map.set("items", (data, variant))?.into_sequence()?;
+
+            items.item(0)?.set_scalar_style(ScalarStyle::SingleQuoted)?;
+            assert_eq!(items.item(0)?.read::<Tagged<u16>>()?.value, 42);
+            items.item(1)?.set_scalar_style(ScalarStyle::SingleQuoted)
+        })
+        .unwrap_err();
+    assert_eq!(error.message, "requested style changes the scalar type");
+    assert_eq!(document.source(), "{}");
+}
+
+#[test]
+fn a_collection_tag_does_not_override_child_scalar_resolution() {
+    let source = "!Ports [80]\n";
+    let mut document = Editable::<Tagged<Vec<u16>>>::parse(source).unwrap();
+    let error = document
+        .edit(|root| {
+            let mut ports = root.into_sequence()?;
+            ports.push(443)?;
+            ports.item(0)?.set_scalar_style(ScalarStyle::SingleQuoted)
+        })
+        .unwrap_err();
+    assert_eq!(error.message, "requested style changes the scalar type");
+    assert_eq!(document.source(), source);
+    assert_eq!(document.value().value, [80]);
+}
 
 #[test]
 fn unrelated_edits_preserve_empty_strings_and_tagged_payloads() {
