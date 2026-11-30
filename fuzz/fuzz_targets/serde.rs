@@ -39,7 +39,9 @@ fuzz_target!(|data: &[u8]| {
         }
         Err(error) => {
             assert!(
-                error.span.is_some_and(|span| span.slice(source).is_some()),
+                error
+                    .location
+                    .is_some_and(|location| location.span.slice(source).is_some()),
                 "{error:?}"
             );
         }

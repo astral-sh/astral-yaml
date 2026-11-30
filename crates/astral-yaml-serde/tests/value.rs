@@ -122,7 +122,7 @@ fn alias_expansion_obeys_the_work_budget() {
         work_budget: Some(&budget),
     };
     let error = from_str_with_policy::<Value>("[&port !Port 080, *port]", policy).unwrap_err();
-    insta::assert_snapshot!(error, @"$[1]: deserialization resource limit exceeded at bytes 18..23");
+    insta::assert_snapshot!(error, @"$[1]: deserialization resource limit exceeded at bytes 18..23 (line 1, column 19)");
 }
 
 #[test]

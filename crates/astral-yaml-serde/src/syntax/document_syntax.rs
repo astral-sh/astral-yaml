@@ -125,11 +125,11 @@ impl DocumentSyntax {
     /// content, alias targets, or comment ownership, placement, or order.
     pub fn normalized_yaml(&self) -> Result<String, Error> {
         let region = splice::region(&self.source, self.source.root, OuterComments::Exclude);
-        let output = splice::normalize(self, region)?;
-        Ok(
-            emit::parse_rendered(self.into(), &output, self.source.options, region, &[])?
-                .into_yaml(),
-        )
+        let locate = |error: Error| error.with_source(self.source());
+        let output = splice::normalize(self, region).map_err(locate)?;
+        emit::parse_rendered(self.into(), &output, self.source.options, region, &[])
+            .map(Self::into_yaml)
+            .map_err(locate)
     }
 
     /// Return the YAML source, with LF line endings.

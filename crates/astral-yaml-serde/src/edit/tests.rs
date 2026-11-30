@@ -283,7 +283,10 @@ fn oversized_edit_stops_serializing_early(source: &str, write: Write, path: &str
         .unwrap_err();
     assert_eq!(error.path.as_deref(), Some(path));
     assert_eq!(error.message, "inserted YAML exceeds input byte limit");
-    assert_eq!(error.span, astral_yaml::Span::new(0, source.len()));
+    assert_eq!(
+        error.location.map(|location| location.span),
+        astral_yaml::Span::new(0, source.len())
+    );
     assert_eq!(visits.get(), count);
     assert_eq!(document.source(), source);
 }

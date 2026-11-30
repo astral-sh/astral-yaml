@@ -104,9 +104,10 @@ fn from_stream_with_policy<'de, T: Deserialize<'de>>(
             T::deserialize(value::Value::Null.deserializer(Some(budget)))
                 .map_err(|error| error.located(stream.span()))
         }
-        [_] => from_document_with_policy(stream, 0, policy),
+        [_] => return from_document_with_policy(stream, 0, policy),
         _ => Err(Error::at("expected at most one document", stream.span())),
     }
+    .map_err(|error| error.with_source(stream.source()))
 }
 
 /// Deserialize the document at zero-based `index` in `stream`.
@@ -127,14 +128,15 @@ pub fn from_document_with_policy<'de, T: Deserialize<'de>>(
     index: usize,
     policy: DeserializationPolicy<'_>,
 ) -> Result<T> {
-    let doc = stream
-        .documents()
-        .get(index)
-        .ok_or_else(|| Error::at("document index out of bounds", stream.span()))?;
+    let doc = stream.documents().get(index).ok_or_else(|| {
+        Error::at("document index out of bounds", stream.span()).with_source(stream.source())
+    })?;
 
     let default_budget = Budget::new(DEFAULT_WORK_LIMIT);
     let budget = policy.work_budget.unwrap_or(&default_budget);
-    Context::new(Parsed::new(stream, index), budget).deserialize(doc.root)
+    Context::new(Parsed::new(stream, index), budget)
+        .deserialize(doc.root)
+        .map_err(|error| error.with_source(stream.source()))
 }
 
 #[cfg(feature = "editable")]
@@ -196,7 +198,10 @@ pub(crate) fn check_document_keys(stream: &Stream<'_>) -> Result<()> {
             context
                 .deserializer(NodeId::from_index(index))
                 .check_mapping_keys(entries, Some(node.span))
-                .map_err(|error| Error::at(error.message, error.span))?;
+                .map_err(|mut error| {
+                    error.path = None;
+                    error.with_source(stream.source())
+                })?;
         }
     }
     Ok(())
@@ -277,9 +282,9 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         }
     }
 
-    fn locate(self, mut error: Error) -> Error {
-        if error.span.is_none() {
-            error.span = self.context.input.node(self.id).ok().and_then(Node::span);
+    fn locate(self, error: Error) -> Error {
+        if error.location.is_none() {
+            return error.located(self.context.input.node(self.id).ok().and_then(Node::span));
         }
         error
     }
@@ -1468,7 +1473,7 @@ mod tests {
             let error = result.unwrap_err();
             let message = format!("{}: {}", error.path.unwrap(), error.message);
             let diagnostic =
-                astral_yaml_dev::span_snapshot(source, [(message, error.span.unwrap())]);
+                astral_yaml_dev::span_snapshot(source, [(message, error.location.unwrap().span)]);
             insta::assert_snapshot!(diagnostic, @"
               |
             1 | [&a !shared x, {? [*a, 1]: null, ? [*a, 2]: null}]
@@ -1542,7 +1547,7 @@ mod tests {
                     assert_eq!(bytes, 7);
                     let snippet = astral_yaml_dev::span_snapshot(
                         stream.source(),
-                        [(error.message, error.span.unwrap())],
+                        [(error.message, error.location.unwrap().span)],
                     );
                     insta::assert_snapshot!(snippet, @"
                       |
@@ -1602,7 +1607,7 @@ mod tests {
                 let error = result.unwrap_err();
                 spans.push((
                     format!("budget {budget}: {}", error.message),
-                    error.span.unwrap(),
+                    error.location.unwrap().span,
                 ));
             }
         }

@@ -61,7 +61,7 @@ fn duplicate_keys_abort_edits_even_when_the_field_handles_the_error() {
     let error = document
         .edit(|root| root.field("options")?.into_mapping()?.key_at(1)?.set("a"))
         .unwrap_err();
-    assert_eq!(error.message, "duplicate mapping key");
+    insta::assert_snapshot!(error, @"duplicate mapping key at bytes 16..17 (line 1, column 17)");
     assert_eq!(document.source(), source);
     assert_eq!(document.value().options.0.as_ref().unwrap()["b"], 2);
 }

@@ -1,3 +1,4 @@
+use crate::Position;
 use std::borrow::Cow;
 
 /// A half-open byte range.
@@ -43,6 +44,14 @@ impl Span {
     #[must_use]
     pub const fn is_empty(self) -> bool {
         self.start == self.end
+    }
+
+    /// Returns whether `other` lies entirely within this span.
+    ///
+    /// An empty span at either boundary is contained.
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        self.start <= other.start && other.end <= self.end
     }
 
     /// Returns the covered text if both offsets are in bounds and on UTF-8 boundaries.
@@ -294,25 +303,7 @@ impl<'source> Stream<'source> {
 
     /// Resolves a source offset to a one-based line and Unicode column.
     #[must_use]
-    pub fn location(&self, offset: usize) -> Option<(usize, usize)> {
-        let prefix = self.source.get(..offset)?;
-        let mut line = 1;
-        let mut column = 1;
-        let mut cr = false;
-
-        for c in prefix.chars() {
-            match c {
-                '\n' if cr => {}
-                '\r' | '\n' => {
-                    line += 1;
-                    column = 1;
-                }
-                _ => column += 1,
-            }
-
-            cr = c == '\r';
-        }
-
-        Some((line, column))
+    pub fn position(&self, offset: usize) -> Option<Position> {
+        Position::from_offset(self.source, offset)
     }
 }

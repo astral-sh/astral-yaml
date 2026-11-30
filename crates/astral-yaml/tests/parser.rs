@@ -2,7 +2,7 @@ use test_case::{test_case, test_matrix};
 
 use std::borrow::Cow;
 
-use astral_yaml::{NodeKind, ParseOptions, ScalarStyle, Span, parse, parse_with_options};
+use astral_yaml::{NodeKind, ParseOptions, Position, ScalarStyle, Span, parse, parse_with_options};
 use astral_yaml_dev::span_snapshot;
 
 // https://yaml.org/spec/1.2.2/#51-character-set
@@ -27,7 +27,7 @@ fn ascii_character_checks_cover_chunk_boundaries(padding: usize) {
 
         if let Err(error) = result {
             let expected = character.to_string();
-            assert_eq!(error.span.slice(&source), Some(expected.as_str()));
+            assert_eq!(error.location.span.slice(&source), Some(expected.as_str()));
         }
     }
 }
@@ -194,7 +194,7 @@ fn json_surrogate_pairs(value: u32) {
 #[test_case(r#""\U0000D800\uDC00""#)]
 fn malformed_surrogate_escapes(source: &str) {
     let error = parse(source).unwrap_err();
-    assert!(error.span.slice(source).is_some(), "{source}");
+    assert!(error.location.span.slice(source).is_some(), "{source}");
 }
 
 // https://yaml.org/spec/1.2.2/#8111-block-indentation-indicator
@@ -269,7 +269,7 @@ fn a_tab_outside_block_scalar_indentation_cannot_introduce_more_content(tail: &s
     let source = format!("k: |2-\n  x\n{tail}");
     let error = parse(&source).unwrap_err();
     assert_eq!(error.message, "tab in block scalar indentation");
-    assert_eq!(error.span.slice(&source), Some("\t"));
+    assert_eq!(error.location.span.slice(&source), Some("\t"));
 }
 
 // https://yaml.org/spec/1.2.2/#911-document-prefix
@@ -346,7 +346,7 @@ fn prefix_boms_and_multiple_restricted_quoted_characters() {
 
     let source = "[\"\u{7f}\", \u{80}]";
     let error = parse(source).unwrap_err();
-    assert_eq!(error.span.slice(source), Some("\u{80}"));
+    assert_eq!(error.location.span.slice(source), Some("\u{80}"));
 }
 
 // https://yaml.org/spec/1.2.2/#66-comments
@@ -386,8 +386,8 @@ fn spans_comments_and_locations() {
         ["# lead", "# tail"]
     );
 
-    assert_eq!(stream.location(8), Some((2, 1)));
-    assert_eq!(stream.location(source.len() + 1), None);
+    assert_eq!(stream.position(8), Some(Position { line: 2, column: 1 }));
+    assert_eq!(stream.position(source.len() + 1), None);
 }
 
 #[test]
@@ -399,15 +399,30 @@ fn scalar_borrowing_and_unicode() {
         };
 
         assert!(matches!(s.value, Cow::Borrowed("café")));
-        assert_eq!(stream.location(1), Some((1, 2)));
+        assert_eq!(stream.position(1), Some(Position { line: 1, column: 2 }));
     }
 
     let stream = parse("é\r\nx").unwrap();
-    assert_eq!(stream.location(1), None);
-    assert_eq!(stream.location(2), Some((1, 2)));
-    assert_eq!(stream.location(3), Some((2, 1)));
-    assert_eq!(stream.location(4), Some((2, 1)));
-    assert_eq!(stream.location(5), Some((2, 2)));
+    assert_eq!(stream.position(1), None);
+    assert_eq!(stream.position(2), Some(Position { line: 1, column: 2 }));
+    assert_eq!(stream.position(3), Some(Position { line: 2, column: 1 }));
+    assert_eq!(stream.position(4), Some(Position { line: 2, column: 1 }));
+    assert_eq!(stream.position(5), Some(Position { line: 2, column: 2 }));
+}
+
+// https://yaml.org/spec/1.2.2/#51-character-set
+// https://yaml.org/spec/1.2.2/#54-line-break-characters
+#[test_case("\n"; "LF")]
+#[test_case("\r"; "CR")]
+#[test_case("\r\n"; "CRLF")]
+fn error_positions_count_unicode_scalars_and_line_breaks(newline: &str) {
+    let source = format!("# header{newline}# é\0");
+    let error = parse(&source).unwrap_err();
+    assert_eq!(error.location.span.slice(&source), Some("\0"));
+    assert_eq!(
+        error.location.position,
+        Some(Position { line: 2, column: 4 })
+    );
 }
 
 // https://yaml.org/spec/1.2.2/#733-plain-style
@@ -451,6 +466,18 @@ fn span_construction() {
     assert!(Span::default().is_empty());
     assert_eq!(span.slice("abc"), Some("bc"));
     assert_eq!(span.slice("é"), None);
+}
+
+#[test_case(2, 5, true; "equal")]
+#[test_case(2, 2, true; "empty at start")]
+#[test_case(5, 5, true; "empty at end")]
+#[test_case(1, 3, false; "overlaps start")]
+#[test_case(4, 6, false; "overlaps end")]
+#[test_case(5, 6, false; "adjacent")]
+fn span_contains_the_entire_range(start: usize, end: usize, expected: bool) {
+    let outer = Span::new(2, 5).unwrap();
+    let inner = Span::new(start, end).unwrap();
+    assert_eq!(outer.contains(inner), expected);
 }
 
 // https://yaml.org/spec/1.2.2/#742-flow-mappings
@@ -518,7 +545,8 @@ fn budgets_and_adversarial_nesting() {
 
     options = ParseOptions::default();
     options.max_input_bytes = 2;
-    assert!(parse_with_options("abc", options).is_err());
+    let error = parse_with_options("abc", options).unwrap_err();
+    insta::assert_snapshot!(error, @"input byte limit exceeded at bytes 0..0 (line 1, column 1)");
     assert!(parse_with_options("ab", options).is_ok());
 
     let deep = format!("{}0{}", "[".repeat(10_000), "]".repeat(10_000));
@@ -568,7 +596,10 @@ fn aliases_preserve_identity_and_cycles() {
 #[test_case("\"\\u000X\"")]
 fn invalid_unicode_and_escape_regressions(source: &str) {
     let error = parse(source).unwrap_err();
-    assert!(error.span.slice(source).is_some(), "{source:?}: {error:?}");
+    assert!(
+        error.location.span.slice(source).is_some(),
+        "{source:?}: {error:?}"
+    );
     assert!(error.to_string().contains(error.message));
 }
 
@@ -651,7 +682,7 @@ fn a_double_quoted_continuation_requires_content_before_an_escaped_break(source:
         error.message,
         "expected content before another escaped line break"
     );
-    assert_eq!(error.span.slice(source), Some("\\"));
+    assert_eq!(error.location.span.slice(source), Some("\\"));
 }
 
 // https://yaml.org/spec/1.2.2/#rule-s-double-next-line

@@ -24,13 +24,13 @@ fuzz_target!(|data: &[u8]| {
             Err(error) => {
                 assert!(
                     source
-                        .original_span(error.span)
+                        .original_span(error.location.span)
                         .unwrap()
                         .slice_bytes(data)
                         .is_some()
                 );
             }
         },
-        Err(error) => assert!(error.span.slice_bytes(data).is_some()),
+        Err(error) => assert!(error.location.span.slice_bytes(data).is_some()),
     }
 });

@@ -79,7 +79,7 @@ fn numeric_key_work_budget_spans_documents() {
         let error = load(1).unwrap_err();
         assert_eq!(
             error.value(py).to_string(),
-            "numeric mapping key work limit exceeded at bytes 16..17"
+            "numeric mapping key work limit exceeded at bytes 16..17 (line 2, column 6)"
         );
     });
 }

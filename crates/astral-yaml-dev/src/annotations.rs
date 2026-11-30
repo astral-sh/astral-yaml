@@ -28,7 +28,10 @@ where
 /// Panics if the error has no span or the span cannot slice `source`.
 pub fn diagnostic_snapshot(source: &str, error: impl Into<astral_yaml_serde::Error>) -> String {
     let error = error.into();
-    let span = error.span.expect("diagnostic must have a source span");
+    let span = error
+        .location
+        .expect("diagnostic must have a source span")
+        .span;
     span.slice(source)
         .expect("diagnostic span must slice the source");
     let label = match error.path {

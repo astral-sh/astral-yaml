@@ -220,10 +220,10 @@ impl<'source> Boundary<'source> {
             fragment.text.push('\n');
         }
         if fragment.text.len() > limit {
-            return Err(Error {
-                span: self.body,
-                message: "emitted YAML exceeds input byte limit",
-            });
+            return Err(Error::new(
+                "emitted YAML exceeds input byte limit",
+                self.body,
+            ));
         }
         Ok(Replacement {
             span,
@@ -352,12 +352,7 @@ pub(super) fn render_with_comments<'syntax, Location: Copy + Into<Option<Span>> 
     let region = boundary.body();
     let visible: Vec<_> = root_comments
         .iter()
-        .filter(|comment| {
-            comment
-                .span
-                .into()
-                .is_none_or(|span| super::contains(region, span))
-        })
+        .filter(|comment| comment.span.into().is_none_or(|span| region.contains(span)))
         .cloned()
         .collect();
     let own_line = id == syntax.root
@@ -390,7 +385,7 @@ pub(super) fn apply(
     patches: Vec<(Span, String)>,
     span: Span,
 ) -> Result<String, Error> {
-    let error = |message| Error { span, message };
+    let error = |message| Error::new(message, span);
     let marks = &source.byte_order_marks;
     let mut regions = Vec::new();
     if !marks.is_empty() {

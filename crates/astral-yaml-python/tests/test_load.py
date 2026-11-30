@@ -19,55 +19,61 @@ def _loads_error(data: str | bytes) -> str:
 
 def test_loads_rejects_multiple_documents() -> None:
     assert _loads_error("---\nfirst\n---\nsecond\n") == snapshot(
-        "expected one YAML document at bytes 10..20"
+        "expected one YAML document at bytes 10..20 (line 3, column 1)"
     )
 
 
 def test_loads_rejects_equal_bool_and_int_keys() -> None:
     assert _loads_error("{true: first, 1: second}") == snapshot(
-        "duplicate mapping key at bytes 14..15"
+        "duplicate mapping key at bytes 14..15 (line 1, column 15)"
     )
 
 
 def test_loads_rejects_duplicate_nan_keys() -> None:
     assert _loads_error("{.nan: a, .NaN: b}") == snapshot(
-        "duplicate mapping key at bytes 10..14"
+        "duplicate mapping key at bytes 10..14 (line 1, column 11)"
     )
 
 
 def test_loads_rejects_sequence_key() -> None:
     assert _loads_error("{[1]: a}") == snapshot(
-        "collection keys cannot be used in a Python dict at bytes 1..4"
+        "collection keys cannot be used in a Python dict at bytes 1..4 (line 1, column 2)"
     )
 
 
 def test_loads_rejects_custom_tag() -> None:
     assert _loads_error("!custom text") == snapshot(
-        "unsupported YAML tag !custom at bytes 0..12"
+        "unsupported YAML tag !custom at bytes 0..12 (line 1, column 1)"
     )
 
 
 def test_loads_rejects_int_tag_on_sequence() -> None:
     assert _loads_error("!!int []") == snapshot(
-        "tag does not match node kind at bytes 0..8"
+        "tag does not match node kind at bytes 0..8 (line 1, column 1)"
     )
 
 
 def test_loads_rejects_float_overflow() -> None:
-    assert _loads_error("1e10000") == snapshot("float out of range at bytes 0..7")
+    assert _loads_error("1e10000") == snapshot(
+        "float out of range at bytes 0..7 (line 1, column 1)"
+    )
 
 
 def test_loads_reports_unterminated_flow_sequence() -> None:
-    assert _loads_error("[") == snapshot("unterminated flow sequence at bytes 1..1")
+    assert _loads_error("[") == snapshot(
+        "unterminated flow sequence at bytes 1..1 (line 1, column 2)"
+    )
 
 
 def test_loads_rejects_invalid_utf8() -> None:
-    assert _loads_error(b"\xff") == snapshot("invalid UTF-8 at bytes 0..1")
+    assert _loads_error(b"\xff") == snapshot(
+        "invalid UTF-8 at bytes 0..1 (line 1, column 1)"
+    )
 
 
 def test_loads_reports_byte_offsets_in_utf16() -> None:
     assert _loads_error("!!bool x".encode("utf-16-le")) == snapshot(
-        "scalar does not match its tag at bytes 14..16"
+        "scalar does not match its tag at bytes 14..16 (line 1, column 8)"
     )
 
 
@@ -138,25 +144,25 @@ def _loads_all_error(data: str | bytes) -> str:
     return str(exc.value)
 
 
-def test_loads_all_reports_syntax_error_in_second_document() -> None:
-    assert _loads_all_error("--- 0\n--- [\n") == snapshot(
-        "unterminated flow sequence at bytes 12..12"
+def test_loads_all_reports_syntax_error_in_second_utf16_document() -> None:
+    assert _loads_all_error("--- 0\r\n--- [🌍".encode("utf-16-le")) == snapshot(
+        "expected ',' or ']' at bytes 28..28 (line 2, column 7)"
     )
 
 
 def test_loads_all_rejects_alias_to_previous_document() -> None:
     assert _loads_all_error("--- &items []\n--- *items\n") == snapshot(
-        "unknown alias at bytes 24..25"
+        "unknown alias at bytes 24..25 (line 2, column 11)"
     )
 
 
 def test_loads_all_rejects_custom_tag_in_second_document() -> None:
     assert _loads_all_error("--- 0\n--- !custom text\n") == snapshot(
-        "unsupported YAML tag !custom at bytes 10..22"
+        "unsupported YAML tag !custom at bytes 10..22 (line 2, column 5)"
     )
 
 
 def test_loads_all_reports_byte_offsets_in_second_utf16_document() -> None:
     assert _loads_all_error("--- 0\n--- !!bool x\n".encode("utf-16-le")) == snapshot(
-        "scalar does not match its tag at bytes 34..36"
+        "scalar does not match its tag at bytes 34..36 (line 2, column 12)"
     )

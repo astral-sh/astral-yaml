@@ -37,7 +37,7 @@ fn validate_parts<'a: 's, 's>(
 
     let contains = |outer: Span, inner: Span| -> Result<(), String> {
         valid(inner)?;
-        if outer.start() <= inner.start() && inner.end() <= outer.end() {
+        if outer.contains(inner) {
             Ok(())
         } else {
             Err(format!("span {inner:?} outside parent {outer:?}"))

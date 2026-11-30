@@ -65,23 +65,6 @@ impl Default for ParseOptions {
     }
 }
 
-impl ParseOptions {
-    fn check_input(self, bytes: usize) -> Result<()> {
-        let error = |message| Error {
-            span: Span { start: 0, end: 0 },
-            message,
-        };
-
-        if !(1..=128).contains(&self.max_depth) {
-            return Err(error("max_depth must be between 1 and 128"));
-        }
-        if bytes > self.max_input_bytes {
-            return Err(error("input byte limit exceeded"));
-        }
-        Ok(())
-    }
-}
-
 /// Parses a UTF-8 YAML stream with the default resource limits.
 ///
 /// # Errors
@@ -95,7 +78,13 @@ pub fn parse(source: &str) -> Result<Stream<'_>> {
 /// # Errors
 /// Returns a located error for invalid syntax, invalid options, or an exceeded limit.
 pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Stream<'_>> {
-    options.check_input(source.len())?;
+    let input_error = |message| Error::new(message, Span::default()).with_source(source);
+    if !(1..=128).contains(&options.max_depth) {
+        return Err(input_error("max_depth must be between 1 and 128"));
+    }
+    if source.len() > options.max_input_bytes {
+        return Err(input_error("input byte limit exceeded"));
+    }
 
     Parser {
         source,
@@ -124,6 +113,7 @@ pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Stream<
         colon_cache: Cell::new(None),
     }
     .stream()
+    .map_err(|error| error.with_source(source))
 }
 
 struct Parser<'source> {
@@ -170,13 +160,13 @@ enum SequenceIndent {
 
 impl<'source> Parser<'source> {
     fn error(&self, message: &'static str) -> Error {
-        Error {
-            span: Span {
+        Error::new(
+            message,
+            Span {
                 start: self.pos,
                 end: self.pos + self.rest().chars().next().map_or(0, char::len_utf8),
             },
-            message,
-        }
+        )
     }
 
     fn rest(&self) -> &'source str {
@@ -581,13 +571,13 @@ impl<'source> Parser<'source> {
                     .get(index)
                     .is_some_and(|span| span.start <= offset && offset < span.end)
             {
-                return Err(Error {
-                    span: Span {
+                return Err(Error::new(
+                    "character is not allowed in this context",
+                    Span {
                         start: offset,
                         end: offset + c.len_utf8(),
                     },
-                    message: "character is not allowed in this context",
-                });
+                ));
             }
         }
 
@@ -1142,13 +1132,13 @@ impl<'source> Parser<'source> {
         let (handle, suffix) = raw[1..]
             .find('!')
             .map_or(("!", &raw[1..]), |n| (&raw[..n + 2], &raw[n + 2..]));
-        let prefix = self.tag_prefix(handle).ok_or(Error {
-            span: Span {
+        let prefix = self.tag_prefix(handle).ok_or(Error::new(
+            "undefined tag handle",
+            Span {
                 start,
                 end: start + handle.len(),
             },
-            message: "undefined tag handle",
-        })?;
+        ))?;
         if suffix.is_empty() || suffix.contains('!') {
             return Err(self.error("invalid tag suffix"));
         }

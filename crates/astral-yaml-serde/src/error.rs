@@ -1,34 +1,39 @@
-use astral_yaml::Span;
+use astral_yaml::{Location, Span};
 use std::fmt;
 
-/// A YAML error, optionally associated with a path and source span.
+/// A YAML error, optionally associated with a path and source location.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Error {
-    /// The diagnostic text without its path or byte range.
+    /// The diagnostic text without its path or source location.
     pub message: String,
     /// The position being edited or deserialized, such as `$["ports"][1]`.
     /// A path through an alias describes its use, while the span can refer to its target.
     pub path: Option<String>,
-    /// The range in the YAML source, when the error can be traced to a node.
-    pub span: Option<Span>,
+    /// The byte range and, when available, its line and column.
+    pub location: Option<Location>,
 }
 
 impl Error {
     pub(crate) fn located(mut self, span: impl Into<Option<Span>>) -> Self {
-        self.span = self.span.or(span.into());
+        self.location = self.location.or_else(|| span.into().map(Location::from));
+        self
+    }
+
+    pub(crate) fn with_source(mut self, source: &str) -> Self {
+        self.location = self.location.map(|location| location.with_source(source));
         self
     }
 
     pub(crate) fn at(message: impl Into<String>, span: impl Into<Option<Span>>) -> Self {
-        Self {
-            message: message.into(),
-            path: None,
-            span: span.into(),
-        }
+        Self::new(message).located(span)
     }
 
     pub(crate) fn new(message: impl Into<String>) -> Self {
-        Self::at(message, None)
+        Self {
+            message: message.into(),
+            path: None,
+            location: None,
+        }
     }
 
     // Deserialization discovers the path from leaf to root as it returns the error.
@@ -55,7 +60,10 @@ impl From<fmt::Error> for Error {
 
 impl From<astral_yaml::Error> for Error {
     fn from(error: astral_yaml::Error) -> Self {
-        Self::at(error.message, error.span)
+        Self {
+            location: Some(error.location),
+            ..Self::new(error.message)
+        }
     }
 }
 
@@ -65,10 +73,9 @@ impl fmt::Display for Error {
             write!(f, "{path}: ")?;
         }
         f.write_str(&self.message)?;
-        if let Some(span) = self.span {
-            write!(f, " at bytes {}..{}", span.start(), span.end())?;
+        if let Some(location) = self.location {
+            write!(f, " at {location}")?;
         }
-
         Ok(())
     }
 }

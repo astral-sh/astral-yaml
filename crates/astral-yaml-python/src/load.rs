@@ -6,7 +6,8 @@ use std::fmt;
 
 use astral_yaml::schema::{self, CoreType, ScalarType};
 use astral_yaml::{
-    Budget, Entry, NodeId, NodeKind, ParseOptions, Scalar, ScalarStyle, Source, Span, Stream,
+    Budget, Entry, Location, NodeId, NodeKind, ParseOptions, Scalar, ScalarStyle, Source, Span,
+    Stream,
 };
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
@@ -134,15 +135,15 @@ fn read_input(fp: &Bound<'_, PyAny>, limit: usize) -> PyResult<Input<'static>> {
     }
 }
 
-fn located(message: impl fmt::Display, span: Span, source: Option<&Source<'_>>) -> PyErr {
-    let span = source
-        .and_then(|source| source.original_span(span))
-        .unwrap_or(span);
-    YAMLError::new_err(format!(
-        "{message} at bytes {}..{}",
-        span.start(),
-        span.end()
-    ))
+fn load_error(
+    message: impl fmt::Display,
+    mut location: Location,
+    encoded: Option<&Source<'_>>,
+) -> PyErr {
+    if let Some(span) = encoded.and_then(|source| source.original_span(location.span)) {
+        location.span = span;
+    }
+    YAMLError::new_err(format!("{message} at {location}"))
 }
 
 fn documents<'py>(
@@ -151,7 +152,8 @@ fn documents<'py>(
     encoded: Option<&Source<'_>>,
     mode: DocumentMode,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let stream = astral_yaml::parse(text).map_err(|err| located(err.message, err.span, encoded))?;
+    let stream = astral_yaml::parse(text)
+        .map_err(|error| load_error(error.message, error.location, encoded))?;
     let mut loader = Loader {
         py,
         stream: &stream,
@@ -163,7 +165,7 @@ fn documents<'py>(
         DocumentMode::Single => match stream.documents() {
             [] => Ok(py.None().into_bound(py)),
             [doc] => loader.value(doc.root),
-            [_, second, ..] => Err(located("expected one YAML document", second.span, encoded)),
+            [_, second, ..] => Err(loader.error("expected one YAML document", second.span)),
         },
         DocumentMode::All => Ok(loader.all()?.into_any()),
     }
@@ -188,7 +190,8 @@ impl<'py> Loader<'py, '_> {
     }
 
     fn error(&self, message: impl fmt::Display, span: Span) -> PyErr {
-        located(message, span, self.encoded)
+        let location = Location::from(span).with_source(self.stream.source());
+        load_error(message, location, self.encoded)
     }
 
     fn value(&mut self, id: NodeId) -> PyResult<Bound<'py, PyAny>> {

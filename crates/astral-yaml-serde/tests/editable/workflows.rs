@@ -150,3 +150,18 @@ fn a_commit_error_identifies_the_alias_use_instead_of_the_edit_path() {
     assert_eq!(config.value().default, "80");
     assert_eq!(config.value().ports, [80]);
 }
+
+#[test]
+fn a_commit_error_can_point_to_text_in_the_candidate_only() {
+    let source = "ok: 1\n";
+    let mut document = Editable::<BTreeMap<String, u8>>::parse(source).unwrap();
+    let error = document
+        .edit(|root| {
+            root.into_mapping()?.set("extra", "nope")?;
+            Ok(())
+        })
+        .unwrap_err();
+    insta::assert_snapshot!(error, @r#"$["extra"]: expected an integer at bytes 13..19 (line 2, column 8)"#);
+    assert_eq!(document.source(), source);
+    assert_eq!(document.value()["ok"], 1);
+}

@@ -148,10 +148,7 @@ impl Draft {
     }
 
     pub(super) fn error(&self, message: &'static str) -> Error {
-        Error {
-            span: self.diagnostic_span,
-            message,
-        }
+        Error::new(message, self.diagnostic_span)
     }
 
     pub(super) fn charge(&self, amount: usize) -> Result<(), Error> {
@@ -387,20 +384,14 @@ impl Draft {
     fn sequence_items_mut(&mut self, id: NodeId) -> Result<&mut Vec<NodeId>, Error> {
         match &mut self.slots[id.index()].node.kind {
             NodeKind::Sequence { items, .. } => Ok(items),
-            _ => Err(Error {
-                span: self.diagnostic_span,
-                message: "expected a sequence",
-            }),
+            _ => Err(Error::new("expected a sequence", self.diagnostic_span)),
         }
     }
 
     fn mapping_entries_mut(&mut self, id: NodeId) -> Result<&mut Vec<(NodeId, NodeId)>, Error> {
         match &mut self.slots[id.index()].node.kind {
             NodeKind::Mapping { entries, .. } => Ok(entries),
-            _ => Err(Error {
-                span: self.diagnostic_span,
-                message: "expected a mapping",
-            }),
+            _ => Err(Error::new("expected a mapping", self.diagnostic_span)),
         }
     }
 

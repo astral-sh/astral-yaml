@@ -59,7 +59,7 @@ impl LocatedComment<'_> {
         comment: &Comment<Option<Span>>,
         before: bool,
     ) -> Option<Anchor> {
-        if super::contains(region, self.span) {
+        if region.contains(self.span) {
             return None;
         }
         let breaks = outer_comment_breaks(comment, self.comment, before)?;
@@ -118,9 +118,7 @@ pub(super) fn prepare(
                         .iter()
                         .any(|comment| {
                             comment.placement == CommentPlacement::Inline
-                                && comment
-                                    .span
-                                    .is_some_and(|span| super::contains(marker_line, span))
+                                && comment.span.is_some_and(|span| marker_line.contains(span))
                         })
                         .then_some(marker.start())
                 }
@@ -240,10 +238,7 @@ impl RootComments {
             bytes = bytes
                 .checked_add(anchor.before.len() + 1 + comment.text.len() + anchor.after.len())
                 .filter(|&size| size <= original.options.max_input_bytes)
-                .ok_or(Error {
-                    span: region,
-                    message: "emitted YAML exceeds input byte limit",
-                })?;
+                .ok_or(Error::new("emitted YAML exceeds input byte limit", region))?;
             previous_position = anchor.at;
             if comment.placement == CommentPlacement::Trailing {
                 plan.trailing_end = Some(anchor.at);
@@ -375,7 +370,7 @@ impl RootComments {
             .filter_map(|comment| comment.span.map(|span| (span.start(), comment)))
             .collect();
         for comment in &original.nodes[original.root.index()].comments {
-            if region.is_some_and(|region| super::contains(region, comment.span)) {
+            if region.is_some_and(|region| region.contains(comment.span)) {
                 continue;
             }
             match retained.get(&comment.span.start()) {
@@ -475,7 +470,7 @@ impl InlineLayout {
             .enumerate()
             .filter_map(|(index, comment)| {
                 (comment.placement == CommentPlacement::Inline
-                    && comment.span.is_none_or(|span| super::contains(body, span)))
+                    && comment.span.is_none_or(|span| body.contains(span)))
                 .then_some(index)
             })
             .collect::<Vec<_>>();
@@ -535,7 +530,7 @@ impl InlineLayout {
             // not remain outside the rewrite when it becomes an opening one.
             moved.extend(root.comments.iter().filter_map(|comment| {
                 let span = comment.span?;
-                (comment.placement == CommentPlacement::Inline && super::contains(body, span))
+                (comment.placement == CommentPlacement::Inline && body.contains(span))
                     .then_some(span.start())
             }));
         }
@@ -545,7 +540,7 @@ impl InlineLayout {
             moved.extend(root.comments[first..].iter().filter_map(|comment| {
                 comment
                     .span
-                    .filter(|&span| super::contains(body, span))
+                    .filter(|&span| body.contains(span))
                     .map(Span::start)
             }));
         }
@@ -581,7 +576,7 @@ fn removed_inline_comments(
         .iter()
         .filter_map(|comment| {
             (comment.placement == CommentPlacement::Inline
-                && super::contains(body, comment.span)
+                && body.contains(comment.span)
                 && !retained.contains(&comment.span))
             .then_some(comment.span.start())
         })
@@ -612,7 +607,7 @@ fn end_slots(
     let mut next = None;
     for (index, comment) in root.comments.iter().enumerate().rev() {
         following[index] = next;
-        if let Some(span) = comment.span.filter(|&span| !super::contains(body, span)) {
+        if let Some(span) = comment.span.filter(|&span| !body.contains(span)) {
             next = Some(span);
         }
     }
@@ -639,7 +634,7 @@ fn end_slots(
                 slots.push(EndSlot::Missing(at));
             }
         }
-        if let Some(span) = comment.span.filter(|&span| !super::contains(body, span)) {
+        if let Some(span) = comment.span.filter(|&span| !body.contains(span)) {
             previous = span.end();
         }
     }
@@ -664,7 +659,7 @@ fn occupied_markers(
         .iter()
         .filter_map(|comment| {
             let span = comment.span?;
-            if comment.placement != CommentPlacement::Inline || super::contains(body, span) {
+            if comment.placement != CommentPlacement::Inline || body.contains(span) {
                 return None;
             }
             let index = markers.partition_point(|marker| marker.end() <= span.start());
@@ -740,7 +735,7 @@ impl RootLayout {
                 (matches!(kind, RootKind::BlockCollection { .. })
                     && comment.placement == CommentPlacement::Detached
                     && comment.position == CommentPosition::After
-                    && super::contains(body, span)
+                    && body.contains(span)
                     && splice::indent(&original.text, span.start()) > indent)
                     .then_some(span.start())
             })
@@ -827,7 +822,7 @@ impl RootLayout {
         {
             return None;
         }
-        if !super::contains(self.body, span) {
+        if !self.body.contains(span) {
             return Some(span);
         }
         if comment.placement == CommentPlacement::Leading && self.inline.start.is_some() {

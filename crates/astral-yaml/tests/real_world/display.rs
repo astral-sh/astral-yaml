@@ -1,10 +1,16 @@
 use std::fmt::Write;
 
-use astral_yaml::{CollectionStyle, Node, NodeId, NodeKind, ScalarStyle, Span, Stream};
+use astral_yaml::{CollectionStyle, Node, NodeId, NodeKind, Position, ScalarStyle, Span, Stream};
 
 fn location(stream: &Stream<'_>, span: Span) -> String {
-    let (start_line, start_column) = stream.location(span.start()).unwrap();
-    let (end_line, end_column) = stream.location(span.end()).unwrap();
+    let Position {
+        line: start_line,
+        column: start_column,
+    } = stream.position(span.start()).unwrap();
+    let Position {
+        line: end_line,
+        column: end_column,
+    } = stream.position(span.end()).unwrap();
 
     format!("{start_line}:{start_column}..{end_line}:{end_column}")
 }

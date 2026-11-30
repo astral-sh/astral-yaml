@@ -349,7 +349,7 @@ fn serialized_complex_keys_obey_the_parser_byte_budget() {
     let mapping = BTreeMap::from([(key, 0)]);
     let error = to_string(&mapping).unwrap_err();
     assert_eq!(error.message, "input byte limit exceeded");
-    assert!(error.span.is_none());
+    assert!(error.location.is_none());
 }
 
 #[test]

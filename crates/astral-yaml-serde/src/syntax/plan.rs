@@ -89,7 +89,7 @@ fn same_comments(old: &[Comment], new: &[Comment<Option<Span>>]) -> bool {
 /// Return whether only existing comments outside the node's span have changed.
 /// New comments require a layout decision and cannot use this shortcut.
 fn only_outer_comments(old: &Node, new: &Node<Option<Span>>) -> bool {
-    let body = |span| super::contains(old.span, span);
+    let body = |span| old.span.contains(span);
     if new.comments.iter().any(|comment| comment.span.is_none()) {
         return false;
     }
@@ -242,10 +242,10 @@ impl Plan<'_> {
             )?;
             retained_bytes
                 .try_charge(rendered.text.len())
-                .ok_or(Error {
-                    span: rewrite.boundary.body(),
-                    message: "emitted YAML exceeds input byte limit",
-                })?;
+                .ok_or(Error::new(
+                    "emitted YAML exceeds input byte limit",
+                    rewrite.boundary.body(),
+                ))?;
             patches.push((rendered.span, rendered.text));
         }
         patches.append(&mut root_comments.after_body);

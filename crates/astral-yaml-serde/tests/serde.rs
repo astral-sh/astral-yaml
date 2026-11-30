@@ -529,9 +529,9 @@ fn serialization_escapes_at_different_offsets(padding: usize) {
 }
 
 #[test]
-fn error_display_includes_the_path_and_utf8_byte_offsets() {
-    let error = from_str::<BTreeMap<&str, u8>>("café: nope").unwrap_err();
-    insta::assert_snapshot!(error, @r#"$["café"]: expected an integer at bytes 7..11"#);
+fn error_display_includes_the_path_position_and_utf8_byte_offsets() {
+    let error = from_str::<BTreeMap<&str, u8>>("# menu\r\ncafé: nope").unwrap_err();
+    insta::assert_snapshot!(error, @r#"$["café"]: expected an integer at bytes 15..19 (line 2, column 7)"#);
 }
 
 // A YAML stream can contain zero documents.
@@ -560,7 +560,7 @@ fn zero_document_streams_share_the_work_budget() {
     );
 
     let error = from_str_with_policy::<Value>("# comment", policy).unwrap_err();
-    insta::assert_snapshot!(error, @"deserialization resource limit exceeded at bytes 0..9");
+    insta::assert_snapshot!(error, @"deserialization resource limit exceeded at bytes 0..9 (line 1, column 1)");
 }
 
 #[test]
@@ -587,23 +587,12 @@ fn explicit_empty_document_can_be_deserialized_by_index() {
 
 #[test]
 fn located_failures_and_document_count() {
-    let errors = ["---\n---\n", "[", "256"].map(|source| {
-        let error = from_str::<u8>(source).unwrap_err();
-        diagnostic_snapshot(source, error)
-    });
-    insta::assert_snapshot!(errors.join("\n\n"), @"
-      |
-    1 | / ---
-    2 | | ---
-      | |____^ expected at most one document
-
-      |
-    1 | [
-      |  ^ unterminated flow sequence
-
-      |
-    1 | 256
-      | ^^^ $: integer out of range
+    let errors =
+        ["---\n---\n", "[", "256"].map(|source| from_str::<u8>(source).unwrap_err().to_string());
+    insta::assert_snapshot!(errors.join("\n"), @"
+    expected at most one document at bytes 0..8 (line 1, column 1)
+    unterminated flow sequence at bytes 1..1 (line 1, column 2)
+    $: integer out of range at bytes 0..3 (line 1, column 1)
     ");
 
     for source in ["[]", "[1]", "[1,2,3]"] {

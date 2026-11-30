@@ -29,6 +29,7 @@ mod budget;
 pub mod comments;
 pub mod emit;
 mod error;
+mod location;
 mod model;
 mod parser;
 pub mod schema;
@@ -37,6 +38,7 @@ mod warnings;
 
 pub use budget::Budget;
 pub use error::Error;
+pub use location::{Location, Position};
 pub use model::{
     CollectionStyle, Comment, Directive, Document, Entry, Node, NodeId, NodeKind, Property, Scalar,
     ScalarStyle, Span, Stream,

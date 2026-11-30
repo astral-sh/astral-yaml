@@ -1,6 +1,6 @@
 use test_case::{test_case, test_matrix};
 
-use astral_yaml::{Encoding, Source, Span};
+use astral_yaml::{Encoding, Position, Source, Span};
 
 fn encode(text: &str, encoding: Encoding) -> Vec<u8> {
     match encoding {
@@ -65,7 +65,7 @@ fn a_non_ascii_initial_character_needs_a_bom(encoding: Encoding) {
     let bytes = encode("éx", encoding);
     let error = Source::from_bytes(&bytes).unwrap_err();
     assert_eq!(
-        error.span.slice_bytes(&bytes).unwrap(),
+        error.location.span.slice_bytes(&bytes).unwrap(),
         encode("é", encoding)
     );
     assert_eq!(
@@ -78,18 +78,15 @@ fn a_non_ascii_initial_character_needs_a_bom(encoding: Encoding) {
 #[test]
 fn invalid_encodings_and_limits() {
     for bytes in [
-        &[0xff][..],
-        &[0xef, 0xbb],
+        &[0xef, 0xbb][..],
         &[0xff, 0xfe, 1],
         &[0xfe, 0xff, 0xd8, 0],
-        &[0xfe, 0xff, 0xd8, 0, 0, 1],
         &[0xff, 0xfe, 0, 0xdc],
         &[0, 0, 0xfe, 0xff, 0],
         &[0xff, 0xfe, 0, 0, 0, 0xd8, 0, 0],
-        &[0, 0, 0xfe, 0xff, 0, 0x11, 0, 0],
     ] {
         let error = Source::try_from(bytes).unwrap_err();
-        assert!(error.span.slice_bytes(bytes).is_some());
+        assert!(error.location.span.slice_bytes(bytes).is_some());
     }
 
     assert!(Source::with_limit(b"abc", 2).is_err());
@@ -97,4 +94,30 @@ fn invalid_encodings_and_limits() {
 
     assert_eq!(Source::from_bytes(b"").unwrap().text(), "");
     assert!(Source::from_bytes(b"[").unwrap().parse().is_err());
+}
+
+// https://yaml.org/spec/1.2.2/#52-character-encodings
+#[test_case(Encoding::Utf8, &[0xff]; "invalid UTF-8")]
+#[test_case(Encoding::Utf16Le, &[0, 0xd8, b'x', 0]; "invalid UTF-16 surrogate pair")]
+#[test_case(Encoding::Utf16Be, &[0xd8, 0, 0]; "truncated UTF-16 trail unit")]
+#[test_case(Encoding::Utf32Be, &[0, 0x11, 0, 0]; "invalid UTF-32 code point")]
+fn decoding_errors_locate_the_end_of_the_valid_prefix(encoding: Encoding, malformed: &[u8]) {
+    let mut bytes = encode("a\r\né🌍", encoding);
+    let start = bytes.len();
+    bytes.extend_from_slice(malformed);
+
+    let error = Source::from_bytes(&bytes).unwrap_err();
+    let expected_start = if encoding == Encoding::Utf16Be {
+        start + 2
+    } else {
+        start
+    };
+    assert_eq!(
+        error.location.span,
+        Span::new(expected_start, bytes.len()).unwrap()
+    );
+    assert_eq!(
+        error.location.position,
+        Some(Position { line: 2, column: 3 })
+    );
 }

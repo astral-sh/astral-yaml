@@ -41,7 +41,11 @@ fn official_yaml_test_suite() {
         if directory.join("error").exists() {
             let error = astral_yaml::parse(&source)
                 .expect_err(&format!("{} must be rejected", path.display()));
-            assert!(error.span.slice(&source).is_some(), "{}", path.display());
+            assert!(
+                error.location.span.slice(&source).is_some(),
+                "{}",
+                path.display()
+            );
             invalid += 1;
             continue;
         }
@@ -69,7 +73,11 @@ fn fuzz_regressions() {
             let source = fs::read_to_string(&path).unwrap();
             let error =
                 astral_yaml::parse(&source).expect_err("malformed regression must be rejected");
-            assert!(error.span.slice(&source).is_some(), "{}", path.display());
+            assert!(
+                error.location.span.slice(&source).is_some(),
+                "{}",
+                path.display()
+            );
         }
     }
 }
@@ -93,7 +101,7 @@ fn every_corpus_prefix_has_valid_spans() {
                     });
                 }
                 Err(error) => assert!(
-                    error.span.slice(prefix).is_some(),
+                    error.location.span.slice(prefix).is_some(),
                     "{} truncated at {end}: {error}",
                     path.display()
                 ),
