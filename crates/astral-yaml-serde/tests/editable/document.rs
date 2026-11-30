@@ -191,10 +191,9 @@ fn typed_metadata_and_errors_use_the_lf_source() {
 
     let invalid = source.replace("30", "invalid");
     let error = Editable::<Config>::parse(&invalid.replace('\n', "\r\n")).unwrap_err();
-    assert_eq!(
-        error,
-        astral_yaml_serde::from_str::<Config>(&invalid).unwrap_err()
-    );
+    let expected = astral_yaml_serde::from_str::<Config>(&invalid).unwrap_err();
+    assert_eq!(error.to_string(), expected.to_string());
+    assert_eq!(error.source_range().unwrap().source(), invalid);
 }
 
 #[test]
