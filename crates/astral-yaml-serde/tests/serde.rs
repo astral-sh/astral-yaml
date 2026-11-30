@@ -1,4 +1,4 @@
-use astral_yaml::{Budget, Encoding};
+use astral_yaml::{Budget, Encoding, ParseOptions};
 use astral_yaml_dev::diagnostic_snapshot;
 use test_case::test_case;
 
@@ -554,6 +554,7 @@ fn zero_document_streams_share_the_work_budget() {
     let budget = Budget::new(1);
     let policy = DeserializationPolicy {
         work_budget: Some(&budget),
+        ..DeserializationPolicy::default()
     };
     assert_eq!(
         from_str_with_policy::<Value>("", policy).unwrap(),
@@ -562,6 +563,24 @@ fn zero_document_streams_share_the_work_budget() {
 
     let error = from_str_with_policy::<Value>("# comment", policy).unwrap_err();
     insta::assert_snapshot!(error, @"deserialization resource limit exceeded at bytes 0..9 (line 1, column 1)");
+}
+
+// https://yaml.org/spec/1.2.2/#823-block-nodes
+#[test]
+fn string_deserialization_can_opt_in_to_under_indented_quotes() {
+    let source = "message: 'first\nsecond'\n";
+    let error = from_str::<BTreeMap<String, String>>(source).unwrap_err();
+    assert_eq!(error.message, "invalid continuation of quoted scalar");
+
+    let policy = DeserializationPolicy {
+        parse_options: ParseOptions {
+            allow_under_indented_quoted_scalars: true,
+            ..ParseOptions::default()
+        },
+        ..DeserializationPolicy::default()
+    };
+    let fields: BTreeMap<String, String> = from_str_with_policy(source, policy).unwrap();
+    assert_eq!(fields["message"], "first second");
 }
 
 #[test]
@@ -617,6 +636,7 @@ fn serde_work_budget_shares_alias_costs_across_documents() {
     let budget = Budget::new(5);
     let policy = DeserializationPolicy {
         work_budget: Some(&budget),
+        ..DeserializationPolicy::default()
     };
     let values: Vec<&str> = from_document_with_policy(&stream, 0, policy).unwrap();
     assert_eq!(values, ["value", "value"]);
@@ -638,6 +658,7 @@ fn serde_work_budget_can_exceed_the_default_limit() {
     let budget = Budget::new(1_010_000);
     let policy = DeserializationPolicy {
         work_budget: Some(&budget),
+        ..DeserializationPolicy::default()
     };
     from_str_with_policy::<de::IgnoredAny>(&source, policy).unwrap();
 }
@@ -648,6 +669,7 @@ fn serde_work_budget_also_covers_comment_processing() {
     let budget = Budget::new(2);
     let policy = DeserializationPolicy {
         work_budget: Some(&budget),
+        ..DeserializationPolicy::default()
     };
     let error = from_str_with_policy::<Commented<'_, u8>>(source, policy).unwrap_err();
     assert_eq!(error.message, "deserialization resource limit exceeded");

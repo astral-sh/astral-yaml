@@ -37,6 +37,27 @@ fn typed_edits_preserve_unknown_fields_and_refresh_metadata() {
     assert_eq!(config.into_inner().timeout.value, 100);
 }
 
+// https://yaml.org/spec/1.2.2/#823-block-nodes
+#[test]
+fn typed_edits_reuse_the_quoted_scalar_compatibility_option() {
+    let source = "timeout: 30\nmessage: 'first\nsecond'\n";
+    let mut config = Editable::<Config>::parse_with_options(
+        source,
+        ParseOptions {
+            allow_under_indented_quoted_scalars: true,
+            ..ParseOptions::default()
+        },
+    )
+    .unwrap();
+    config.set_at(["timeout"], 100).unwrap();
+    insta::assert_snapshot!(config.source(), @"
+    timeout: 100
+    message: 'first
+    second'
+    ");
+    assert_eq!(config.value().timeout.value, 100);
+}
+
 // https://yaml.org/spec/1.2.2/#3213-node-comparison
 #[test]
 fn duplicate_keys_abort_edits_even_when_the_field_handles_the_error() {
@@ -305,6 +326,7 @@ fn typed_parse_uses_explicit_limits(max_depth: usize, max_nodes: usize, max_inpu
             max_depth,
             max_nodes,
             max_input_bytes,
+            ..ParseOptions::default()
         },
     );
     assert!(result.is_err());

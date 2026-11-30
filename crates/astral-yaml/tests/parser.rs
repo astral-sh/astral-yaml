@@ -3,7 +3,7 @@ use test_case::{test_case, test_matrix};
 use std::borrow::Cow;
 
 use astral_yaml::{NodeKind, ParseOptions, Position, ScalarStyle, Span, parse, parse_with_options};
-use astral_yaml_dev::span_snapshot;
+use astral_yaml_dev::{diagnostic_snapshot, span_snapshot};
 
 // https://yaml.org/spec/1.2.2/#51-character-set
 #[test_case(0)]
@@ -347,6 +347,113 @@ fn prefix_boms_and_multiple_restricted_quoted_characters() {
     let source = "[\"\u{7f}\", \u{80}]";
     let error = parse(source).unwrap_err();
     assert_eq!(error.location.span.slice(source), Some("\u{80}"));
+}
+
+// https://yaml.org/spec/1.2.2/#823-block-nodes
+#[test]
+fn under_indented_quoted_scalars_require_an_opt_in() {
+    let source = "with:\n  json: '{\n    \"key\": \"npm-remote\"\n  }'\n";
+    let error = parse(source).unwrap_err();
+    insta::assert_snapshot!(diagnostic_snapshot(source, error), @r#"
+      |
+    2 |   json: '{
+    3 |     "key": "npm-remote"
+    4 |   }'
+      |   ^ invalid continuation of quoted scalar
+    "#);
+
+    let stream = parse_with_options(
+        source,
+        ParseOptions {
+            allow_under_indented_quoted_scalars: true,
+            ..ParseOptions::default()
+        },
+    )
+    .unwrap();
+    let scalar = stream
+        .nodes()
+        .iter()
+        .find_map(|node| match &node.kind {
+            NodeKind::Scalar(scalar) if scalar.style == ScalarStyle::SingleQuoted => Some(scalar),
+            _ => None,
+        })
+        .expect("expected a single-quoted scalar");
+    let label = format!("{:?}", scalar.value);
+    insta::assert_snapshot!(span_snapshot(source, [(label, scalar.span)]), @r#"
+      |
+    1 |   with:
+    2 |     json: '{
+      |  _________^
+    3 | |     "key": "npm-remote"
+    4 | |   }'
+      | |____^ "{ \"key\": \"npm-remote\" }"
+    "#);
+}
+
+// https://yaml.org/spec/1.2.2/#73-flow-scalar-styles
+#[test_case("outer:\n  key: \"first\n  second\"\n", "first second"; "same column")]
+#[test_case("outer:\n  key: ['first\nsecond']\n", "first second"; "column zero in a flow sequence")]
+#[test_case("key: \"first\\\r\nsecond\"\n", "firstsecond"; "escaped break")]
+#[test_case("key: 'first\n\t\n\t second'\n", "first\nsecond"; "tab prefix and blank line")]
+fn opted_in_quoted_continuations_use_normal_folding(source: &str, expected: &str) {
+    assert!(parse(source).is_err());
+    let stream = parse_with_options(
+        source,
+        ParseOptions {
+            allow_under_indented_quoted_scalars: true,
+            ..ParseOptions::default()
+        },
+    )
+    .unwrap();
+    let scalar = stream
+        .nodes()
+        .iter()
+        .find_map(|node| match &node.kind {
+            NodeKind::Scalar(scalar)
+                if matches!(
+                    scalar.style,
+                    ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted
+                ) =>
+            {
+                Some(scalar)
+            }
+            _ => None,
+        })
+        .expect("expected a quoted scalar");
+    assert_eq!(scalar.value, expected);
+}
+
+// https://yaml.org/spec/1.2.2/#912-document-markers
+// https://yaml.org/spec/1.2.2/#731-double-quoted-style
+#[test_case("key: 'first\n---\nsecond'\n", "invalid continuation of quoted scalar"; "start marker")]
+#[test_case("key: 'first\n...\nsecond'\n", "invalid continuation of quoted scalar"; "end marker")]
+#[test_case("key: 'first\n", "invalid continuation of quoted scalar"; "eof after break")]
+#[test_case("key: 'first\nsecond", "unterminated quoted scalar"; "missing closing quote")]
+#[test_case("key: \"first\n\\q\"\n", "unknown escape"; "invalid escape")]
+#[test_case("key: \"first\n\\\nsecond\"\n", "expected content before another escaped line break"; "empty escaped continuation")]
+#[test_case("key: ['first\nsecond'\n]\n", "flow continuation must be indented"; "flow collection delimiter")]
+fn opted_in_quoted_continuations_still_check_other_syntax(source: &str, expected: &str) {
+    let error = parse_with_options(
+        source,
+        ParseOptions {
+            allow_under_indented_quoted_scalars: true,
+            ..ParseOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.message, expected);
+}
+
+// https://yaml.org/spec/1.2.2/#823-block-nodes
+#[test_case("key:\n'first'\n"; "opening quote")]
+#[test_case("key: first\nsecond\n"; "plain scalar")]
+#[test_case("key: |\n  first\nsecond\n"; "block scalar")]
+fn opt_in_only_relaxes_quoted_continuation_indentation(source: &str) {
+    let options = ParseOptions {
+        allow_under_indented_quoted_scalars: true,
+        ..ParseOptions::default()
+    };
+    assert!(parse_with_options(source, options).is_err());
 }
 
 // https://yaml.org/spec/1.2.2/#66-comments
@@ -846,7 +953,7 @@ fn directive_with_many_parameters(header: &str, error: Option<&str>) {
 fn undefined_tag_handle_span() {
     let source = "key: !missing!type";
     let error = parse(source).unwrap_err();
-    insta::assert_snapshot!(astral_yaml_dev::diagnostic_snapshot(source, error), @"
+    insta::assert_snapshot!(diagnostic_snapshot(source, error), @"
       |
     1 | key: !missing!type
       |      ^^^^^^^^^ undefined tag handle

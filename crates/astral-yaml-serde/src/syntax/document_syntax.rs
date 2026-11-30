@@ -156,7 +156,7 @@ impl DocumentSyntax {
         self.source.nodes.get(id.index())
     }
 
-    /// Return the parser limits used to load this document and check its edits.
+    /// Return the parser options used to load this document and check its edits.
     #[must_use]
     pub fn options(&self) -> ParseOptions {
         self.source.options

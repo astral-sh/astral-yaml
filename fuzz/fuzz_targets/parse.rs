@@ -14,6 +14,7 @@ fuzz_target!(|data: &[u8]| {
         max_depth: 64,
         max_nodes: 16_384,
         max_input_bytes: 65_536,
+        ..ParseOptions::default()
     };
 
     match parse_with_options(source, options) {
