@@ -90,7 +90,18 @@ jobs:
         uses: CodSpeedHQ/action@af75f77f17a054769abefaa42fe8dc2975469b5f # v5.6.3
         with:
           mode: simulation
-          run: .venv/bin/pytest benchmarks --codspeed -m "$BENCHMARK_MARKER"
+          run: |
+            set -e
+            if [ "$BENCHMARK_MARKER" = compare ]; then
+              .venv/bin/pytest benchmarks --codspeed -m compare
+            else
+              # Give each uv-ci dump a fresh Python heap.
+              dumps='benchmarks/test_python.py::test_dumps[uv-ci]'
+              dump='benchmarks/test_python.py::test_dump[uv-ci]'
+              .venv/bin/pytest benchmarks --codspeed -m 'not compare' --deselect "$dumps" --deselect "$dump"
+              .venv/bin/pytest --codspeed "$dumps"
+              .venv/bin/pytest --codspeed "$dump"
+            fi
 
   python-compare:
     name: CodSpeed (Python comparisons)
