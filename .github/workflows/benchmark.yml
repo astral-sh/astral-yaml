@@ -64,8 +64,32 @@ jobs:
               uv run --only-dev --locked cargo codspeed run -p astral-yaml-dev --bench yaml -m simulation
             fi
 
+  python-changes:
+    name: Check Python benchmark inputs
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      serde-only: ${{ steps.diff.outputs.serde-only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: &check-diff github.event_name == 'pull_request' && env.COMPARE_IMPLEMENTATIONS != 'true'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - id: diff
+        if: *check-diff
+        run: |
+          # Compare the PR merge with its base, including both sides of any rename.
+          if git diff --quiet --no-renames HEAD^ HEAD -- . ':(exclude)crates/astral-yaml-serde/'; then
+            echo 'serde-only=true' >> "$GITHUB_OUTPUT"
+          fi
+
   python:
     name: CodSpeed (Python)
+    needs: python-changes
+    if: needs.python-changes.outputs.serde-only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

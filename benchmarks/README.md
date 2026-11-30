@@ -22,8 +22,9 @@ counts events as it reads the stream, with strict indentation and comments enabl
 The benchmark checks that both parsers return the same counts before timing them.
 The deserialization groups measure construction of values and typed structs separately.
 
-Pull requests receive CodSpeed reports. Add the `benchmarks:compare` label to
-include comparisons with other implementations. Local `cargo bench` timings
+Pull requests confined to `crates/astral-yaml-serde/` run only the Rust benchmarks.
+Add the `benchmarks:compare` label to run both suites and compare with other
+implementations. Local `cargo bench` timings
 measure elapsed time and are not directly comparable to CodSpeed's simulation.
 
 ## Python bindings
