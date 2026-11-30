@@ -27,7 +27,7 @@ use std::{fmt, slice, vec};
 /// assert_eq!(value.as_u128(), Some(8080));
 /// # Ok::<(), astral_yaml_serde::Error>(())
 /// ```
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Eq)]
 pub struct Mapping(Vec<(Value, Value)>);
 
 impl Deref for Mapping {
@@ -104,11 +104,9 @@ impl PartialEq for Mapping {
     }
 }
 
-impl Eq for Mapping {}
-
 impl Serialize for Mapping {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_map(self.iter().map(|(key, value)| (key, value)))
+        serializer.collect_map(self.into_iter().map(|(key, value)| (key, value)))
     }
 }
 

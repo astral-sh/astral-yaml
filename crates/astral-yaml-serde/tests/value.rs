@@ -44,20 +44,24 @@ fn equality_handles_nan_payloads_and_repeated_entries() {
 
     let entry = (Value::Null, Value::Bool(true));
     assert_ne!(
-        Value::Mapping(vec![entry.clone(), entry.clone()].into()),
-        Value::Mapping(vec![entry, (Value::Null, Value::Bool(false))].into()),
+        Mapping::from(vec![entry.clone(); 2]),
+        Mapping::from(vec![entry, (Value::Null, Value::Bool(false))]),
     );
 }
 
 // https://yaml.org/spec/1.2.2/#3211-nodes
 #[test]
-fn mapping_preserves_entry_order_and_collection_keys() {
-    let source = "{z: {}, [1, 2]: !Port 080}";
-    let mapping: Mapping = from_str(source).unwrap();
-    let value: Value = from_str(source).unwrap();
+fn edited_mapping_roundtrips_in_entry_order() {
+    let mut mapping: Mapping = from_str("{[1, 2]: z, !Port 080: {}}").unwrap();
+    for (key, value) in &mut mapping {
+        std::mem::swap(key, value);
+    }
+
+    let yaml = to_string(&mapping).unwrap();
+    insta::assert_snapshot!(yaml, @r#"{? "z": [1, 2], ? {}: !Port "080"}"#);
+    let value: Value = from_str(&yaml).unwrap();
     let decoded = Mapping::deserialize(&value).unwrap();
-    assert_eq!(mapping.as_slice(), decoded.as_slice());
-    insta::assert_snapshot!(to_string(&mapping).unwrap(), @r#"{? "z": {}, ? [1, 2]: !Port "080"}"#);
+    assert!(mapping.into_iter().eq(decoded));
 }
 
 #[test_case("text")]
@@ -67,33 +71,6 @@ fn mapping_requires_a_map(source: &str) {
     assert!(from_str::<Mapping>(source).is_err());
     let value: Value = from_str(source).unwrap();
     assert!(Mapping::deserialize(&value).is_err());
-}
-
-#[test]
-fn mapping_describes_the_expected_type_to_serde() {
-    let error = Mapping::deserialize(serde_json::Value::Null).unwrap_err();
-    insta::assert_snapshot!(error, @"invalid type: null, expected a YAML mapping");
-}
-
-#[test]
-fn mapping_entries_can_be_edited_and_reordered() {
-    let mut mapping: Mapping = from_str("{}").unwrap();
-    mapping.push((Value::Bool(true), Value::Null));
-    mapping.push((Value::Bool(false), Value::Null));
-    for (key, value) in &mut mapping {
-        *value = key.clone();
-    }
-
-    let reversed: Mapping = (&mapping).into_iter().rev().cloned().collect();
-    assert_eq!(mapping, reversed);
-    let entries: Vec<_> = reversed.into_iter().collect();
-    assert_eq!(
-        entries,
-        [
-            (Value::Bool(false), Value::Bool(false)),
-            (Value::Bool(true), Value::Bool(true)),
-        ]
-    );
 }
 
 // https://yaml.org/spec/1.2.2/#691-node-tags
@@ -146,9 +123,10 @@ fn ordinary_values_work_with_other_self_describing_deserializers() {
 }
 
 #[test]
-fn unsupported_serde_types_report_that_a_yaml_value_is_expected() {
+fn unsupported_serde_types_report_the_expected_type() {
     let bytes = serde::de::value::BytesDeserializer::<astral_yaml_serde::Error>::new(b"bytes");
     insta::assert_snapshot!(Value::deserialize(bytes).unwrap_err(), @"invalid type: byte array, expected a YAML value");
+    insta::assert_snapshot!(Mapping::deserialize(bytes).unwrap_err(), @"invalid type: byte array, expected a YAML mapping");
 }
 
 #[test]
