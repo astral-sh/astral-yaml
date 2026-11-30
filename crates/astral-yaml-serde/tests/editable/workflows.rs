@@ -175,6 +175,7 @@ fn a_rejected_insert_can_be_highlighted_in_the_candidate() {
     2 | timeout: "slow"
       |          ^^^^^^ $["timeout"]: expected an integer (2:10..2:16)
     "#);
+    assert!(!format!("{error:?}").contains(original.trim_end()));
     assert!(range.original_span().is_none());
     assert_eq!(document.source(), original);
     assert_eq!(

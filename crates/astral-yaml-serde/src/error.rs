@@ -2,7 +2,7 @@ use astral_yaml::{Location, SourceMap, SourceRange, Span};
 use std::fmt;
 
 /// A YAML error, optionally associated with a path and source location.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct Error {
     /// The diagnostic text without its path or source location.
     pub message: String,
@@ -82,6 +82,16 @@ impl From<astral_yaml::Error> for Error {
             location: Some(error.location),
             ..Self::new(error.message)
         }
+    }
+}
+
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Error")
+            .field("message", &self.message)
+            .field("path", &self.path)
+            .field("location", &self.location)
+            .finish()
     }
 }
 
