@@ -15,7 +15,6 @@ pub struct SourceMap<'source> {
     text: &'source str,
     encoding: Option<Encoding>,
     checkpoints: OnceLock<Vec<(usize, Position)>>,
-    display_text: OnceLock<Cow<'source, str>>,
 }
 
 impl<'source> SourceMap<'source> {
@@ -30,7 +29,6 @@ impl<'source> SourceMap<'source> {
             text,
             encoding,
             checkpoints: OnceLock::new(),
-            display_text: OnceLock::new(),
         }
     }
 
@@ -68,44 +66,33 @@ impl<'source> SourceMap<'source> {
     ///
     /// Returns `None` for spans outside the source or inside a UTF-8 character.
     #[must_use]
-    pub fn excerpt(&self, span: Span, before: usize, after: usize) -> Option<SourceExcerpt<'_>> {
+    pub fn excerpt(
+        &self,
+        span: Span,
+        before: usize,
+        after: usize,
+    ) -> Option<SourceExcerpt<'source>> {
         span.slice(self.text)?;
-        let text = self
-            .display_text
-            .get_or_init(|| {
-                // Renderers commonly recognize LF and CRLF. Replacing only bare
-                // CR preserves all byte offsets and borrows ordinary input.
-                let mut text = Cow::Borrowed(self.text);
-                for (offset, _) in self.text.match_indices('\r') {
-                    if !self.text[offset + 1..].starts_with('\n') {
-                        text.to_mut().replace_range(offset..=offset, "\n");
-                    }
-                }
-                text
-            })
-            .as_ref();
-
+        let mut text = self.text;
         let eof = span.is_empty() && span.start() == text.len();
-        let (text, highlight) = if eof {
-            let tail = text.trim_end_matches([' ', '\t', '\r', '\n']);
-            (tail, tail.len()..tail.len())
+        let highlight = if eof {
+            text = text.trim_end_matches([' ', '\t', '\r', '\n']);
+            text.len()..text.len()
         } else {
-            // Position treats the boundary between CR and LF as column one
-            // of the next line. Display it after the complete line break.
-            let boundary = |offset| offset + usize::from(text[..offset].ends_with('\r'));
-            (text, boundary(span.start())..boundary(span.end()))
+            // Both positions within and just after CRLF denote the next column one.
+            let boundary =
+                |i| i + usize::from(text[..i].ends_with('\r') && text[i..].starts_with('\n'));
+            boundary(span.start())..boundary(span.end())
         };
 
-        let start = text[..highlight.start]
-            .rmatch_indices('\n')
+        let start = line_breaks(&text[..highlight.start])
+            .rev()
             .nth(before)
-            .map_or(0, |(i, _)| i + 1);
-        let end = text[highlight.end..]
-            .match_indices('\n')
-            .nth(after)
-            .map_or(text.len(), |(i, _)| highlight.end + i + 1);
+            .unwrap_or(0);
+        let tail = &text[highlight.end..];
+        let end = highlight.end + line_breaks(tail).nth(after).unwrap_or(tail.len());
         Some(SourceExcerpt {
-            text: &text[start..end],
+            text: display_lines(&text[start..end]),
             first_line: self.position_at_boundary(start).line,
             highlight: highlight.start - start..highlight.end - start,
             eof,
@@ -145,11 +132,28 @@ impl<'source> SourceMap<'source> {
     }
 }
 
+// Byte offsets immediately after LF, CRLF, or bare CR.
+fn line_breaks(text: &str) -> impl DoubleEndedIterator<Item = usize> + '_ {
+    text.match_indices(['\r', '\n'])
+        .filter(|&(i, _)| !text[i..].starts_with("\r\n"))
+        .map(|(i, _)| i + 1)
+}
+
+fn display_lines(text: &str) -> Cow<'_, str> {
+    let mut lines = Cow::Borrowed(text);
+    for end in line_breaks(text) {
+        if text.as_bytes()[end - 1] == b'\r' {
+            lines.to_mut().replace_range(end - 1..end, "\n");
+        }
+    }
+    lines
+}
+
 /// Source lines and a highlight for displaying a diagnostic.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SourceExcerpt<'a> {
     /// Display text with bare carriage returns replaced by line feeds.
-    pub text: &'a str,
+    pub text: Cow<'a, str>,
     /// One-based source line number of the first displayed line.
     pub first_line: usize,
     /// UTF-8 byte range relative to the display text.

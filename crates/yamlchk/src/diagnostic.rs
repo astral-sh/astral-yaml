@@ -35,6 +35,24 @@ impl Finding {
             level: Level::WARNING,
         }
     }
+
+    fn pretty(self, path: &Path, map: &SourceMap<'_>, renderer: &Renderer) -> String {
+        let excerpt = map
+            .excerpt(self.span, 2, 2)
+            .expect("finding belongs to this source");
+        // Keep the context visible while folding the middle of long highlights.
+        let before = AnnotationKind::Visible.span(0..excerpt.highlight.start);
+        let after = AnnotationKind::Visible.span(excerpt.highlight.end..excerpt.text.len());
+        let mut annotation = AnnotationKind::Primary.span(excerpt.highlight);
+        if excerpt.eof {
+            annotation = annotation.label("end of input");
+        }
+        let snippet = Snippet::source(excerpt.text)
+            .line_start(excerpt.first_line)
+            .path(path.to_string_lossy())
+            .annotations([before, annotation, after]);
+        renderer.render(&[self.level.primary_title(self.message).element(snippet)])
+    }
 }
 
 fn renderer() -> Renderer {
@@ -58,27 +76,6 @@ impl OutputFormat {
             }
         }
     }
-}
-
-fn snippet<'a>(
-    path: &'a Path,
-    map: &'a SourceMap<'_>,
-    span: Span,
-) -> Snippet<'a, annotate_snippets::Annotation<'a>> {
-    let excerpt = map
-        .excerpt(span, 2, 2)
-        .expect("finding belongs to this source");
-    let range = excerpt.highlight;
-    let mut annotation = AnnotationKind::Primary.span(range.clone());
-    if excerpt.eof {
-        annotation = annotation.label("end of input");
-    }
-    Snippet::source(excerpt.text)
-        .line_start(excerpt.first_line)
-        .path(path.to_string_lossy())
-        .annotation(AnnotationKind::Visible.span(0..range.start))
-        .annotation(annotation)
-        .annotation(AnnotationKind::Visible.span(range.end..excerpt.text.len()))
 }
 
 pub(super) fn report(
@@ -106,10 +103,9 @@ pub(super) fn report(
     let map = SourceMap::new(text);
     let renderer = renderer();
     for finding in findings {
-        let span = finding.span;
         match args.output_format {
             OutputFormat::Terse => {
-                let pos = map.position(span.start()).unwrap();
+                let pos = map.position(finding.span.start()).unwrap();
                 println!(
                     "{}:{}:{}: {}",
                     path.display(),
@@ -118,14 +114,7 @@ pub(super) fn report(
                     finding.message
                 );
             }
-            OutputFormat::Pretty => {
-                let snippet = snippet(path, &map, span);
-                let group = finding
-                    .level
-                    .primary_title(finding.message)
-                    .element(snippet);
-                println!("{}", renderer.render(&[group]));
-            }
+            OutputFormat::Pretty => println!("{}", finding.pretty(path, &map, &renderer)),
         }
     }
     true
@@ -137,8 +126,7 @@ mod tests {
 
     fn render(text: &str, span: Span) -> String {
         let map = SourceMap::new(text);
-        let snippet = snippet(Path::new("input"), &map, span);
-        Renderer::plain().render(&[Level::ERROR.primary_title("finding").element(snippet)])
+        Finding::error(span, "finding").pretty(Path::new("input"), &map, &Renderer::plain())
     }
 
     #[test]
@@ -160,19 +148,24 @@ mod tests {
     }
 
     #[test]
-    fn multiline_span() {
-        let text = "before\n  [é,\n   b]\nafter\n";
+    fn multiline_span_folds_between_context_lines() {
+        let text = "before\n  [é,\n   b,\n   c,\n   d,\n   e,\n   f,\n   g,\n   h,\n   i]\nafter\n";
         let span = Span::new(text.find('[').unwrap(), text.find(']').unwrap() + 1).unwrap();
         insta::assert_snapshot!(render(text, span), @"
         error: finding
-         --> input:2:3
-          |
-        1 |   before
-        2 | /   [é,
-        3 | |    b]
-          | |_____^
-        4 |   after
-          |
+          --> input:2:3
+           |
+         1 |   before
+         2 | /   [é,
+         3 | |    b,
+         4 | |    c,
+         5 | |    d,
+        ...  |
+         9 | |    h,
+        10 | |    i]
+           | |_____^
+        11 |   after
+           |
         ");
     }
 }
