@@ -567,20 +567,20 @@ fn zero_document_streams_share_the_work_budget() {
 
 // https://yaml.org/spec/1.2.2/#823-block-nodes
 #[test]
-fn string_deserialization_can_opt_in_to_under_indented_quotes() {
-    let source = "message: 'first\nsecond'\n";
-    let error = from_str::<BTreeMap<String, String>>(source).unwrap_err();
-    assert_eq!(error.message, "invalid continuation of quoted scalar");
+fn string_deserialization_can_opt_in_to_under_indented_flow_nodes() {
+    let source = "messages: [\n'first\nsecond'\n]\n";
+    let error = from_str::<BTreeMap<String, Vec<String>>>(source).unwrap_err();
+    assert_eq!(error.message, "flow continuation must be indented");
 
     let policy = DeserializationPolicy {
         parse_options: ParseOptions {
-            allow_under_indented_quoted_scalars: true,
+            allow_under_indented_flow_nodes: true,
             ..ParseOptions::default()
         },
         ..DeserializationPolicy::default()
     };
-    let fields: BTreeMap<String, String> = from_str_with_policy(source, policy).unwrap();
-    assert_eq!(fields["message"], "first second");
+    let fields: BTreeMap<String, Vec<String>> = from_str_with_policy(source, policy).unwrap();
+    assert_eq!(fields["messages"], ["first second"]);
 }
 
 #[test]

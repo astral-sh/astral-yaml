@@ -54,13 +54,15 @@ pub struct ParseOptions {
     /// total length of expanded shorthand tags in the stream.
     pub max_input_bytes: usize,
 
-    /// Allow continuation lines of single- and double-quoted scalars to start
-    /// at or before the indentation of their parent block collection.
+    /// Allow continuation lines of flow sequences, flow mappings, and single-
+    /// and double-quoted scalars to start at or before the indentation of
+    /// their parent block collection. Plain scalar continuations still require
+    /// indentation, even inside flow collections.
     ///
     /// Defaults to `false`, as required by [YAML 1.2.2 §8.2.3].
     ///
     /// [YAML 1.2.2 §8.2.3]: https://yaml.org/spec/1.2.2/#823-block-nodes
-    pub allow_under_indented_quoted_scalars: bool,
+    pub allow_under_indented_flow_nodes: bool,
 }
 
 impl Default for ParseOptions {
@@ -69,7 +71,7 @@ impl Default for ParseOptions {
             max_depth: 64,
             max_nodes: 1_000_000,
             max_input_bytes: 64 * 1024 * 1024,
-            allow_under_indented_quoted_scalars: false,
+            allow_under_indented_flow_nodes: false,
         }
     }
 }
@@ -296,7 +298,11 @@ impl<'source> Parser<'source> {
             return Err(self.error("document marker inside flow collection"));
         }
 
-        if crossed_line && self.byte().is_some() && signed(self.leading_spaces()) <= parent {
+        if crossed_line
+            && !self.options.allow_under_indented_flow_nodes
+            && self.byte().is_some()
+            && signed(self.leading_spaces()) <= parent
+        {
             return Err(self.error("flow continuation must be indented"));
         }
 
@@ -1682,7 +1688,7 @@ impl<'source> Parser<'source> {
 
     fn quoted(&mut self, parent: isize) -> Result<NodeKind<'source>> {
         // A parent of -1 allows continuation at any column.
-        let parent = if self.options.allow_under_indented_quoted_scalars {
+        let parent = if self.options.allow_under_indented_flow_nodes {
             -1
         } else {
             parent

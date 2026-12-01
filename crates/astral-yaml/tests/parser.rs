@@ -365,7 +365,7 @@ fn under_indented_quoted_scalars_require_an_opt_in() {
       |   ^ invalid continuation of quoted scalar
     "#);
 
-    let stream = parse_with_relaxed_quote_indentation(source).unwrap();
+    let stream = parse_with_relaxed_flow_indentation(source).unwrap();
     let scalar = quoted_scalar(&stream);
     let label = format!("{:?} {:?}", scalar.style, scalar.value);
     insta::assert_snapshot!(span_snapshot(source, [(label, scalar.span)]), @r#"
@@ -381,15 +381,32 @@ fn under_indented_quoted_scalars_require_an_opt_in() {
 
 // https://yaml.org/spec/1.2.2/#73-flow-scalar-styles
 #[test_case("outer:\n  key: \"first\n  second\"\n", "first second"; "same column")]
-#[test_case("outer:\n  key: ['first\nsecond']\n", "first second"; "column zero in a flow sequence")]
 #[test_case("key: \"first\\\r\nsecond\"\n", "firstsecond"; "escaped break")]
 #[test_case("key: 'first\n\t\n\t second'\n", "first\nsecond"; "tab prefix and blank line")]
 fn opted_in_quoted_continuations_use_normal_folding(source: &str, expected: &str) {
     assert!(parse(source).is_err());
-    let stream = parse_with_relaxed_quote_indentation(source).unwrap();
+    let stream = parse_with_relaxed_flow_indentation(source).unwrap();
     assert_eq!(quoted_scalar(&stream).value, expected);
 }
 
+// https://yaml.org/spec/1.2.2/#74-flow-collection-styles
+#[test_case("foo: [\nbar,\nbaz,\n]\n", "foo: [bar, baz]"; "sequence")]
+#[test_case("foo: {\nbar: baz,\na: b,\n}\n", "foo: {bar: baz, a: b}"; "mapping")]
+#[test_case(
+    "outer:\n  key: ['first\nsecond'\n, {a:\nb\n}\n]\n",
+    "outer:\n  key: ['first second', {a: b}]";
+    "nested collections and quoted scalar at column zero"
+)]
+fn under_indented_flow_collections_require_an_opt_in(source: &str, inline: &str) {
+    assert!(parse(source).is_err());
+    let stream = parse_with_relaxed_flow_indentation(source).unwrap();
+    assert_eq!(
+        astral_yaml_dev::events(&stream),
+        astral_yaml_dev::events(&parse(inline).unwrap())
+    );
+}
+
+// https://yaml.org/spec/1.2.2/#66-comments
 // https://yaml.org/spec/1.2.2/#912-document-markers
 // https://yaml.org/spec/1.2.2/#731-double-quoted-style
 #[test_case("key: 'first\n---\nsecond'\n", "invalid continuation of quoted scalar"; "start marker")]
@@ -398,25 +415,28 @@ fn opted_in_quoted_continuations_use_normal_folding(source: &str, expected: &str
 #[test_case("key: 'first\nsecond", "unterminated quoted scalar"; "missing closing quote")]
 #[test_case("key: \"first\n\\q\"\n", "unknown escape"; "invalid escape")]
 #[test_case("key: \"first\n\\\nsecond\"\n", "expected content before another escaped line break"; "empty escaped continuation")]
-#[test_case("key: ['first\nsecond'\n]\n", "flow continuation must be indented"; "flow collection delimiter")]
-fn opted_in_quoted_continuations_still_check_other_syntax(source: &str, expected: &str) {
-    let error = parse_with_relaxed_quote_indentation(source).unwrap_err();
+#[test_case("key: [\n---\n]\n", "document marker inside flow collection"; "marker in a collection")]
+#[test_case("key: [\na,# comment\nb]\n", "comments must be separated by whitespace"; "adjacent comment")]
+fn opted_in_flow_continuations_still_check_other_syntax(source: &str, expected: &str) {
+    let error = parse_with_relaxed_flow_indentation(source).unwrap_err();
     assert_eq!(error.message, expected);
 }
 
 // https://yaml.org/spec/1.2.2/#823-block-nodes
 #[test_case("key:\n'first'\n"; "opening quote")]
+#[test_case("key:\n[first]\n"; "opening bracket")]
 #[test_case("key: first\nsecond\n"; "plain scalar")]
+#[test_case("key: [first\nsecond]\n"; "plain scalar in a flow sequence")]
 #[test_case("key: |\n  first\nsecond\n"; "block scalar")]
-fn opt_in_only_relaxes_quoted_continuation_indentation(source: &str) {
-    assert!(parse_with_relaxed_quote_indentation(source).is_err());
+fn opt_in_only_relaxes_quoted_and_collection_continuation_indentation(source: &str) {
+    assert!(parse_with_relaxed_flow_indentation(source).is_err());
 }
 
-fn parse_with_relaxed_quote_indentation(source: &str) -> Result<Stream<'_>, Error> {
+fn parse_with_relaxed_flow_indentation(source: &str) -> Result<Stream<'_>, Error> {
     parse_with_options(
         source,
         ParseOptions {
-            allow_under_indented_quoted_scalars: true,
+            allow_under_indented_flow_nodes: true,
             ..ParseOptions::default()
         },
     )
