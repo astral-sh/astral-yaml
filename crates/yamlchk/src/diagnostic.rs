@@ -73,6 +73,48 @@ fn snippet_text(text: &str) -> Cow<'_, str> {
     source
 }
 
+fn line_start(text: &str) -> usize {
+    text.rfind(['\r', '\n']).map_or(0, |i| i + 1)
+}
+
+fn snippet<'a>(
+    path: &'a Path,
+    text: &'a str,
+    map: &SourceMap<'_>,
+    span: Span,
+) -> Snippet<'a, annotate_snippets::Annotation<'a>> {
+    let (start, end, annotation) = if span.is_empty() && span.start() == text.len() {
+        // Point just past the last visible character, even after trailing blank lines.
+        let tail = text.trim_end_matches([' ', '\t', '\r', '\n']);
+        let mut start = line_start(tail);
+        for _ in 0..2 {
+            let prefix = &tail[..start];
+            let previous = prefix
+                .strip_suffix("\r\n")
+                .or_else(|| prefix.strip_suffix(['\r', '\n']));
+            let Some(previous) = previous else { break };
+            start = line_start(previous);
+        }
+        let offset = tail.len() - start;
+        let annotation = AnnotationKind::Primary
+            .span(offset..offset)
+            .label("end of input");
+        (start, tail.len(), annotation)
+    } else {
+        let start = line_start(&text[..span.start()]);
+        let end = text[span.end()..]
+            .find(['\r', '\n'])
+            .map_or(text.len(), |i| span.end() + i);
+        let annotation = AnnotationKind::Primary.span(span.start() - start..span.end() - start);
+        (start, end, annotation)
+    };
+    Snippet::source(snippet_text(&text[start..end]))
+        .line_start(map.position(start).unwrap().line)
+        .path(path.to_string_lossy())
+        .fold(!span.is_empty())
+        .annotation(annotation)
+}
+
 pub(super) fn report(
     path: &Path,
     text: &str,
@@ -99,30 +141,19 @@ pub(super) fn report(
     let renderer = renderer();
     for finding in findings {
         let span = finding.span;
-        let pos = map.position(span.start()).unwrap();
         match args.output_format {
-            OutputFormat::Terse => println!(
-                "{}:{}:{}: {}",
-                path.display(),
-                pos.line,
-                pos.column,
-                finding.message
-            ),
+            OutputFormat::Terse => {
+                let pos = map.position(span.start()).unwrap();
+                println!(
+                    "{}:{}:{}: {}",
+                    path.display(),
+                    pos.line,
+                    pos.column,
+                    finding.message
+                );
+            }
             OutputFormat::Pretty => {
-                // Limit each render to the lines intersecting the finding.
-                let start = text[..span.start()]
-                    .rfind(['\r', '\n'])
-                    .map_or(0, |i| i + 1);
-                let end = text[span.end()..]
-                    .find(['\r', '\n'])
-                    .map_or(text.len(), |i| span.end() + i);
-                let source = snippet_text(&text[start..end]);
-                let snippet = Snippet::source(source.as_ref())
-                    .line_start(pos.line)
-                    .path(path.to_string_lossy())
-                    .annotation(
-                        AnnotationKind::Primary.span(span.start() - start..span.end() - start),
-                    );
+                let snippet = snippet(path, text, &map, span);
                 let group = finding
                     .level
                     .primary_title(finding.message)

@@ -46,10 +46,30 @@ fn pretty_end_of_input() {
     fs::write(dir.path().join("input"), "[\r\n").unwrap();
     insta::assert_snapshot!(run(&dir, &["--output-format", "pretty", "input"], 1), @"
     error: unterminated flow sequence
-     --> input:2:1
+     --> input:1:2
       |
-    2 |
-      | ^
+    1 | [
+      |  ^ end of input
+    ");
+    insta::assert_snapshot!(run(&dir, &["input"], 1), @"input:2:1: unterminated flow sequence");
+}
+
+#[test]
+fn pretty_end_of_input_after_blank_lines() {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("input"),
+        "# config\r\nitems: [\r  a,\r\n  é,\n\n  ",
+    )
+    .unwrap();
+    insta::assert_snapshot!(run(&dir, &["--output-format", "pretty", "input"], 1), @"
+    error: unterminated flow sequence
+     --> input:4:5
+      |
+    2 | items: [
+    3 |   a,
+    4 |   é,
+      |     ^ end of input
     ");
 }
 
