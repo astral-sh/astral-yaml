@@ -1,8 +1,8 @@
 use std::io::{self, IsTerminal};
 use std::path::Path;
 
-use crate::rules::{Finding, Rule};
-use annotate_snippets::{AnnotationKind, Group, Level, Renderer, Snippet};
+use crate::rules::{Finding, Rule, Syntax};
+use annotate_snippets::{AnnotationKind, Group, Renderer, Snippet};
 use astral_yaml::SourceMap;
 use clap::ValueEnum;
 
@@ -30,15 +30,10 @@ impl Finding {
             .line_start(excerpt.first_line)
             .path(path.to_string_lossy())
             .annotations([before, annotation, after]);
-        let (id, slug) = self.rule.identity();
-        let level = if matches!(self.rule, Rule::Compatibility) {
-            Level::WARNING
-        } else {
-            Level::ERROR
-        };
-        let title = level
-            .primary_title(format!("{} ({slug})", self.message))
-            .id(id);
+        let title = self
+            .level
+            .primary_title(format!("{} ({})", self.message, self.slug))
+            .id(self.id);
         renderer.render(&[title.element(snippet)])
     }
 }
@@ -55,11 +50,11 @@ fn renderer() -> Renderer {
 
 impl OutputFormat {
     pub(super) fn decoding_error(self, path: &Path, error: astral_yaml::Error) {
-        let (id, slug) = Rule::Syntax.identity();
+        let (id, slug) = (Syntax::ID, Syntax::SLUG);
         match self {
             Self::Terse => println!("{}: {id} {error} ({slug})", path.display()),
             Self::Pretty => {
-                let title = Level::ERROR
+                let title = Syntax::LEVEL
                     .primary_title(format!("{}: {error} ({slug})", path.display()))
                     .id(id);
                 let group = Group::with_title(title);
@@ -84,14 +79,15 @@ pub(super) fn report(
     for finding in findings {
         match format {
             OutputFormat::Terse => {
-                let (id, slug) = finding.rule.identity();
                 let pos = map.position(finding.span.start()).unwrap();
                 println!(
-                    "{}:{}:{}: {id} {} ({slug})",
+                    "{}:{}:{}: {} {} ({})",
                     path.display(),
                     pos.line,
                     pos.column,
-                    finding.message
+                    finding.id,
+                    finding.message,
+                    finding.slug
                 );
             }
             OutputFormat::Pretty => println!("{}", finding.pretty(path, &map, &renderer)),
@@ -107,9 +103,7 @@ mod tests {
 
     fn render(text: &str, span: Span) -> String {
         let map = SourceMap::new(text);
-        Rule::Syntax
-            .finding(span, "finding")
-            .pretty(Path::new("input"), &map, &Renderer::plain())
+        Syntax::finding(span, "finding").pretty(Path::new("input"), &map, &Renderer::plain())
     }
 
     #[test]

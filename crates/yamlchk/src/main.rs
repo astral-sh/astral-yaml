@@ -11,7 +11,7 @@ use astral_yaml::Source;
 use clap::Parser;
 use diagnostic::{OutputFormat, report};
 use ignore::WalkBuilder;
-use rules::Rule;
+use rules::{LineEndings, LineLength, Rule, Syntax};
 
 /// Check YAML 1.2 files.
 #[derive(Parser)]
@@ -77,14 +77,10 @@ fn check(path: &Path, args: &Args) -> io::Result<bool> {
     };
     let limit = args.line_length.get();
     let mut findings = Vec::new();
-    let text = rules::line_endings(source.text(), &mut findings);
-    let stream = match astral_yaml::parse(&text) {
-        Ok(stream) => stream,
-        Err(error) => {
-            findings.push(Rule::Syntax.finding(error.location.span, error.message));
-            rules::line_length(&text, limit, &mut findings);
-            return Ok(report(path, &text, args.output_format, findings));
-        }
+    let text = LineEndings.check(source.text(), &mut findings);
+    let Some(stream) = Syntax.check(&text, &mut findings) else {
+        LineLength(limit).check(&text, &mut findings);
+        return Ok(report(path, &text, args.output_format, findings));
     };
     rules::lint(&stream, limit, &mut findings);
     Ok(report(path, &text, args.output_format, findings))
