@@ -10,7 +10,7 @@ pub fn span_snapshot<'a, L>(source: &'a str, spans: impl IntoIterator<Item = (L,
 where
     L: Into<Cow<'a, str>>,
 {
-    let snippet = Snippet::source(source)
+    let snippet = snippet(source)
         .fold(false)
         .annotations(spans.into_iter().map(|(label, span)| {
             let label: Cow<'a, str> = label.into();
@@ -32,26 +32,29 @@ pub fn diagnostic_snapshot(source: &str, error: impl Into<astral_yaml_serde::Err
         .location
         .expect("diagnostic must have a source span")
         .span;
-    let map = SourceMap::new(source);
-    let excerpt = map
+    let excerpt = SourceMap::new(source)
         .excerpt(span, 2, 0)
         .expect("diagnostic span must slice the source");
     let label = match error.path {
         Some(path) => format!("{path}: {}", error.message),
         None => error.message,
     };
-    // Parser snapshots use original byte spans. Keep CRLF pairs intact.
-    let mut text = Cow::Borrowed(excerpt.text);
-    for (offset, _) in excerpt.text.match_indices('\r') {
-        if !excerpt.text[offset..].starts_with("\r\n") {
-            text.to_mut().replace_range(offset..=offset, "\n");
-        }
-    }
-    let snippet = Snippet::source(text)
+    let snippet = snippet(excerpt.text)
         .line_start(excerpt.first_line)
         .annotation(AnnotationKind::Visible.span(0..excerpt.highlight.start))
         .annotation(AnnotationKind::Primary.span(excerpt.highlight).label(label));
     render(snippet)
+}
+
+fn snippet(source: &str) -> Snippet<'_, Annotation<'_>> {
+    // annotate-snippets recognizes LF and CRLF. Replace bare CR to preserve byte offsets.
+    let mut text = Cow::Borrowed(source);
+    for (offset, _) in source.match_indices('\r') {
+        if !source[offset..].starts_with("\r\n") {
+            text.to_mut().replace_range(offset..=offset, "\n");
+        }
+    }
+    Snippet::source(text)
 }
 
 fn render(snippet: Snippet<'_, Annotation<'_>>) -> String {

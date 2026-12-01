@@ -355,7 +355,7 @@ fn prefix_boms_and_multiple_restricted_quoted_characters() {
 // https://yaml.org/spec/1.2.2/#823-block-nodes
 #[test]
 fn under_indented_quoted_scalars_require_an_opt_in() {
-    let source = "with:\n  json: '{\n    \"key\": \"npm-remote\"\n  }'\n";
+    let source = "with:\n  json: '{\r\n    \"key\": \"npm-remote\"\r  }'\n";
     let error = parse(source).unwrap_err();
     insta::assert_snapshot!(diagnostic_snapshot(source, error), @r#"
       |

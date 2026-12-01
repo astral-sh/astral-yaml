@@ -1,9 +1,11 @@
+use std::fmt::Display;
 use std::io::{self, IsTerminal};
 use std::path::Path;
+use std::sync::LazyLock;
 
 use crate::rules::Finding;
 use annotate_snippets::{AnnotationKind, Group, Level, Renderer, Snippet, Title};
-use astral_yaml::{SourceMap, Span};
+use astral_yaml::{Position, SourceMap, Span};
 use clap::ValueEnum;
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -12,6 +14,10 @@ pub(super) enum OutputFormat {
     Terse,
     /// Highlight the affected source in each diagnostic.
     Pretty,
+}
+
+fn terse(path: &Path, pos: Position, message: impl Display) {
+    println!("{}:{}:{}: {message}", path.display(), pos.line, pos.column);
 }
 
 fn pretty(
@@ -38,7 +44,7 @@ fn pretty(
     renderer.render(&[title.element(snippet)])
 }
 
-fn renderer() -> Renderer {
+static RENDERER: LazyLock<Renderer> = LazyLock::new(|| {
     if io::stdout().is_terminal()
         && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
     {
@@ -46,26 +52,20 @@ fn renderer() -> Renderer {
     } else {
         Renderer::plain()
     }
-}
+});
 
 impl OutputFormat {
     pub(super) fn syntax_error(self, path: &Path, text: &str, error: astral_yaml::Error) {
-        let span = error.location.span;
-        let map = SourceMap::new(text);
         match self {
             Self::Terse => {
-                let pos = map.position(span.start()).unwrap();
-                println!(
-                    "{}:{}:{}: {}",
-                    path.display(),
-                    pos.line,
-                    pos.column,
-                    error.message
-                );
+                let pos = error.location.position.expect("parser errors are located");
+                terse(path, pos, error.message);
             }
             Self::Pretty => {
+                let span = error.location.span;
+                let map = SourceMap::new(text);
                 let title = Level::ERROR.primary_title(error.message);
-                println!("{}", pretty(path, &map, &renderer(), span, title));
+                println!("{}", pretty(path, &map, &RENDERER, span, title));
             }
         }
     }
@@ -76,7 +76,7 @@ impl OutputFormat {
             Self::Terse => println!("{message}"),
             Self::Pretty => {
                 let group = Group::with_title(Level::ERROR.primary_title(message));
-                println!("{}", renderer().render(&[group]));
+                println!("{}", RENDERER.render(&[group]));
             }
         }
     }
@@ -93,27 +93,19 @@ pub(super) fn report(
     }
     findings.sort_by(|a, b| (a.span.start(), &a.message).cmp(&(b.span.start(), &b.message)));
     let map = SourceMap::new(text);
-    let renderer = renderer();
     for finding in findings {
+        let message = format_args!("{} ({})", finding.message, finding.slug);
         match format {
             OutputFormat::Terse => {
                 let pos = map.position(finding.span.start()).unwrap();
-                println!(
-                    "{}:{}:{}: {} {} ({})",
-                    path.display(),
-                    pos.line,
-                    pos.column,
-                    finding.id,
-                    finding.message,
-                    finding.slug
-                );
+                terse(path, pos, format_args!("{} {message}", finding.id));
             }
             OutputFormat::Pretty => {
                 let title = finding
                     .level
-                    .primary_title(format!("{} ({})", finding.message, finding.slug))
+                    .primary_title(message.to_string())
                     .id(finding.id);
-                println!("{}", pretty(path, &map, &renderer, finding.span, title));
+                println!("{}", pretty(path, &map, &RENDERER, finding.span, title));
             }
         }
     }
