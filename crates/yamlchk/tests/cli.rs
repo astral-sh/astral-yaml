@@ -52,13 +52,13 @@ fn pretty_end_of_input() {
     let dir = TempDir::new().unwrap();
     fs::write(dir.path().join("input"), "[\n").unwrap();
     insta::assert_snapshot!(run(&dir, &["--output-format", "pretty", "input"], 1), @"
-    error[YC002]: unterminated flow sequence (syntax)
+    error: unterminated flow sequence
      --> input:1:2
       |
     1 | [
       |  ^ end of input
     ");
-    insta::assert_snapshot!(run(&dir, &["input"], 1), @"input:2:1: YC002 unterminated flow sequence (syntax)");
+    insta::assert_snapshot!(run(&dir, &["input"], 1), @"input:2:1: unterminated flow sequence");
 }
 
 #[test]
@@ -70,7 +70,7 @@ fn pretty_end_of_input_after_blank_lines() {
     )
     .unwrap();
     insta::assert_snapshot!(run(&dir, &["--output-format", "pretty", "input"], 1), @"
-    error[YC002]: unterminated flow sequence (syntax)
+    error: unterminated flow sequence
      --> input:4:5
       |
     2 | items: [
@@ -78,6 +78,28 @@ fn pretty_end_of_input_after_blank_lines() {
     4 |   é,
       |     ^ end of input
     ");
+}
+
+// https://yaml.org/spec/1.2.2/#823-block-nodes
+#[test]
+fn under_indented_quoted_scalar() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("input"), "key: 'first\nsecond'\n").unwrap();
+    insta::assert_snapshot!(run(&dir, &["input"], 1), @"input:2:1: YC002 flow continuation must be indented (flow-indentation)");
+}
+
+#[test]
+fn invalid_syntax_after_relaxed_indentation() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("input"), "key: [\na,\n}\n").unwrap();
+    insta::assert_snapshot!(run(&dir, &["input"], 1), @"input:3:1: expected ',' or ']'");
+}
+
+#[test]
+fn invalid_encoding() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("input"), [0xff]).unwrap();
+    insta::assert_snapshot!(run(&dir, &["input"], 1), @"input: invalid UTF-8 at bytes 0..1 (line 1, column 1)");
 }
 
 #[test]

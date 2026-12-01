@@ -11,7 +11,7 @@ use astral_yaml::Source;
 use clap::Parser;
 use diagnostic::{OutputFormat, report};
 use ignore::WalkBuilder;
-use rules::{LineEndings, LineLength, Rule, Syntax};
+use rules::{FlowIndentation, LineEndings, Rule};
 
 /// Check YAML 1.2 files.
 #[derive(Parser)]
@@ -78,10 +78,16 @@ fn check(path: &Path, args: &Args) -> io::Result<bool> {
     let limit = args.line_length.get();
     let mut findings = Vec::new();
     let text = LineEndings.check(source.text(), &mut findings);
-    let Some(stream) = Syntax.check(&text, &mut findings) else {
-        LineLength(limit).check(&text, &mut findings);
-        return Ok(report(path, &text, args.output_format, findings));
+    let (stream, indentation) = match rules::parse(&text) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            args.output_format.syntax_error(path, &text, error);
+            return Ok(true);
+        }
     };
+    if let Some(span) = indentation {
+        FlowIndentation.check(span, &mut findings);
+    }
     rules::lint(&stream, limit, &mut findings);
     Ok(report(path, &text, args.output_format, findings))
 }

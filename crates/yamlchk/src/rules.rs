@@ -49,21 +49,31 @@ impl<'a> Rule<&'a str> for LineEndings {
     }
 }
 
-pub(super) struct Syntax;
-
-impl<'a> Rule<&'a str> for Syntax {
-    const ID: &'static str = "YC002";
-    const SLUG: &'static str = "syntax";
-    type Output = Option<Stream<'a>>;
-
-    fn check(self, text: &'a str, findings: &mut Vec<Finding>) -> Self::Output {
-        match astral_yaml::parse(text) {
-            Ok(stream) => Some(stream),
-            Err(error) => {
-                findings.push(Self::finding(error.location.span, error.message));
-                None
-            }
+// A strict error is recoverable only if relaxing flow indentation alone
+// makes the entire stream valid. Otherwise return the blocking syntax error.
+pub(super) fn parse(text: &str) -> Result<(Stream<'_>, Option<Span>), astral_yaml::Error> {
+    match astral_yaml::parse(text) {
+        Ok(stream) => Ok((stream, None)),
+        Err(error) => {
+            let options = astral_yaml::ParseOptions {
+                allow_under_indented_flow_nodes: true,
+                ..Default::default()
+            };
+            let stream = astral_yaml::parse_with_options(text, options)?;
+            Ok((stream, Some(error.location.span)))
         }
+    }
+}
+
+pub(super) struct FlowIndentation;
+
+impl Rule<Span> for FlowIndentation {
+    const ID: &'static str = "YC002";
+    const SLUG: &'static str = "flow-indentation";
+    type Output = ();
+
+    fn check(self, span: Span, findings: &mut Vec<Finding>) {
+        findings.push(Self::finding(span, "flow continuation must be indented"));
     }
 }
 
@@ -109,7 +119,7 @@ impl Rule<&Stream<'_>> for UnusedAnchor {
     }
 }
 
-pub(super) struct LineLength(pub(super) usize);
+struct LineLength(usize);
 
 impl Rule<&str> for LineLength {
     const ID: &'static str = "YC005";
