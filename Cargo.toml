@@ -23,6 +23,7 @@ astral-yaml-serde = { version = "0.0.8", path = "crates/astral-yaml-serde" }
 astral-yaml-dev = { path = "crates/astral-yaml-dev" }
 
 annotate-snippets = "0.12.16"
+ayaml = "=1.0.0"
 clap = { version = "4.6.7", features = ["derive"] }
 deser = { version = "=0.10.2", features = ["derive"] }
 deser-value = "=0.10.2"

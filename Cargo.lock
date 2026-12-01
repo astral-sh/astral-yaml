@@ -116,6 +116,7 @@ dependencies = [
  "annotate-snippets",
  "astral-yaml",
  "astral-yaml-serde",
+ "ayaml",
  "codspeed-divan-compat",
  "deser",
  "deser-value",
@@ -157,6 +158,16 @@ name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
+
+[[package]]
+name = "ayaml"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1428ad835b624bc429b98789258ed81f91709feb695e4ff1437f9d9821520ac7"
+dependencies = [
+ "indexmap",
+ "serde",
+]
 
 [[package]]
 name = "base64"

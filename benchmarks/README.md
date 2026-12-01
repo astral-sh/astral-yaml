@@ -16,11 +16,15 @@ To compare parsing and deserialization with other implementations, use the `comp
 cargo bench -p astral-yaml-dev --features compare --bench compare --locked
 ```
 
-The `parse` group counts documents, nodes, and comments across each fixture.
-`astral-yaml` builds a syntax tree and reads the counts from it. `granit-parser`
-counts events as it reads the stream, with strict indentation and comments enabled.
-The benchmark checks that both parsers return the same counts before timing them.
-The deserialization groups measure construction of values and typed structs separately.
+The `parse` group counts documents and nodes across each fixture. `astral-yaml`
+reads the counts from its syntax tree. `granit-parser` and `ayaml` count events
+as they read the stream. `granit-parser` uses strict indentation and emits
+comments. The benchmark checks all three parsers' document and node counts
+before timing them. It also compares comment counts for `astral-yaml` and
+`granit-parser`, since `ayaml` omits comments from its event stream.
+
+The deserialization groups measure construction of values and typed structs
+separately. Both use `ayaml::Deserializer` to read every document in the stream.
 
 Pull requests confined to `crates/astral-yaml-serde/` run only the Rust benchmarks.
 Add the `benchmarks:compare` label to run both suites and compare with other
