@@ -39,12 +39,12 @@ fn typed_edits_preserve_unknown_fields_and_refresh_metadata() {
 
 // https://yaml.org/spec/1.2.2/#823-block-nodes
 #[test]
-fn typed_edits_reuse_the_quoted_scalar_compatibility_option() {
-    let source = "timeout: 30\nmessage: 'first\nsecond'\n";
+fn typed_edits_reuse_the_flow_indentation_option() {
+    let source = "timeout: 30\nmetadata: {\nmessage: 'first\nsecond'\n}\n";
     let mut config = Editable::<Config>::parse_with_options(
         source,
         ParseOptions {
-            allow_under_indented_quoted_scalars: true,
+            allow_under_indented_flow_nodes: true,
             ..ParseOptions::default()
         },
     )
@@ -52,8 +52,10 @@ fn typed_edits_reuse_the_quoted_scalar_compatibility_option() {
     config.set_at(["timeout"], 100).unwrap();
     insta::assert_snapshot!(config.source(), @"
     timeout: 100
+    metadata: {
     message: 'first
     second'
+    }
     ");
     assert_eq!(config.value().timeout.value, 100);
 }
