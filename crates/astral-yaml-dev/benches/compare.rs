@@ -2,6 +2,11 @@ use astral_yaml_dev::benchmarks::{FIXTURES, ServiceConfig, documents, fixture, s
 use astral_yaml_serde::Value;
 use serde::Deserialize;
 
+fn ayaml_documents<'a, T: Deserialize<'a>>(source: &'a str) -> Vec<T> {
+    let mut deserializer = ayaml::Deserializer::from_str(source).unwrap();
+    std::iter::from_fn(|| deserializer.next_borrowed().unwrap()).collect()
+}
+
 fn deser_documents<'a, T: deser::Deserialize<'a>>(source: &'a str) -> Vec<T> {
     let config = deser_yaml::DeserializerConfig::builder()
         .merge_keys(false)
@@ -61,6 +66,7 @@ fn main() {
         parse::check_counts(name, source);
 
         let values = documents::<Value>(source);
+        assert_eq!(values, ayaml_documents::<Value>(source), "{name}");
         assert_eq!(values, yaml_serde_documents(source));
         assert_eq!(
             values,
@@ -77,15 +83,14 @@ fn main() {
     }
 
     let source = services_fixture();
+    let services = documents::<ServiceConfig>(&source);
+    assert_eq!(services, ayaml_documents::<ServiceConfig>(&source));
     assert_eq!(
-        documents::<ServiceConfig>(&source),
+        services,
         serde_saphyr::from_multiple_with_options::<ServiceConfig>(&source, saphyr_options())
             .unwrap()
     );
-    assert_eq!(
-        documents::<ServiceConfig>(&source),
-        deser_documents::<ServiceConfig>(&source)
-    );
+    assert_eq!(services, deser_documents::<ServiceConfig>(&source));
 
     divan::main();
 }
@@ -105,7 +110,13 @@ mod parse {
     }
 
     pub(super) fn check_counts(name: &str, source: &str) {
-        assert_eq!(astral_counts(source), granit_counts(source), "{name}");
+        let counts = astral_counts(source);
+        assert_eq!(counts, granit_counts(source), "{name}");
+        assert_eq!(
+            (counts.documents, counts.nodes),
+            ayaml_counts(source),
+            "{name}"
+        );
     }
 
     fn astral_counts(source: &str) -> Counts {
@@ -116,6 +127,25 @@ mod parse {
             nodes: stream.nodes().len(),
             comments: stream.comments().len(),
         }
+    }
+
+    // ayaml's event stream omits comments.
+    fn ayaml_counts(source: &str) -> (usize, usize) {
+        let mut documents = 0;
+        let mut nodes = 0;
+
+        for event in ayaml::parse_events(source).unwrap() {
+            match event.unwrap() {
+                ayaml::Event::DocumentStart { .. } => documents += 1,
+                ayaml::Event::Scalar { .. }
+                | ayaml::Event::SequenceStart { .. }
+                | ayaml::Event::MappingStart { .. }
+                | ayaml::Event::Alias { .. } => nodes += 1,
+                _ => {}
+            }
+        }
+
+        (documents, nodes)
     }
 
     fn granit_counts(source: &str) -> Counts {
@@ -138,6 +168,7 @@ mod parse {
     #[derive(Clone, Copy, Debug)]
     enum Implementation {
         Astral,
+        Ayaml,
         Granit,
     }
 
@@ -145,12 +176,17 @@ mod parse {
         fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
             formatter.write_str(match self {
                 Self::Astral => "astral-yaml",
+                Self::Ayaml => "ayaml",
                 Self::Granit => "granit-parser",
             })
         }
     }
 
-    const IMPLEMENTATIONS: &[Implementation] = &[Implementation::Astral, Implementation::Granit];
+    const IMPLEMENTATIONS: &[Implementation] = &[
+        Implementation::Astral,
+        Implementation::Ayaml,
+        Implementation::Granit,
+    ];
 
     fn run(bencher: Bencher, name: &str, implementation: Implementation) {
         let source = fixture(name);
@@ -158,6 +194,9 @@ mod parse {
         match implementation {
             Implementation::Astral => bencher.bench_local(|| {
                 black_box(astral_counts(black_box(source)));
+            }),
+            Implementation::Ayaml => bencher.bench_local(|| {
+                black_box(ayaml_counts(black_box(source)));
             }),
             Implementation::Granit => bencher.bench_local(|| {
                 black_box(granit_counts(black_box(source)));
@@ -187,11 +226,14 @@ mod deserialize {
     use astral_yaml_serde::Value;
     use divan::{Bencher, black_box};
 
-    use super::{deser_documents, documents, fixture, saphyr_options, yaml_serde_documents};
+    use super::{
+        ayaml_documents, deser_documents, documents, fixture, saphyr_options, yaml_serde_documents,
+    };
 
     #[derive(Clone, Copy, Debug)]
     enum Implementation {
         Astral,
+        Ayaml,
         YamlSerde,
         Saphyr,
         DeserYaml,
@@ -201,6 +243,7 @@ mod deserialize {
         fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
             formatter.write_str(match self {
                 Self::Astral => "astral-yaml",
+                Self::Ayaml => "ayaml",
                 Self::YamlSerde => "yaml_serde",
                 Self::Saphyr => "serde-saphyr",
                 Self::DeserYaml => "deser-yaml",
@@ -210,6 +253,7 @@ mod deserialize {
 
     const IMPLEMENTATIONS: &[Implementation] = &[
         Implementation::Astral,
+        Implementation::Ayaml,
         Implementation::YamlSerde,
         Implementation::Saphyr,
         Implementation::DeserYaml,
@@ -222,6 +266,9 @@ mod deserialize {
         match implementation {
             Implementation::Astral => bencher.bench_local(|| {
                 black_box(documents::<Value>(black_box(source)));
+            }),
+            Implementation::Ayaml => bencher.bench_local(|| {
+                black_box(ayaml_documents::<Value>(black_box(source)));
             }),
             Implementation::YamlSerde => bencher.bench_local(|| {
                 black_box(yaml_serde_documents(black_box(source)));
@@ -261,7 +308,7 @@ mod deserialize_services_128 {
     use astral_yaml_dev::benchmarks::{ServiceConfig, documents, services_fixture};
     use divan::{Bencher, black_box};
 
-    use super::{deser_documents, saphyr_options};
+    use super::{ayaml_documents, deser_documents, saphyr_options};
 
     #[divan::bench(name = "astral-yaml")]
     fn astral(bencher: Bencher) {
@@ -269,6 +316,15 @@ mod deserialize_services_128 {
 
         bencher.bench_local(|| {
             black_box(documents::<ServiceConfig>(black_box(&source)));
+        });
+    }
+
+    #[divan::bench]
+    fn ayaml(bencher: Bencher) {
+        let source = services_fixture();
+
+        bencher.bench_local(|| {
+            black_box(ayaml_documents::<ServiceConfig>(black_box(&source)));
         });
     }
 

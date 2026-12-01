@@ -10,6 +10,7 @@ publish = false
 [features]
 editable = ["astral-yaml-serde/editable"]
 compare = [
+    "dep:ayaml",
     "dep:deser",
     "dep:deser-value",
     "dep:deser-yaml",
@@ -22,6 +23,7 @@ compare = [
 annotate-snippets.workspace = true
 astral-yaml.workspace = true
 astral-yaml-serde.workspace = true
+ayaml = { workspace = true, optional = true }
 deser = { workspace = true, optional = true }
 deser-value = { workspace = true, optional = true }
 deser-yaml = { workspace = true, optional = true }
