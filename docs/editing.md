@@ -1,18 +1,20 @@
 # Editing YAML
 
-Use `EditableYaml` to edit a YAML document without defining a Rust type for
-it. If your application already reads the document into a type `T`, use
-`Editable<T>` to check that the document still deserializes as `T` after each
-edit. Call `source()` on either editor to get the YAML to save.
+astral-yaml-serde provides a transactional YAML editing API.
 
-Enable the `editable` feature on `astral-yaml-serde`. The typed example also
-uses Serde's derive feature.
+You can enable it with the `editable` feature:
 
 ```toml
 [dependencies]
 astral-yaml-serde = { version = "0.0.4", features = ["editable"] }
 serde = { version = "1", features = ["derive"] }
 ```
+
+The editing API has two top-level interfaces:
+
+- Use `EditableYaml` to edit a YAML document without defining a Rust type for it.
+
+- Use `Editable<T>` to edit a document that serializes into a type `T`.
 
 ## Change an existing field
 
