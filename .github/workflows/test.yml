@@ -29,6 +29,9 @@ jobs:
       - name: Verify fixtures
         run: uv run --script scripts/verify-fixtures.py
 
+      - name: Test benchmark site
+        run: python3 -m unittest discover -s scripts -p test_benchmark_pages.py
+
       - name: Run unit, integration, and doc tests
         run: cargo test --workspace --all-features --locked
 
