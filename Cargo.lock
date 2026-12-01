@@ -1517,6 +1517,7 @@ dependencies = [
 name = "yamlchk"
 version = "0.0.8"
 dependencies = [
+ "annotate-snippets",
  "astral-yaml",
  "clap",
  "ignore",

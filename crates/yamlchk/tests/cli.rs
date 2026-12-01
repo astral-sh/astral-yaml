@@ -13,6 +13,47 @@ fn run(dir: &TempDir, args: &[&str], status: i32) -> String {
 }
 
 #[test]
+fn output_formats() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("input"), "%YAML 1.3\r---\ré: &x abcdef\r").unwrap();
+    assert_eq!(
+        run(&dir, &["--output-format", "terse", "input"], 1),
+        run(&dir, &["input"], 1),
+    );
+    insta::assert_snapshot!(run(&dir, &["--output-format", "pretty", "--line-length", "10", "input"], 1), @"
+    warning: higher YAML minor version processed as YAML 1.2
+     --> input:1:1
+      |
+    1 | %YAML 1.3
+      | ^^^^^^^^^
+    error: unused anchor &x
+     --> input:3:4
+      |
+    3 | é: &x abcdef
+      |    ^^
+    error: line exceeds 10 columns
+     --> input:3:11
+      |
+    3 | é: &x abcdef
+      |           ^^
+    ");
+    run(&dir, &["--output-format", "unknown", "input"], 2);
+}
+
+#[test]
+fn pretty_end_of_input() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("input"), "[\r\n").unwrap();
+    insta::assert_snapshot!(run(&dir, &["--output-format", "pretty", "input"], 1), @"
+    error: unterminated flow sequence
+     --> input:2:1
+      |
+    2 |
+      | ^
+    ");
+}
+
+#[test]
 fn discovery() {
     let dir = TempDir::new().unwrap();
     let root = dir.path();

@@ -1,3 +1,4 @@
+mod diagnostic;
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io;
@@ -7,6 +8,7 @@ use std::process::ExitCode;
 
 use astral_yaml::{NodeKind, Source, Stream};
 use clap::Parser;
+use diagnostic::{Finding, OutputFormat, report};
 use ignore::WalkBuilder;
 
 /// Check YAML 1.2 files.
@@ -16,6 +18,9 @@ struct Args {
     /// Maximum number of Unicode characters per line.
     #[arg(long, default_value = "88")]
     line_length: NonZeroUsize,
+    /// How to display diagnostics.
+    #[arg(long, value_enum, default_value = "terse")]
+    output_format: OutputFormat,
     /// Files or directories to check.
     #[arg(required = true, value_name = "PATH")]
     paths: Vec<PathBuf>,
@@ -59,9 +64,9 @@ fn discover(
     Ok(())
 }
 
-fn lint(stream: &Stream<'_>, findings: &mut Vec<(usize, String)>) {
+fn lint(stream: &Stream<'_>, findings: &mut Vec<Finding>) {
     for warning in stream.warnings() {
-        findings.push((warning.span.start(), warning.kind.to_string()));
+        findings.push(Finding::warning(warning));
     }
 
     let mut used = vec![false; stream.nodes().len()];
@@ -74,29 +79,12 @@ fn lint(stream: &Stream<'_>, findings: &mut Vec<(usize, String)>) {
         if let Some(anchor) = &node.anchor
             && !used
         {
-            findings.push((
-                anchor.span.start(),
+            findings.push(Finding::error(
+                anchor.span,
                 format!("unused anchor &{}", anchor.value),
             ));
         }
     }
-}
-
-fn report(path: &Path, text: &str, limit: usize, mut findings: Vec<(usize, String)>) -> bool {
-    let mut offset = 0;
-    for line in text.split(['\r', '\n']) {
-        if let Some((column, _)) = line.char_indices().nth(limit) {
-            findings.push((offset + column, format!("line exceeds {limit} columns")));
-        }
-        offset += line.len() + 1;
-    }
-    findings.sort();
-    let map = astral_yaml::SourceMap::new(text);
-    for (offset, message) in &findings {
-        let pos = map.position(*offset).unwrap();
-        println!("{}:{}:{}: {message}", path.display(), pos.line, pos.column);
-    }
-    !findings.is_empty()
 }
 
 fn check(path: &Path, args: &Args) -> io::Result<bool> {
@@ -104,21 +92,16 @@ fn check(path: &Path, args: &Args) -> io::Result<bool> {
     let source = match Source::from_bytes(&bytes) {
         Ok(source) => source,
         Err(error) => {
-            println!("{}: {error}", path.display());
+            args.output_format.decoding_error(path, error);
             return Ok(true);
         }
     };
     let mut findings = Vec::new();
     match source.parse() {
         Ok(stream) => lint(&stream, &mut findings),
-        Err(error) => findings.push((error.location.span.start(), error.message.to_owned())),
+        Err(error) => findings.push(Finding::error(error.location.span, error.message)),
     }
-    Ok(report(
-        path,
-        source.text(),
-        args.line_length.get(),
-        findings,
-    ))
+    Ok(report(path, source.text(), args, findings))
 }
 
 fn main() -> ExitCode {
