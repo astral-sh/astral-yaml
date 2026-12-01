@@ -4,6 +4,7 @@ members = [
     "crates/astral-yaml-dev",
     "crates/astral-yaml-python",
     "crates/astral-yaml-serde",
+    "crates/yamlchk",
     "xtask",
 ]
 resolver = "3"
