@@ -1,39 +1,19 @@
 # astral-yaml
 
-A fast, safe Rust YAML 1.2 parser.
-
-> [!WARNING]
-> This README is human-edited, but all code changes, PR summaries, and additional
-> documentation were authored entirely by [Codex](https://openai.com/codex/).
-> Use at your own risk.
-
-Core parts:
-
-- `astral-yaml`: parsing, syntax, source spans, and comments.
-- `astral-yaml-serde`: serialization and deserialization.
-- `astral-yaml-python`: Python bindings.
-
-The parser targets [YAML 1.2.2](https://yaml.org/spec/1.2.2/).
-
-See [conformance](docs/conformance.md) and [limitations](docs/limitations.md) for
-supported behavior, and [SECURITY.md](SECURITY.md) for resource limits and
-vulnerability reporting.
+A fast, safe [YAML 1.2.2](https://yaml.org/spec/1.2.2/) parser.
 
 ## Usage
 
-The primary interfaces are:
+See each crate (or Python package) for its APIs:
 
-- `astral-yaml` provides a low-level stream of syntax nodes with byte ranges,
-  comment states, scalar styles, tags, and anchors. Aliases are not expanded.
+- [astral-yaml](./crates/astral-yaml/README.md): parsing, syntax, source spans, and comments
+- [astral-yaml-serde](./crates/astral-yaml-serde/README.md): serialization and deserialization
+- [astral-yaml-python](./crates/astral-yaml-python/README.md): Python bindings
 
-- `astral-yaml-serde` provides a high-level serde-compatible serialization
-  and deserialization interface. The serializer uses flow style and quoted
-  strings.
+See each or the following as well:
 
-- [`astral-yaml-python`](crates/astral-yaml-python/README.md) provides the
-  `astral_yaml` module for reading and writing YAML with Python's built-in types.
-
-See each crate's documentation for more information on usage.
+- [YAML conformance](docs/conformance.md) and [Serde limitations](docs/serde-limitations.md)
+- [SECURITY.md](SECURITY.md) for resource limits and vulnerability reporting
 
 ## Development
 
@@ -41,8 +21,11 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and checks.
 
 ## Performance
 
-See [benchmarks](benchmarks/README.md) for workloads, comparison settings, and
-commands. Pull requests include CodSpeed performance reports.
+astral-yaml aims to be significantly faster on real-world inputs
+than every other widely used YAML parser, without sacrificing correctness.
+
+See [benchmarks](benchmarks/README.md) as well as our
+[published comparisons](https://astral-sh.github.io/astral-yaml/).
 
 <div align="center">
   <a target="_blank" href="https://astral.sh" style="background:none">

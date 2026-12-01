@@ -2,12 +2,12 @@
 
 ## Reporting a vulnerability
 
-Report vulnerabilities according to [Astral's security policy](https://github.com/astral-sh/.github/blob/main/SECURITY.md).
+Please follow [Astral's security policy](https://github.com/astral-sh/.github/blob/main/SECURITY.md).
 
 ## Attacker model
 
 An attacker should not be able to induce arbitrary code execution or uncontrolled resource usage
-through astral-yaml. Being able to do either constitutes a potential security vulnerability.
+through astral-yaml.
 
 ## Processing untrusted input
 
@@ -30,6 +30,3 @@ See the documentation for more information on those limits and how to
 configure them.
 
 The Python bindings apply the parser's default limits to loading and dumping.
-Loading also bounds the work spent on numeric mapping keys that share a
-Python hash. Aliases reuse the Python object created for their anchor, so
-repeated aliases do not multiply the number of constructed values.
