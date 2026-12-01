@@ -40,7 +40,14 @@ pub fn diagnostic_snapshot(source: &str, error: impl Into<astral_yaml_serde::Err
         Some(path) => format!("{path}: {}", error.message),
         None => error.message,
     };
-    let snippet = Snippet::source(excerpt.text)
+    // Parser snapshots use original byte spans. Keep CRLF pairs intact.
+    let mut text = Cow::Borrowed(excerpt.text);
+    for (offset, _) in excerpt.text.match_indices('\r') {
+        if !excerpt.text[offset..].starts_with("\r\n") {
+            text.to_mut().replace_range(offset..=offset, "\n");
+        }
+    }
+    let snippet = Snippet::source(text)
         .line_start(excerpt.first_line)
         .annotation(AnnotationKind::Visible.span(0..excerpt.highlight.start))
         .annotation(AnnotationKind::Primary.span(excerpt.highlight).label(label));

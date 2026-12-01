@@ -45,8 +45,5 @@ pub fn manifest() -> Vec<Fixture> {
 /// Normalize YAML line breaks before exercising an alternate encoding.
 #[must_use]
 pub fn with_line_breaks(source: &str, line_break: &str) -> String {
-    source
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .replace('\n', line_break)
+    astral_yaml::normalize_line_endings(source).replace('\n', line_break)
 }

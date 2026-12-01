@@ -1,5 +1,4 @@
 use crate::{Encoding, Position, Span};
-use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::OnceLock;
 
@@ -92,7 +91,7 @@ impl<'source> SourceMap<'source> {
         let tail = &text[highlight.end..];
         let end = highlight.end + line_breaks(tail).nth(after).unwrap_or(tail.len());
         Some(SourceExcerpt {
-            text: display_lines(&text[start..end]),
+            text: &text[start..end],
             first_line: self.position_at_boundary(start).line,
             highlight: highlight.start - start..highlight.end - start,
             eof,
@@ -139,21 +138,11 @@ fn line_breaks(text: &str) -> impl DoubleEndedIterator<Item = usize> + '_ {
         .map(|(i, _)| i + 1)
 }
 
-fn display_lines(text: &str) -> Cow<'_, str> {
-    let mut lines = Cow::Borrowed(text);
-    for end in line_breaks(text) {
-        if text.as_bytes()[end - 1] == b'\r' {
-            lines.to_mut().replace_range(end - 1..end, "\n");
-        }
-    }
-    lines
-}
-
 /// Source lines and a highlight for displaying a diagnostic.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SourceExcerpt<'a> {
-    /// Display text with bare carriage returns replaced by line feeds.
-    pub text: Cow<'a, str>,
+    /// The selected lines in their original spelling.
+    pub text: &'a str,
     /// One-based source line number of the first displayed line.
     pub first_line: usize,
     /// UTF-8 byte range relative to the display text.
@@ -223,7 +212,7 @@ mod tests {
         let excerpt = map.excerpt(span, 2, 1).unwrap();
         insta::assert_debug_snapshot!(excerpt, @r#"
         SourceExcerpt {
-            text: "one\ntwo\né\r\nfour\n",
+            text: "one\rtwo\né\r\nfour\n",
             first_line: 2,
             highlight: 8..10,
             eof: false,

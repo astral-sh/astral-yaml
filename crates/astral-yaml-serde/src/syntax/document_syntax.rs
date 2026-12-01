@@ -165,25 +165,9 @@ impl DocumentSyntax {
 
 /// Normalize physical line breaks and mark UTF-8 when its first character requires it.
 fn normalized_source(source: &str) -> Cow<'_, str> {
-    let prefix = if source.starts_with(|c: char| !c.is_ascii() && c != '\u{feff}') {
-        "\u{feff}"
-    } else {
-        ""
-    };
-    let mut segments = source.split('\r');
-    let first = segments
-        .next()
-        .expect("split always yields a first segment");
-    if prefix.is_empty() && first.len() == source.len() {
-        return Cow::Borrowed(source);
+    let mut normalized = astral_yaml::normalize_line_endings(source);
+    if source.starts_with(|c: char| !c.is_ascii() && c != '\u{feff}') {
+        normalized.to_mut().insert(0, '\u{feff}');
     }
-
-    let mut normalized = String::with_capacity(source.len() + prefix.len());
-    normalized.push_str(prefix);
-    normalized.push_str(first);
-    for segment in segments {
-        normalized.push('\n');
-        normalized.push_str(segment.strip_prefix('\n').unwrap_or(segment));
-    }
-    Cow::Owned(normalized)
+    normalized
 }

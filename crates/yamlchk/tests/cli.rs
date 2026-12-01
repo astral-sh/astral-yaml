@@ -15,7 +15,7 @@ fn run(dir: &TempDir, args: &[&str], status: i32) -> String {
 #[test]
 fn output_formats() {
     let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join("input"), "%YAML 1.3\r---\ré: &x abcdef\r").unwrap();
+    fs::write(dir.path().join("input"), "%YAML 1.3\n---\né: &x abcdef\n").unwrap();
     assert_eq!(
         run(&dir, &["--output-format", "terse", "input"], 1),
         run(&dir, &["input"], 1),
@@ -50,7 +50,7 @@ fn output_formats() {
 #[test]
 fn pretty_end_of_input() {
     let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join("input"), "[\r\n").unwrap();
+    fs::write(dir.path().join("input"), "[\n").unwrap();
     insta::assert_snapshot!(run(&dir, &["--output-format", "pretty", "input"], 1), @"
     error: unterminated flow sequence
      --> input:1:2
@@ -66,7 +66,7 @@ fn pretty_end_of_input_after_blank_lines() {
     let dir = TempDir::new().unwrap();
     fs::write(
         dir.path().join("input"),
-        "# config\r\nitems: [\r  a,\r\n  é,\n\n  ",
+        "# config\nitems: [\n  a,\n  é,\n\n  ",
     )
     .unwrap();
     insta::assert_snapshot!(run(&dir, &["--output-format", "pretty", "input"], 1), @"
@@ -78,6 +78,36 @@ fn pretty_end_of_input_after_blank_lines() {
     4 |   é,
       |     ^ end of input
     ");
+}
+
+#[test]
+fn mixed_line_endings() {
+    let dir = TempDir::new().unwrap();
+    let input = "a: 1\né: 2\r\nb: &x 3\r";
+    let path = dir.path().join("input");
+    fs::write(&path, input).unwrap();
+    insta::assert_snapshot!(run(&dir, &["input"], 1), @"
+    input:2:5: expected LF line endings
+    input:3:4: unused anchor &x
+    ");
+    insta::assert_snapshot!(run(&dir, &["--output-format", "pretty", "input"], 1), @"
+    error: expected LF line endings
+     --> input:2:5
+      |
+    1 | a: 1
+    2 | é: 2
+      |     ^
+    3 | b: &x 3
+      |
+    error: unused anchor &x
+     --> input:3:4
+      |
+    1 | a: 1
+    2 | é: 2
+    3 | b: &x 3
+      |    ^^
+    ");
+    assert_eq!(fs::read_to_string(path).unwrap(), input);
 }
 
 #[test]
@@ -104,7 +134,7 @@ fn findings() {
     let dir = TempDir::new().unwrap();
     fs::write(
         dir.path().join("input"),
-        "%YAML 1.3\r\n---\r\n- &x first\r\n- &x last\r\n- *x\r\n- ééééééééé\r\n",
+        "%YAML 1.3\n---\n- &x first\n- &x last\n- *x\n- ééééééééé\n",
     )
     .unwrap();
     insta::assert_snapshot!(run(&dir, &["--line-length", "10", "input"], 1), @"

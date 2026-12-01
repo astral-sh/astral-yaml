@@ -51,6 +51,6 @@ pub use model::{
 };
 pub use parser::{ParseOptions, parse, parse_with_options};
 
-pub use source::{Encoding, Source};
+pub use source::{Encoding, Source, normalize_line_endings};
 pub use source_map::{SourceExcerpt, SourceMap, SourceRange};
 pub use warnings::{Warning, WarningKind};

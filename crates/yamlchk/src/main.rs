@@ -96,12 +96,18 @@ fn check(path: &Path, args: &Args) -> io::Result<bool> {
             return Ok(true);
         }
     };
+    let text = astral_yaml::normalize_line_endings(source.text());
     let mut findings = Vec::new();
-    match source.parse() {
+    // Up to the first CR, offsets in the original and normalized text agree.
+    if let Some(offset) = source.text().find('\r') {
+        let point = astral_yaml::Span::new(offset, offset).unwrap();
+        findings.push(Finding::error(point, "expected LF line endings"));
+    }
+    match astral_yaml::parse(&text) {
         Ok(stream) => lint(&stream, &mut findings),
         Err(error) => findings.push(Finding::error(error.location.span, error.message)),
     }
-    Ok(report(path, source.text(), args, findings))
+    Ok(report(path, &text, args, findings))
 }
 
 fn main() -> ExitCode {

@@ -86,7 +86,7 @@ pub(super) fn report(
 ) -> bool {
     let limit = args.line_length.get();
     let mut offset = 0;
-    for line in text.split(['\r', '\n']) {
+    for line in text.lines() {
         if let Some((column, _)) = line.char_indices().nth(limit) {
             let span = Span::new(offset + column, offset + line.len()).unwrap();
             findings.push(Finding::error(
@@ -131,8 +131,8 @@ mod tests {
 
     #[test]
     fn point_on_blank_line() {
-        let text = "first\r\nsecond\r\né\r\n\r\nnext\rlast\noutside\n";
-        let offset = text.find("\r\nnext").unwrap();
+        let text = "first\nsecond\né\n\nnext\nlast\noutside\n";
+        let offset = text.find("\nnext").unwrap();
         insta::assert_snapshot!(render(text, Span::new(offset, offset).unwrap()), @"
         error: finding
          --> input:4:1
