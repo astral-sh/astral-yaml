@@ -17,48 +17,38 @@
   body { margin: 0; }
   main, header > div { max-width: 74rem; margin: auto; padding: 0 clamp(1rem, 4vw, 4rem); }
   header { background: #211b3e; color: #fff; }
-  header > div { padding-block: 1.4rem 2.6rem; }
-  nav, .meta, .versions, .section-heading {
+  header > div { padding-block: 1.5rem; }
+  nav, .meta, .versions, .heading {
     display: flex;
     align-items: baseline;
     flex-wrap: wrap;
-    gap: .6rem 1.4rem;
+    gap: .5rem 1.3rem;
   }
-  nav { font-size: .95rem; }
-  nav a:first-child { margin-right: auto; color: #dafe87; font: bold 1.1rem var(--mono); }
   a { color: inherit; text-underline-offset: .22em; }
-  nav a { text-decoration: none; }
-  a:hover { text-decoration: underline; }
   a:focus-visible { outline: 2px solid currentColor; outline-offset: .3em; }
-  h1 { font-size: clamp(2.4rem, 5vw, 4rem); letter-spacing: -.05em; margin: 2.4rem 0 1rem; }
+  h1, h2 { margin: 0 auto 0 0; letter-spacing: -.03em; }
+  h1 { font-size: clamp(1.4rem, 5vw, 1.8rem); }
+  h1 a { color: #dafe87; text-decoration: none; }
+  h1 a:hover { text-decoration: underline; }
   .meta, .versions { font: .84rem/1.5 var(--mono); }
-  .meta { color: #e2ddff; }
-  main { padding-block: 1.8rem 5rem; }
-  p { max-width: 78ch; line-height: 1.55; color: var(--muted); margin: .5rem 0 1.2rem; }
-  .guide { margin: 0; }
-  .guide strong { color: var(--accent); }
-  .section-heading { margin: 2.8rem 0 1.6rem; padding-bottom: .8rem; border-bottom: 2px solid; }
+  .meta { color: #e2ddff; margin-top: 1rem; }
+  main { padding-block: 1rem 4rem; }
+  p { line-height: 1.55; color: var(--muted); margin: .5rem 0 1rem; }
   section { scroll-margin-top: 1rem; }
-  h2 { margin: 0 auto 0 0; font-size: 2rem; letter-spacing: -.04em; }
+  section .heading { margin-top: 2rem; padding-bottom: .6rem; border-bottom: 2px solid; }
   .versions { color: var(--muted); }
-  h3 { margin: 2.4rem 0 .75rem; font-size: 1.3rem; letter-spacing: -.02em; }
-  .section-heading + h3 { margin-top: 0; }
+  h3 { margin: 1.8rem 0 .6rem; }
   .charts {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
     align-items: start;
     gap: 2rem clamp(1.5rem, 4vw, 3.5rem);
   }
-  table { width: 100%; border-spacing: 0; font-size: .9rem; }
-  caption {
-    text-align: left;
-    font: 600 .95rem var(--mono);
-    padding: .65rem 0;
-    border-bottom: 1px solid var(--rule);
-  }
+  table { width: 100%; border-spacing: 0; font-size: clamp(.85rem, 4vw, .9rem); }
   th, td { text-align: right; padding: .7rem 0; font-weight: 500; }
   th:first-child { text-align: left; }
-  thead th { padding-bottom: .1rem; font-size: .75rem; color: var(--muted); }
+  thead th { color: var(--muted); border-bottom: 1px solid var(--rule); }
+  thead th:first-child { font-weight: 700; color: inherit; white-space: nowrap; }
   td { font-variant-numeric: tabular-nums; white-space: nowrap; padding-left: .45rem; }
   td:last-child { width: 21%; }
   tbody tr {
@@ -73,55 +63,56 @@
 <body>
 <header>
   <div>
-    <nav aria-label="Navigation">
-      <a href="https://github.com/astral-sh/astral-yaml">astral-yaml</a>
-      <a href="#rust">Rust</a>
-      <a href="#python">Python</a>
-      <a href="https://github.com/astral-sh/astral-yaml/blob/$sha/benchmarks/README.md">Guide</a>
-    </nav>
-    <h1>YAML benchmarks</h1>
+    <div class="heading">
+      <h1><a href="https://github.com/astral-sh/astral-yaml">astral-yaml</a> benchmarks</h1>
+      <nav>
+        <a href="#rust">Rust</a>
+        <a href="#python">Python</a>
+        <a href="https://github.com/astral-sh/astral-yaml/blob/$sha/benchmarks/README.md">Benchmark guide</a>
+      </nav>
+    </div>
     <div class="meta">
-      $astral
+      <span>v$version</span>
       <time>$date</time>
       <a href="https://github.com/astral-sh/astral-yaml/commit/$sha">$short_sha</a>
-      <a href="$url">CodSpeed run ↗</a>
+      <a href="$url">CodSpeed run</a>
     </div>
   </div>
 </header>
 <main>
-  <p class="guide">Bars show simulated execution time, scaled separately for each fixture.
-    <strong>Shorter is faster.</strong> A ratio of 2× means twice as long as astral-yaml.</p>
+  <p>Bars show simulated time. Each chart has its own scale.
+    2× means twice as long as astral-yaml.</p>
 
   <section id="rust">
-    <div class="section-heading"><h2>Rust</h2><div class="versions">$rust</div></div>
+    <div class="heading"><h2>Rust</h2><div class="versions">$rust</div></div>
     <h3>Parse</h3>
-    <p>astral-yaml builds a syntax tree. granit-parser and ayaml stream events.
-      Only astral-yaml and granit-parser count comments.</p>
+    <p>astral-yaml builds a syntax tree. ayaml and granit-parser stream events.
+      Only ayaml omits comments.</p>
     <div class="charts">$parse</div>
 
-    <h3>Deserialize values</h3>
+    <h3>Deserialize into values</h3>
     <div class="charts">$deserialize</div>
 
-    <h3>Deserialize typed services</h3>
+    <h3>Deserialize into structs</h3>
     <div class="charts">$services</div>
   </section>
 
   <section id="python">
-    <div class="section-heading"><h2>Python</h2><div class="versions">$python</div></div>
-    <h3>Load from a string · <code>loads</code></h3>
-    <p>For both load APIs, PyYAML and ryaml read the uv workflow’s <code>on</code> key as a boolean
+    <div class="heading"><h2>Python</h2><div class="versions"><span>PyYAML $pyyaml</span><span>ryaml $ryaml</span></div></div>
+    <h3><code>loads</code> (string)</h3>
+    <p>PyYAML and ryaml read uv’s <code>on</code> key as a boolean
       and expand Airflow’s <code>&lt;&lt;</code> merge keys. astral-yaml treats both as strings.</p>
     <div class="charts">$loads</div>
 
-    <h3>Load from a stream · <code>load</code></h3>
+    <h3><code>load</code> (binary stream)</h3>
     <div class="charts">$load</div>
 
-    <h3>Dump to a string · <code>dumps</code></h3>
-    <p>Both dump APIs start with the same Python objects. astral-yaml and PyYAML use flow
+    <h3><code>dumps</code> (string)</h3>
+    <p>All dumpers receive the same objects. astral-yaml and PyYAML use flow
       style. ryaml uses block style and escapes non-ASCII characters.</p>
     <div class="charts">$dumps</div>
 
-    <h3>Dump to a stream · <code>dump</code></h3>
+    <h3><code>dump</code> (text stream)</h3>
     <div class="charts">$dump</div>
   </section>
 </main>

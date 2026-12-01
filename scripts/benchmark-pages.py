@@ -36,7 +36,7 @@ GROUPS = {
         for op in ("load", "loads", "dump", "dumps")
     },
 }
-LABELS = {"pyyaml": "PyYAML", "pyyaml-libyaml": "PyYAML + LibYAML"}
+LABELS = {"pyyaml": "PyYAML (Python)", "pyyaml-libyaml": "PyYAML (LibYAML)"}
 
 
 def fetch_run(run_id: str, sha: str) -> dict:
@@ -83,19 +83,13 @@ def uri(group: str, fixture: str, impl: str) -> str:
 
 
 def timings(results: list[dict]) -> dict[str, float]:
-    expected = {
-        uri(group, fixture, impl)
-        for group, (fixtures, implementations) in GROUPS.items()
-        for fixture in fixtures
-        for impl in implementations
-    }
     values = {}
     for result in results:
         key = result["benchmark"]["uri"]
         if not key.startswith((RUST, PYTHON)):
             continue
-        if key not in expected or key in values:
-            raise ValueError(f"Unexpected or duplicate benchmark: {key}")
+        if key in values:
+            raise ValueError(f"Duplicate benchmark: {key}")
         seconds = result["value"]
         if (
             type(seconds) not in (int, float)
@@ -104,21 +98,19 @@ def timings(results: list[dict]) -> dict[str, float]:
         ):
             raise ValueError(f"Invalid time for {key}: {seconds}")
         values[key] = seconds
-    if missing := expected - values.keys():
-        raise ValueError(f"Missing benchmarks: {sorted(missing)}")
     return values
 
 
-def versions(lock: str, names: set[str]) -> str:
+def versions(lock: str, names: set[str]) -> dict[str, str]:
     with (ROOT / lock).open("rb") as file:
         packages = tomllib.load(file)["package"]
-    labels = []
+    pinned = {}
     for name in sorted(names):
-        versions = [p["version"] for p in packages if p["name"] == name]
-        if len(versions) != 1:
+        matches = [p["version"] for p in packages if p["name"] == name]
+        if len(matches) != 1:
             raise ValueError(f"Expected one version of {name} in {lock}")
-        labels.append(f"<span>{LABELS.get(name, name)} {escape(versions[0])}</span>")
-    return " ".join(labels)
+        pinned[name] = escape(matches[0])
+    return pinned
 
 
 def duration(seconds: float) -> str:
@@ -139,8 +131,9 @@ def chart(fixture: str, times: dict[str, float]) -> str:
             f"<td>{duration(seconds)}</td><td>{seconds / baseline:.2f}×</td></tr>"
         )
     return (
-        f"<table><caption>{fixture}</caption>"
-        "<thead><tr><th>Implementation</th><th>Time</th><th>Ratio</th></tr></thead>"
+        f'<table aria-label="{fixture}"><thead><tr>'
+        f'<th aria-label="Implementation">{fixture}</th>'
+        "<th>Time</th><th>Ratio</th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table>"
     )
 
@@ -149,14 +142,20 @@ def render(run: dict) -> str:
     values = timings(run["results"])
     charts = {}
     for group, (fixtures, implementations) in GROUPS.items():
-        charts[group] = "".join(
-            chart(
-                fixture,
-                {impl: values[uri(group, fixture, impl)] for impl in implementations},
-            )
-            for fixture in fixtures
-        )
+        tables = []
+        for fixture in fixtures:
+            times = {
+                impl: values.pop(uri(group, fixture, impl)) for impl in implementations
+            }
+            tables.append(chart(fixture, times))
+        charts[group] = "".join(tables)
 
+    if values:
+        raise ValueError(f"Unexpected benchmarks: {sorted(values)}")
+
+    rust = versions("Cargo.lock", set(GROUPS["parse"][1] + GROUPS["deserialize"][1]))
+    version = rust.pop(BASELINE)
+    python = versions("uv.lock", {"pyyaml", "ryaml"})
     sha = escape(run["commit"]["hash"])
     template = Template((ROOT / "benchmarks/pages.html").read_text())
     return template.substitute(
@@ -165,12 +164,10 @@ def render(run: dict) -> str:
         short_sha=sha[:8],
         date=datetime.fromisoformat(run["date"]).date(),
         url=escape(run["url"]),
-        astral=versions("Cargo.lock", {BASELINE}),
-        rust=versions(
-            "Cargo.lock",
-            set(GROUPS["parse"][1] + GROUPS["deserialize"][1]) - {BASELINE},
-        ),
-        python=versions("uv.lock", {"pyyaml", "ryaml"}),
+        version=version,
+        rust=" ".join(f"<span>{name} {v}</span>" for name, v in rust.items()),
+        pyyaml=python["pyyaml"],
+        ryaml=python["ryaml"],
     )
 
 
