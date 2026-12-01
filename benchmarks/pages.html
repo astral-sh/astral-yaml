@@ -63,8 +63,8 @@
     background: linear-gradient(to right, var(--bar) var(--width), #493453 var(--width))
                 left bottom / 100% .32rem no-repeat;
   }
-  tbody tr:first-child { --bar: var(--accent); color: var(--accent); }
-  tbody tr:first-child > * { font-weight: 600; }
+  .astral-yaml { --bar: var(--accent); color: var(--accent); }
+  .astral-yaml > * { font-weight: 600; }
 </style>
 </head>
 <body>
@@ -87,7 +87,7 @@
   </div>
 </header>
 <main>
-  <p>Bars show simulated time. Each chart has its own scale.
+  <p>Bars show simulated time, fastest first. Each chart has its own scale.
     2× means twice as long as astral-yaml.</p>
 
   <section id="rust">

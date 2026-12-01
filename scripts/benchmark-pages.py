@@ -124,9 +124,9 @@ def chart(fixture: str, times: dict[str, float]) -> str:
     baseline = times[BASELINE]
     longest = max(times.values())
     rows = []
-    for impl, seconds in times.items():
+    for impl, seconds in sorted(times.items(), key=lambda item: item[1]):
         rows.append(
-            f'<tr style="--width:{100 * seconds / longest:.4f}%">'
+            f'<tr class="{impl}" style="--width:{100 * seconds / longest:.4f}%">'
             f'<th scope="row">{LABELS.get(impl, impl)}</th>'
             f"<td>{duration(seconds)}</td><td>{seconds / baseline:.2f}×</td></tr>"
         )
