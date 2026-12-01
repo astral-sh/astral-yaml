@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>astral-yaml benchmarks</title>
+<style>
+  :root {
+    color: #211b3e;
+    background: #faf9fd;
+    font-family: Inter, system-ui, sans-serif;
+    --muted: #5e5874;
+    --accent: #5633cb;
+    --rule: #dbd8e6;
+    --mono: "IBM Plex Mono", ui-monospace, monospace;
+  }
+  body { margin: 0; }
+  main, header > div { max-width: 74rem; margin: auto; padding: 0 clamp(1rem, 4vw, 4rem); }
+  header { background: #211b3e; color: #fff; }
+  header > div { padding-block: 1.5rem; }
+  nav, .meta, .versions, .heading {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: .5rem 1.3rem;
+  }
+  a { color: inherit; text-underline-offset: .22em; }
+  a:focus-visible { outline: 2px solid currentColor; outline-offset: .3em; }
+  h1, h2 { margin: 0 auto 0 0; letter-spacing: -.03em; }
+  h1 { font-size: clamp(1.4rem, 5vw, 1.8rem); }
+  h1 a { color: #dafe87; text-decoration: none; }
+  h1 a:hover { text-decoration: underline; }
+  .meta, .versions { font: .84rem/1.5 var(--mono); }
+  .meta { color: #e2ddff; margin-top: 1rem; }
+  main { padding-block: 1rem 4rem; }
+  p { line-height: 1.55; color: var(--muted); margin: .5rem 0 1rem; }
+  section { scroll-margin-top: 1rem; }
+  section .heading { margin-top: 2rem; padding-bottom: .6rem; border-bottom: 2px solid; }
+  .versions { color: var(--muted); }
+  h3 { margin: 1.8rem 0 .6rem; }
+  .charts {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+    align-items: start;
+    gap: 2rem clamp(1.5rem, 4vw, 3.5rem);
+  }
+  table { width: 100%; border-spacing: 0; font-size: clamp(.85rem, 4vw, .9rem); }
+  th, td { text-align: right; padding: .7rem 0; font-weight: 500; }
+  th:first-child { text-align: left; }
+  thead th { color: var(--muted); border-bottom: 1px solid var(--rule); }
+  thead th:first-child { font-weight: 700; color: inherit; white-space: nowrap; }
+  td { font-variant-numeric: tabular-nums; white-space: nowrap; padding-left: .45rem; }
+  td:last-child { width: 21%; }
+  tbody tr {
+    --bar: #85809d;
+    background: linear-gradient(to right, var(--bar) var(--width), #e6e3ef var(--width))
+                left bottom / 100% .32rem no-repeat;
+  }
+  tbody tr:first-child { --bar: var(--accent); color: var(--accent); }
+  tbody tr:first-child > * { font-weight: 700; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <div class="heading">
+      <h1><a href="https://github.com/astral-sh/astral-yaml">astral-yaml</a> benchmarks</h1>
+      <nav>
+        <a href="#rust">Rust</a>
+        <a href="#python">Python</a>
+        <a href="https://github.com/astral-sh/astral-yaml/blob/$sha/benchmarks/README.md">Benchmark guide</a>
+      </nav>
+    </div>
+    <div class="meta">
+      <span>v$version</span>
+      <time>$date</time>
+      <a href="https://github.com/astral-sh/astral-yaml/commit/$sha">$short_sha</a>
+      <a href="$url">CodSpeed run</a>
+    </div>
+  </div>
+</header>
+<main>
+  <p>Bars show simulated time. Each chart has its own scale.
+    2× means twice as long as astral-yaml.</p>
+
+  <section id="rust">
+    <div class="heading"><h2>Rust</h2><div class="versions">$rust</div></div>
+    <h3>Parse</h3>
+    <p>astral-yaml builds a syntax tree. ayaml and granit-parser stream events.
+      Only ayaml omits comments.</p>
+    <div class="charts">$parse</div>
+
+    <h3>Deserialize into values</h3>
+    <div class="charts">$deserialize</div>
+
+    <h3>Deserialize into structs</h3>
+    <div class="charts">$services</div>
+  </section>
+
+  <section id="python">
+    <div class="heading"><h2>Python</h2><div class="versions"><span>PyYAML $pyyaml</span><span>ryaml $ryaml</span></div></div>
+    <h3><code>loads</code> (string)</h3>
+    <p>PyYAML and ryaml read uv’s <code>on</code> key as a boolean
+      and expand Airflow’s <code>&lt;&lt;</code> merge keys. astral-yaml treats both as strings.</p>
+    <div class="charts">$loads</div>
+
+    <h3><code>load</code> (binary stream)</h3>
+    <div class="charts">$load</div>
+
+    <h3><code>dumps</code> (string)</h3>
+    <p>All dumpers receive the same objects. astral-yaml and PyYAML use flow
+      style. ryaml uses block style and escapes non-ASCII characters.</p>
+    <div class="charts">$dumps</div>
+
+    <h3><code>dump</code> (text stream)</h3>
+    <div class="charts">$dump</div>
+  </section>
+</main>
+</body>
+</html>
