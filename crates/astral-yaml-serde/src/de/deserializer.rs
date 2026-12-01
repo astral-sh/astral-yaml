@@ -211,6 +211,50 @@ pub(crate) fn check_document_keys(stream: &Stream<'_>) -> Result<()> {
     Ok(())
 }
 
+/// Check every mapping in a stream using the deserializer's core-schema key equality.
+///
+/// Reports duplicate keys and errors resolving keys, with byte spans in the stream.
+/// Key resolution shares the default deserialization budgets across the stream.
+#[must_use]
+pub fn mapping_key_errors(stream: &Stream<'_>) -> Vec<Error> {
+    let budget = Budget::new(DEFAULT_WORK_LIMIT);
+    let context = Context::new(Parsed::new(stream, 0), &budget);
+    let mut errors = Vec::new();
+    for (index, node) in stream.nodes().iter().enumerate() {
+        if let astral_yaml::NodeKind::Mapping { entries, .. } = &node.kind
+            && entries.len() > 1
+        {
+            let de = context.deserializer(NodeId::from_index(index));
+            let result = de.visit_keys(entries, Some(node.span), |error| {
+                errors.push(error);
+                Ok(())
+            });
+            if let Err(error) = result {
+                errors.push(error.located(node.span));
+            }
+        }
+    }
+    errors
+}
+
+#[test]
+fn stream_key_errors() {
+    let stream =
+        astral_yaml::parse("{1: a, 01: b, '1': c, 1: d}\n---\n{!!int bad: a, x: b}").unwrap();
+    let errors = mapping_key_errors(&stream);
+    let keys: Vec<_> = errors
+        .iter()
+        .map(|error| error.location.unwrap().span.slice(stream.source()).unwrap())
+        .collect();
+    insta::assert_debug_snapshot!(keys, @r#"
+    [
+        "01",
+        "1",
+        "bad",
+    ]
+    "#);
+}
+
 /// String keys retain their decoded text so the serializer can compare them
 /// to string keys held directly in its output buffer.
 #[derive(Debug, PartialEq)]
@@ -656,6 +700,15 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
     }
 
     fn check_general_keys(self, entries: &[I::Entry], span: Option<Span>) -> Result<()> {
+        self.visit_keys(entries, span, Err)
+    }
+
+    fn visit_keys(
+        self,
+        entries: &[I::Entry],
+        span: Option<Span>,
+        mut duplicate: impl FnMut(Error) -> Result<()>,
+    ) -> Result<()> {
         // Keep up to eight canonical keys on the stack. Use a hash set beyond
         // that threshold to avoid quadratic duplicate checks.
         let mut small_keys = [const { Key::Null }; 8];
@@ -679,7 +732,7 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
             if !unique {
                 let span = self.context.input.node(id).map_or(span, Node::span);
                 let error = Error::at("duplicate mapping key", span);
-                return Err(error.in_path(format_args!(".key_at({index})")));
+                duplicate(error.in_path(format_args!(".key_at({index})")))?;
             }
         }
 

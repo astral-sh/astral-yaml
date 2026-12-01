@@ -10,6 +10,7 @@ rust-version.workspace = true
 [dependencies]
 annotate-snippets.workspace = true
 astral-yaml.workspace = true
+astral-yaml-serde.workspace = true
 clap.workspace = true
 ignore.workspace = true
 
