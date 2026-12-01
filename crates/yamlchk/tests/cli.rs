@@ -26,14 +26,21 @@ fn output_formats() {
       |
     1 | %YAML 1.3
       | ^^^^^^^^^
+    2 | ---
+    3 | é: &x abcdef
+      |
     error: unused anchor &x
      --> input:3:4
       |
+    1 | %YAML 1.3
+    2 | ---
     3 | é: &x abcdef
       |    ^^
     error: line exceeds 10 columns
      --> input:3:11
       |
+    1 | %YAML 1.3
+    2 | ---
     3 | é: &x abcdef
       |           ^^
     ");

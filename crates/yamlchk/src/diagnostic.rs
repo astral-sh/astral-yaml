@@ -73,46 +73,43 @@ fn snippet_text(text: &str) -> Cow<'_, str> {
     source
 }
 
-fn line_start(text: &str) -> usize {
-    text.rfind(['\r', '\n']).map_or(0, |i| i + 1)
-}
-
 fn snippet<'a>(
     path: &'a Path,
     text: &'a str,
     map: &SourceMap<'_>,
     span: Span,
 ) -> Snippet<'a, annotate_snippets::Annotation<'a>> {
-    let (start, end, annotation) = if span.is_empty() && span.start() == text.len() {
-        // Point just past the last visible character, even after trailing blank lines.
+    let eof = span.is_empty() && span.start() == text.len();
+    let (text, range) = if eof {
+        // Blank lines after the last token have no useful insertion point.
         let tail = text.trim_end_matches([' ', '\t', '\r', '\n']);
-        let mut start = line_start(tail);
-        for _ in 0..2 {
-            let prefix = &tail[..start];
-            let previous = prefix
-                .strip_suffix("\r\n")
-                .or_else(|| prefix.strip_suffix(['\r', '\n']));
-            let Some(previous) = previous else { break };
-            start = line_start(previous);
-        }
-        let offset = tail.len() - start;
-        let annotation = AnnotationKind::Primary
-            .span(offset..offset)
-            .label("end of input");
-        (start, tail.len(), annotation)
+        (tail, tail.len()..tail.len())
     } else {
-        let start = line_start(&text[..span.start()]);
-        let end = text[span.end()..]
-            .find(['\r', '\n'])
-            .map_or(text.len(), |i| span.end() + i);
-        let annotation = AnnotationKind::Primary.span(span.start() - start..span.end() - start);
-        (start, end, annotation)
+        (text, span.start()..span.end())
     };
-    Snippet::source(snippet_text(&text[start..end]))
+
+    // Keep two lines on either side of the finding. Visible annotations
+    // retain this context while allowing long multiline spans to fold.
+    let start = text[..range.start]
+        .rmatch_indices('\n')
+        .nth(2)
+        .map_or(0, |(i, _)| i + 1);
+    let end = text[range.end..]
+        .match_indices('\n')
+        .nth(2)
+        .map_or(text.len(), |(i, _)| range.end + i + 1);
+    let source = &text[start..end];
+    let range = range.start - start..range.end - start;
+    let mut annotation = AnnotationKind::Primary.span(range.clone());
+    if eof {
+        annotation = annotation.label("end of input");
+    }
+    Snippet::source(source)
         .line_start(map.position(start).unwrap().line)
         .path(path.to_string_lossy())
-        .fold(!span.is_empty())
+        .annotation(AnnotationKind::Visible.span(0..range.start))
         .annotation(annotation)
+        .annotation(AnnotationKind::Visible.span(range.end..source.len()))
 }
 
 pub(super) fn report(
@@ -139,6 +136,10 @@ pub(super) fn report(
     findings.sort_by(|a, b| (a.span.start(), &a.message).cmp(&(b.span.start(), &b.message)));
     let map = SourceMap::new(text);
     let renderer = renderer();
+    let source = match args.output_format {
+        OutputFormat::Terse => Cow::Borrowed(text),
+        OutputFormat::Pretty => snippet_text(text),
+    };
     for finding in findings {
         let span = finding.span;
         match args.output_format {
@@ -153,7 +154,7 @@ pub(super) fn report(
                 );
             }
             OutputFormat::Pretty => {
-                let snippet = snippet(path, text, &map, span);
+                let snippet = snippet(path, &source, &map, span);
                 let group = finding
                     .level
                     .primary_title(finding.message)
@@ -163,4 +164,50 @@ pub(super) fn report(
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn render(text: &str, span: Span) -> String {
+        let source = snippet_text(text);
+        let snippet = snippet(Path::new("input"), &source, &SourceMap::new(text), span);
+        Renderer::plain().render(&[Level::ERROR.primary_title("finding").element(snippet)])
+    }
+
+    #[test]
+    fn point_on_blank_line() {
+        let text = "first\r\nsecond\r\né\r\n\r\nnext\rlast\noutside\n";
+        let offset = text.find("\r\nnext").unwrap();
+        insta::assert_snapshot!(render(text, Span::new(offset, offset).unwrap()), @"
+        error: finding
+         --> input:4:1
+          |
+        2 | second
+        3 | é
+        4 |
+          | ^
+        5 | next
+        6 | last
+          |
+        ");
+    }
+
+    #[test]
+    fn multiline_span() {
+        let text = "before\n  [é,\n   b]\nafter\n";
+        let span = Span::new(text.find('[').unwrap(), text.find(']').unwrap() + 1).unwrap();
+        insta::assert_snapshot!(render(text, span), @"
+        error: finding
+         --> input:2:3
+          |
+        1 |   before
+        2 | /   [é,
+        3 | |    b]
+          | |_____^
+        4 |   after
+          |
+        ");
+    }
 }
