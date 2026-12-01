@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::io::{self, IsTerminal};
 use std::path::Path;
 
@@ -61,55 +60,25 @@ impl OutputFormat {
     }
 }
 
-// YAML accepts bare carriage returns. Convert these to LF for the renderer
-// while retaining CRLF pairs and the parser's byte offsets.
-fn snippet_text(text: &str) -> Cow<'_, str> {
-    let mut source = Cow::Borrowed(text);
-    for (offset, _) in text.match_indices('\r') {
-        if !text[offset + 1..].starts_with('\n') {
-            source.to_mut().replace_range(offset..=offset, "\n");
-        }
-    }
-    source
-}
-
 fn snippet<'a>(
     path: &'a Path,
-    text: &'a str,
-    map: &SourceMap<'_>,
+    map: &'a SourceMap<'_>,
     span: Span,
 ) -> Snippet<'a, annotate_snippets::Annotation<'a>> {
-    let eof = span.is_empty() && span.start() == text.len();
-    let (text, range) = if eof {
-        // Blank lines after the last token have no useful insertion point.
-        let tail = text.trim_end_matches([' ', '\t', '\r', '\n']);
-        (tail, tail.len()..tail.len())
-    } else {
-        (text, span.start()..span.end())
-    };
-
-    // Keep two lines on either side of the finding. Visible annotations
-    // retain this context while allowing long multiline spans to fold.
-    let start = text[..range.start]
-        .rmatch_indices('\n')
-        .nth(2)
-        .map_or(0, |(i, _)| i + 1);
-    let end = text[range.end..]
-        .match_indices('\n')
-        .nth(2)
-        .map_or(text.len(), |(i, _)| range.end + i + 1);
-    let source = &text[start..end];
-    let range = range.start - start..range.end - start;
+    let excerpt = map
+        .excerpt(span, 2, 2)
+        .expect("finding belongs to this source");
+    let range = excerpt.highlight;
     let mut annotation = AnnotationKind::Primary.span(range.clone());
-    if eof {
+    if excerpt.eof {
         annotation = annotation.label("end of input");
     }
-    Snippet::source(source)
-        .line_start(map.position(start).unwrap().line)
+    Snippet::source(excerpt.text)
+        .line_start(excerpt.first_line)
         .path(path.to_string_lossy())
         .annotation(AnnotationKind::Visible.span(0..range.start))
         .annotation(annotation)
-        .annotation(AnnotationKind::Visible.span(range.end..source.len()))
+        .annotation(AnnotationKind::Visible.span(range.end..excerpt.text.len()))
 }
 
 pub(super) fn report(
@@ -136,10 +105,6 @@ pub(super) fn report(
     findings.sort_by(|a, b| (a.span.start(), &a.message).cmp(&(b.span.start(), &b.message)));
     let map = SourceMap::new(text);
     let renderer = renderer();
-    let source = match args.output_format {
-        OutputFormat::Terse => Cow::Borrowed(text),
-        OutputFormat::Pretty => snippet_text(text),
-    };
     for finding in findings {
         let span = finding.span;
         match args.output_format {
@@ -154,7 +119,7 @@ pub(super) fn report(
                 );
             }
             OutputFormat::Pretty => {
-                let snippet = snippet(path, &source, &map, span);
+                let snippet = snippet(path, &map, span);
                 let group = finding
                     .level
                     .primary_title(finding.message)
@@ -171,8 +136,8 @@ mod tests {
     use super::*;
 
     fn render(text: &str, span: Span) -> String {
-        let source = snippet_text(text);
-        let snippet = snippet(Path::new("input"), &source, &SourceMap::new(text), span);
+        let map = SourceMap::new(text);
+        let snippet = snippet(Path::new("input"), &map, span);
         Renderer::plain().render(&[Level::ERROR.primary_title("finding").element(snippet)])
     }
 

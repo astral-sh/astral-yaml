@@ -1,5 +1,5 @@
 use annotate_snippets::{Annotation, AnnotationKind, Group, Level, Renderer, Snippet};
-use astral_yaml::Span;
+use astral_yaml::{SourceMap, Span};
 use std::borrow::Cow;
 
 /// Renders labeled source spans without terminal colors or machine-specific paths.
@@ -32,23 +32,18 @@ pub fn diagnostic_snapshot(source: &str, error: impl Into<astral_yaml_serde::Err
         .location
         .expect("diagnostic must have a source span")
         .span;
-    span.slice(source)
+    let map = SourceMap::new(source);
+    let excerpt = map
+        .excerpt(span, 2, 0)
         .expect("diagnostic span must slice the source");
     let label = match error.path {
         Some(path) => format!("{path}: {}", error.message),
         None => error.message,
     };
-    let context_start = source[..span.start()]
-        .rmatch_indices('\n')
-        .nth(2)
-        .map_or(0, |(newline, _)| newline + 1);
-    let snippet = Snippet::source(source)
-        .annotation(AnnotationKind::Visible.span(context_start..span.start()))
-        .annotation(
-            AnnotationKind::Primary
-                .span(span.start()..span.end())
-                .label(label),
-        );
+    let snippet = Snippet::source(excerpt.text)
+        .line_start(excerpt.first_line)
+        .annotation(AnnotationKind::Visible.span(0..excerpt.highlight.start))
+        .annotation(AnnotationKind::Primary.span(excerpt.highlight).label(label));
     render(snippet)
 }
 
