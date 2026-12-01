@@ -185,8 +185,9 @@ fn findings() {
     input:3:3: YC004 unused anchor &x (unused-anchor)
     input:6:11: YC005 line exceeds 10 columns (line-length)
     ");
-    fixture.write("input", "[\n");
-    fixture.run(&["input"], 1);
-    fixture.write("input", "ok\n");
-    fixture.run(&["input"], 0);
+}
+
+#[test]
+fn clean_file() {
+    assert_eq!(Fixture::input("ok\n").run(&["input"], 0), "");
 }

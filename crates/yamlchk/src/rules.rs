@@ -12,14 +12,12 @@ pub(super) struct Finding {
 }
 
 /// Rules record findings and can return input for the next stage.
-pub(super) trait Rule<Input> {
+pub(super) trait Rule<Input, Output = ()> {
     const ID: &'static str;
     const SLUG: &'static str;
     const LEVEL: Level<'static> = Level::ERROR;
 
-    type Output;
-
-    fn check(self, input: Input, findings: &mut Vec<Finding>) -> Self::Output;
+    fn check(self, input: Input, findings: &mut Vec<Finding>) -> Output;
 
     fn finding(span: Span, message: impl Into<String>) -> Finding {
         Finding {
@@ -34,12 +32,11 @@ pub(super) trait Rule<Input> {
 
 pub(super) struct LineEndings;
 
-impl<'a> Rule<&'a str> for LineEndings {
+impl<'a> Rule<&'a str, Cow<'a, str>> for LineEndings {
     const ID: &'static str = "YC001";
     const SLUG: &'static str = "lineendings";
-    type Output = Cow<'a, str>;
 
-    fn check(self, text: &'a str, findings: &mut Vec<Finding>) -> Self::Output {
+    fn check(self, text: &'a str, findings: &mut Vec<Finding>) -> Cow<'a, str> {
         let Some(first) = text.find('\r') else {
             return Cow::Borrowed(text);
         };
@@ -70,7 +67,6 @@ pub(super) struct FlowIndentation;
 impl Rule<Span> for FlowIndentation {
     const ID: &'static str = "YC002";
     const SLUG: &'static str = "flow-indentation";
-    type Output = ();
 
     fn check(self, span: Span, findings: &mut Vec<Finding>) {
         findings.push(Self::finding(span, "flow continuation must be indented"));
@@ -83,7 +79,6 @@ impl Rule<&Stream<'_>> for Compatibility {
     const ID: &'static str = "YC003";
     const SLUG: &'static str = "compatibility";
     const LEVEL: Level<'static> = Level::WARNING;
-    type Output = ();
 
     fn check(self, stream: &Stream<'_>, findings: &mut Vec<Finding>) {
         for warning in stream.warnings() {
@@ -97,7 +92,6 @@ struct UnusedAnchor;
 impl Rule<&Stream<'_>> for UnusedAnchor {
     const ID: &'static str = "YC004";
     const SLUG: &'static str = "unused-anchor";
-    type Output = ();
 
     fn check(self, stream: &Stream<'_>, findings: &mut Vec<Finding>) {
         let mut used = vec![false; stream.nodes().len()];
@@ -124,7 +118,6 @@ struct LineLength(usize);
 impl Rule<&str> for LineLength {
     const ID: &'static str = "YC005";
     const SLUG: &'static str = "line-length";
-    type Output = ();
 
     fn check(self, text: &str, findings: &mut Vec<Finding>) {
         let limit = self.0;
