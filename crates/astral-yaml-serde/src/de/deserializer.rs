@@ -193,66 +193,47 @@ impl<'budget, I> Context<'budget, I> {
 /// Check each mapping in the editable document independently of that visitor.
 #[cfg(feature = "editable")]
 pub(crate) fn check_document_keys(stream: &Stream<'_>) -> Result<()> {
-    let budget = Budget::new(DEFAULT_WORK_LIMIT);
-    let context = Context::new(Parsed::new(stream, 0), &budget);
-    for (index, node) in stream.nodes().iter().enumerate() {
-        if let astral_yaml::NodeKind::Mapping { entries, .. } = &node.kind
-            && entries.len() > 1
-        {
-            context
-                .deserializer(NodeId::from_index(index))
-                .check_mapping_keys(entries, Some(node.span))
-                .map_err(|mut error| {
-                    error.path = None;
-                    error.with_source(stream.source())
-                })?;
-        }
-    }
-    Ok(())
+    check_stream_keys(stream, DEFAULT_WORK_LIMIT, None).map_err(|mut error| {
+        error.path = None;
+        error.with_source(stream.source())
+    })
 }
 
 /// Check every mapping in a stream using the deserializer's core-schema key equality.
 ///
-/// Reports duplicate keys and errors resolving keys, with byte spans in the stream.
-/// Key resolution shares the default deserialization budgets across the stream.
+/// Reports duplicate and unresolvable keys in source order, with byte spans.
+/// Mappings share the default deserialization budgets. If the work budget runs
+/// out, the scan reports the error and stops.
 #[must_use]
 pub fn mapping_key_errors(stream: &Stream<'_>) -> Vec<Error> {
-    let budget = Budget::new(DEFAULT_WORK_LIMIT);
-    let context = Context::new(Parsed::new(stream, 0), &budget);
     let mut errors = Vec::new();
-    for (index, node) in stream.nodes().iter().enumerate() {
-        if let astral_yaml::NodeKind::Mapping { entries, .. } = &node.kind
-            && entries.len() > 1
-        {
-            let de = context.deserializer(NodeId::from_index(index));
-            let result = de.visit_keys(entries, Some(node.span), |error| {
-                errors.push(error);
-                Ok(())
-            });
-            if let Err(error) = result {
-                errors.push(error.located(node.span));
-            }
-        }
-    }
+    let result = check_stream_keys(stream, DEFAULT_WORK_LIMIT, Some(&mut errors));
+    errors.extend(result.err());
+    // Nested keys and aliases can resolve to the same invalid scalar.
+    errors.sort_by_key(|error| error.location.map(|location| location.span.start()));
+    errors.dedup();
     errors
 }
 
-#[test]
-fn stream_key_errors() {
-    let stream =
-        astral_yaml::parse("{1: a, 01: b, '1': c, 1: d}\n---\n{!!int bad: a, x: b}").unwrap();
-    let errors = mapping_key_errors(&stream);
-    let keys: Vec<_> = errors
-        .iter()
-        .map(|error| error.location.unwrap().span.slice(stream.source()).unwrap())
-        .collect();
-    insta::assert_debug_snapshot!(keys, @r#"
-    [
-        "01",
-        "1",
-        "bad",
-    ]
-    "#);
+fn check_stream_keys(
+    stream: &Stream<'_>,
+    limit: usize,
+    mut errors: Option<&mut Vec<Error>>,
+) -> Result<()> {
+    let budget = Budget::new(limit);
+    let context = Context::new(Parsed::new(stream, 0), &budget);
+    for (index, node) in stream.nodes().iter().enumerate() {
+        let astral_yaml::NodeKind::Mapping { entries, .. } = &node.kind else {
+            continue;
+        };
+        let de = context.deserializer(NodeId::from_index(index));
+        if let Some(errors) = &mut errors {
+            de.check_general_keys(entries, Some(node.span), Some(errors))?;
+        } else if entries.len() > 1 {
+            de.check_mapping_keys(entries, Some(node.span))?;
+        }
+    }
+    Ok(())
 }
 
 /// String keys retain their decoded text so the serializer can compare them
@@ -269,7 +250,9 @@ pub(crate) fn canonical_key(source: &str) -> Result<CanonicalKey> {
     let document = &stream.documents()[0];
     let budget = Budget::new(DEFAULT_WORK_LIMIT);
     let context = Context::new(Parsed::new(&stream, 0), &budget);
-    let key = context.deserializer(document.root).key(&mut Vec::new())?;
+    let key = context
+        .deserializer(document.root)
+        .key(&mut Vec::new(), true)?;
 
     if let Key::String(text) = key {
         return Ok(CanonicalKey::String(text.to_owned()));
@@ -559,7 +542,7 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         }
     }
 
-    fn key(self, ancestors: &mut Vec<NodeId>) -> Result<Key<'input>> {
+    fn key(self, ancestors: &mut Vec<NodeId>, check_nested: bool) -> Result<Key<'input>> {
         let node = self.raw_node()?;
 
         if let Some(tag) = node
@@ -582,7 +565,7 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
                     tag_state: TagState::ConsumedApplication,
                     ..self
                 }
-                .key(ancestors)?
+                .key(ancestors, check_nested)?
             };
 
             return Ok(Key::Tagged(tag, Box::new(value)));
@@ -623,7 +606,7 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
                 ancestors.push(self.id);
                 let key = items
                     .iter()
-                    .map(|&id| self.child(id).key(ancestors))
+                    .map(|&id| self.child(id).key(ancestors, check_nested))
                     .collect::<Result<Vec<_>>>()
                     .map(Key::Sequence);
                 ancestors.pop();
@@ -632,19 +615,22 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
             NodeKind::Mapping { entries, .. } => {
                 self.check_core_tag(node, CoreType::Mapping)?;
                 ancestors.push(self.id);
-                let mut pairs = entries
+                let pairs = entries
                     .iter()
                     .map(Entry::ids)
                     .map(|(key, value)| {
                         Ok((
-                            self.child(key).key(ancestors)?,
-                            self.child(value).key(ancestors)?,
+                            self.child(key).key(ancestors, check_nested)?,
+                            self.child(value).key(ancestors, check_nested)?,
                         ))
                     })
-                    .collect::<Result<Vec<_>>>()?;
+                    .collect::<Result<Vec<_>>>();
                 ancestors.pop();
+                let mut pairs = pairs?;
                 pairs.sort();
-                if pairs.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+                // A stream scan reports duplicates at the repeated entry when
+                // it visits this mapping, even if aliases reuse it as a key.
+                if check_nested && pairs.windows(2).any(|pair| pair[0].0 == pair[1].0) {
                     return Err(Error::at("duplicate mapping key", node.span()));
                 }
 
@@ -656,7 +642,7 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
                 if ancestors.contains(&target) {
                     Ok(Key::Reference(target.index()))
                 } else {
-                    self.child(target).key(ancestors)
+                    self.child(target).key(ancestors, check_nested)
                 }
             }
         }
@@ -666,7 +652,7 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         // Avoid constructing canonical keys for small string-key mappings.
         // Other key types fall back to check_general_keys.
         if entries.len() > 8 {
-            return self.check_general_keys(entries, span);
+            return self.check_general_keys(entries, span, None);
         }
 
         let mut strings = [""; 8];
@@ -674,17 +660,15 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         for (index, (key, _)) in entries.iter().map(Entry::ids).enumerate() {
             let de = self.child(key);
             let node = de.raw_node()?;
-            if !matches!(node.kind(), NodeKind::Scalar(_)) {
-                return self.check_general_keys(entries, span);
-            }
-
-            if node.tag().is_some_and(|tag| !is_core_tag(tag)) {
-                return self.check_general_keys(entries, span);
+            if !matches!(node.kind(), NodeKind::Scalar(_))
+                || node.tag().is_some_and(|tag| !is_core_tag(tag))
+            {
+                return self.check_general_keys(entries, span, None);
             }
 
             let (scalar, kind) = de.scalar_value(node)?;
             if kind != ScalarType::String {
-                return self.check_general_keys(entries, span);
+                return self.check_general_keys(entries, span, None);
             }
 
             let key = scalar.value();
@@ -699,40 +683,46 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         Ok(())
     }
 
-    fn check_general_keys(self, entries: &[I::Entry], span: Option<Span>) -> Result<()> {
-        self.visit_keys(entries, span, Err)
-    }
-
-    fn visit_keys(
+    fn check_general_keys(
         self,
         entries: &[I::Entry],
         span: Option<Span>,
-        mut duplicate: impl FnMut(Error) -> Result<()>,
+        mut errors: Option<&mut Vec<Error>>,
     ) -> Result<()> {
         // Keep up to eight canonical keys on the stack. Use a hash set beyond
         // that threshold to avoid quadratic duplicate checks.
-        let mut small_keys = [const { Key::Null }; 8];
+        let mut small_keys = [const { None }; 8];
         let mut large_keys =
             (entries.len() > small_keys.len()).then(|| HashSet::with_capacity(entries.len()));
 
         let mut ancestors = Vec::new();
         for (index, (id, _)) in entries.iter().map(Entry::ids).enumerate() {
-            let key = self
-                .child(id)
-                .key(&mut ancestors)
-                .map_err(|error| error.in_path(format_args!(".key_at({index})")))?;
-            let unique = if let Some(keys) = &mut large_keys {
-                keys.insert(key)
-            } else {
-                let duplicate = small_keys[..index].contains(&key);
-                small_keys[index] = key;
-                !duplicate
+            let error = match self.child(id).key(&mut ancestors, errors.is_none()) {
+                Ok(key) => {
+                    let unique = if let Some(keys) = &mut large_keys {
+                        keys.insert(key)
+                    } else {
+                        let key = Some(key);
+                        let duplicate = small_keys[..index].contains(&key);
+                        small_keys[index] = key;
+                        !duplicate
+                    };
+                    if unique {
+                        continue;
+                    }
+                    let span = self.context.input.node(id).map_or(span, Node::span);
+                    Error::at("duplicate mapping key", span)
+                }
+                Err(error) if errors.is_some() && self.context.budget.remaining() == 0 => {
+                    return Err(error.located(span));
+                }
+                Err(error) => error,
             };
 
-            if !unique {
-                let span = self.context.input.node(id).map_or(span, Node::span);
-                let error = Error::at("duplicate mapping key", span);
-                duplicate(error.in_path(format_args!(".key_at({index})")))?;
+            if let Some(errors) = &mut errors {
+                errors.push(error.located(span));
+            } else {
+                return Err(error.in_path(format_args!(".key_at({index})")));
             }
         }
 
@@ -1492,6 +1482,42 @@ mod tests {
     use super::{Budget, Context, Deserializer, ScalarType, TagState, VariantValue};
     use serde::Deserialize;
     use serde::de::SeqAccess;
+
+    // https://yaml.org/spec/1.2.2/#3213-node-comparison
+    #[test]
+    fn stream_key_errors() {
+        let source = "\
+{1: a, 01: b, '1': c, 1: d}
+---
+- {!!int bad: a}
+- {&invalid {!!bool wrong: 1}: b, *invalid : c, null: d, ~: e}
+- {{a: 1, a: 2}: f}
+";
+        let stream = astral_yaml::parse(source).unwrap();
+        let keys: Vec<_> = super::mapping_key_errors(&stream)
+            .iter()
+            .map(|error| error.location.unwrap().span.slice(source).unwrap())
+            .collect();
+        insta::assert_debug_snapshot!(keys, @r#"
+        [
+            "01",
+            "1",
+            "bad",
+            "wrong",
+            "~",
+            "a",
+        ]
+        "#);
+    }
+
+    #[test]
+    fn key_scan_stops_when_the_work_budget_runs_out() {
+        let stream = astral_yaml::parse("{a: 1, a: 2, b: 3, b: 4}").unwrap();
+        let mut errors = Vec::new();
+        let limit = super::check_stream_keys(&stream, 2, Some(&mut errors)).unwrap_err();
+        insta::assert_snapshot!(limit, @"deserialization resource limit exceeded at bytes 13..14");
+        assert_eq!(errors.len(), 1);
+    }
 
     // Anchor names are serialization details. YAML leaves equality of cyclic nodes
     // to the implementation.
