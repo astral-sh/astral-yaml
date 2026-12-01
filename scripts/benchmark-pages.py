@@ -7,18 +7,17 @@
 # require-build-hashes = true
 # preview-features = ["build-dependency-hashes"]
 # ///
-"""Render a completed Benchmark workflow run from its GitHub REST metadata on stdin."""
+"""Render comparison results for a CodSpeed run ID and commit."""
 
 import json
 import math
 import sys
 import time
 import tomllib
-from datetime import datetime, timedelta
+from datetime import datetime
 from html import escape
 from pathlib import Path
 from string import Template
-from typing import Any
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,44 +39,37 @@ GROUPS = {
 LABELS = {"pyyaml": "PyYAML", "pyyaml-libyaml": "PyYAML + LibYAML"}
 
 
-def query(fields: str) -> dict[str, Any]:
-    body = '{repository(owner:"astral-sh",name:"astral-yaml"){' + fields + "}}"
+def fetch_run(run_id: str, sha: str) -> dict:
+    if not run_id:
+        raise ValueError("Missing CodSpeed run ID")
+
+    query = """
+        query($id: String!) {
+          repository(owner: "astral-sh", name: "astral-yaml") {
+            run(id: $id) {
+              status url date commit { hash }
+              results { benchmark { uri } value }
+            }
+          }
+        }
+    """
     request = Request(
         "https://gql.codspeed.io/",
-        data=json.dumps({"query": body}).encode(),
+        data=json.dumps({"query": query, "variables": {"id": run_id}}).encode(),
         headers={"Content-Type": "application/json"},
     )
-    with urlopen(request, timeout=20) as response:
-        payload = json.load(response)
-    if payload.get("errors"):
-        raise ValueError(payload["errors"])
-    return payload["data"]["repository"]
-
-
-def match_run(workflow: dict, runs: list[dict]) -> dict | None:
-    start = datetime.fromisoformat(workflow["run_started_at"])
-    # GitHub timestamps have second precision. CodSpeed includes milliseconds.
-    end = datetime.fromisoformat(workflow["updated_at"]) + timedelta(seconds=1)
-    matches = [
-        run
-        for run in runs
-        if run["commit"]["hash"] == workflow["head_sha"]
-        and start <= datetime.fromisoformat(run["date"]) < end
-    ]
-    if len(matches) > 1:
-        raise ValueError("Multiple CodSpeed runs match the Benchmark workflow")
-    return matches[0] if matches else None
-
-
-def fetch_run(workflow: dict) -> dict:
     for _ in range(20):
-        recent = query("paginatedRuns(take:100){runs{id status date commit{hash}}}")
-        run = match_run(workflow, recent["paginatedRuns"]["runs"])
+        with urlopen(request, timeout=20) as response:
+            payload = json.load(response)
+        if payload.get("errors"):
+            raise ValueError(payload["errors"])
+        run = payload["data"]["repository"]["run"]
         if run and run["status"] == "COMPLETED":
-            fields = "url date commit{hash} results{benchmark{uri} value}"
-            return query(f"run(id:{json.dumps(run['id'])}){{{fields}}}")["run"]
+            if run["commit"]["hash"] != sha:
+                raise ValueError(f"CodSpeed run {run_id} does not match commit {sha}")
+            return run
         time.sleep(15)
-    raise TimeoutError("No completed CodSpeed run for " + workflow["html_url"])
+    raise TimeoutError(f"CodSpeed run {run_id} has not completed")
 
 
 def uri(group: str, fixture: str, impl: str) -> str:
@@ -183,4 +175,4 @@ def render(run: dict) -> str:
 
 
 if __name__ == "__main__":
-    print(render(fetch_run(json.load(sys.stdin))))
+    print(render(fetch_run(sys.argv[1], sys.argv[2])))

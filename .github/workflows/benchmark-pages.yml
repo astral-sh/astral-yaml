@@ -12,37 +12,12 @@ jobs:
   benchmark:
     name: Benchmark main
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
     permissions:
-      actions: write # Dispatch the Benchmark workflow.
-    outputs:
-      run: ${{ steps.benchmark.outputs.run }}
-    steps:
-      - name: Run both comparison suites
-        id: benchmark
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          api="repos/$GITHUB_REPOSITORY/actions"
-          id=$(gh api "$api/workflows/benchmark.yml/dispatches" \
-            -H 'X-GitHub-Api-Version: 2026-03-10' \
-            -f ref=main -F 'inputs[compare]=true' --jq '.workflow_run_id')
-          echo "Waiting for $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id"
-          while true; do
-            run=$(gh api "$api/runs/$id" --jq '{head_sha,run_started_at,updated_at,html_url,status,conclusion}')
-            if [[ $(jq -r .head_sha <<< "$run") != "$GITHUB_SHA" ]]; then
-              echo "::error::main advanced before the benchmark started. Dispatch a new rebuild."
-              exit 1
-            fi
-            if [[ $(jq -r .status <<< "$run") == completed ]]; then
-              jq -e '.conclusion == "success"' <<< "$run"
-              echo "run=$(jq -c . <<< "$run")" >> "$GITHUB_OUTPUT"
-              break
-            fi
-            sleep 15
-          done
+      contents: read
+      id-token: write # Authenticate uploads to CodSpeed with OIDC.
+    uses: $/.github/workflows/benchmark.yml
+    with:
+      compare: true
 
   build:
     name: Build benchmark site
@@ -62,10 +37,10 @@ jobs:
 
       - name: Render CodSpeed results
         env:
-          BENCHMARK_RUN: ${{ needs.benchmark.outputs.run }}
+          CODSPEED_RUN_ID: ${{ needs.benchmark.outputs.run-id }}
         run: |
           mkdir _site
-          uv run --script scripts/benchmark-pages.py <<< "$BENCHMARK_RUN" > _site/index.html
+          uv run --script scripts/benchmark-pages.py "$CODSPEED_RUN_ID" "$GITHUB_SHA" > _site/index.html
 
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
 
