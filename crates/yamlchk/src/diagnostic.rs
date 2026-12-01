@@ -1,8 +1,9 @@
 use std::io::{self, IsTerminal};
 use std::path::Path;
 
+use crate::rules::{Finding, Rule};
 use annotate_snippets::{AnnotationKind, Group, Level, Renderer, Snippet};
-use astral_yaml::{SourceMap, Span};
+use astral_yaml::SourceMap;
 use clap::ValueEnum;
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -13,29 +14,7 @@ pub(super) enum OutputFormat {
     Pretty,
 }
 
-pub(super) struct Finding {
-    span: Span,
-    message: String,
-    level: Level<'static>,
-}
-
 impl Finding {
-    pub(super) fn error(span: Span, message: impl Into<String>) -> Self {
-        Self {
-            span,
-            message: message.into(),
-            level: Level::ERROR,
-        }
-    }
-
-    pub(super) fn warning(warning: astral_yaml::Warning) -> Self {
-        Self {
-            span: warning.span,
-            message: warning.kind.to_string(),
-            level: Level::WARNING,
-        }
-    }
-
     fn pretty(self, path: &Path, map: &SourceMap<'_>, renderer: &Renderer) -> String {
         let excerpt = map
             .excerpt(self.span, 2, 2)
@@ -51,7 +30,16 @@ impl Finding {
             .line_start(excerpt.first_line)
             .path(path.to_string_lossy())
             .annotations([before, annotation, after]);
-        renderer.render(&[self.level.primary_title(self.message).element(snippet)])
+        let (id, slug) = self.rule.identity();
+        let level = if matches!(self.rule, Rule::Compatibility) {
+            Level::WARNING
+        } else {
+            Level::ERROR
+        };
+        let title = level
+            .primary_title(format!("{} ({slug})", self.message))
+            .id(id);
+        renderer.render(&[title.element(snippet)])
     }
 }
 
@@ -67,11 +55,14 @@ fn renderer() -> Renderer {
 
 impl OutputFormat {
     pub(super) fn decoding_error(self, path: &Path, error: astral_yaml::Error) {
-        let message = format!("{}: {error}", path.display());
+        let (id, slug) = Rule::Syntax.identity();
         match self {
-            Self::Terse => println!("{message}"),
+            Self::Terse => println!("{}: {id} {error} ({slug})", path.display()),
             Self::Pretty => {
-                let group = Group::with_title(Level::ERROR.primary_title(message));
+                let title = Level::ERROR
+                    .primary_title(format!("{}: {error} ({slug})", path.display()))
+                    .id(id);
+                let group = Group::with_title(title);
                 println!("{}", renderer().render(&[group]));
             }
         }
@@ -81,21 +72,9 @@ impl OutputFormat {
 pub(super) fn report(
     path: &Path,
     text: &str,
-    args: &super::Args,
+    format: OutputFormat,
     mut findings: Vec<Finding>,
 ) -> bool {
-    let limit = args.line_length.get();
-    let mut offset = 0;
-    for line in text.lines() {
-        if let Some((column, _)) = line.char_indices().nth(limit) {
-            let span = Span::new(offset + column, offset + line.len()).unwrap();
-            findings.push(Finding::error(
-                span,
-                format!("line exceeds {limit} columns"),
-            ));
-        }
-        offset += line.len() + 1;
-    }
     if findings.is_empty() {
         return false;
     }
@@ -103,11 +82,12 @@ pub(super) fn report(
     let map = SourceMap::new(text);
     let renderer = renderer();
     for finding in findings {
-        match args.output_format {
+        match format {
             OutputFormat::Terse => {
+                let (id, slug) = finding.rule.identity();
                 let pos = map.position(finding.span.start()).unwrap();
                 println!(
-                    "{}:{}:{}: {}",
+                    "{}:{}:{}: {id} {} ({slug})",
                     path.display(),
                     pos.line,
                     pos.column,
@@ -123,10 +103,13 @@ pub(super) fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use astral_yaml::Span;
 
     fn render(text: &str, span: Span) -> String {
         let map = SourceMap::new(text);
-        Finding::error(span, "finding").pretty(Path::new("input"), &map, &Renderer::plain())
+        Rule::Syntax
+            .finding(span, "finding")
+            .pretty(Path::new("input"), &map, &Renderer::plain())
     }
 
     #[test]
@@ -134,7 +117,7 @@ mod tests {
         let text = "first\nsecond\né\n\nnext\nlast\noutside\n";
         let offset = text.find("\nnext").unwrap();
         insta::assert_snapshot!(render(text, Span::new(offset, offset).unwrap()), @"
-        error: finding
+        error[YC002]: finding (syntax)
          --> input:4:1
           |
         2 | second
@@ -152,7 +135,7 @@ mod tests {
         let text = "before\n  [é,\n   b,\n   c,\n   d,\n   e,\n   f,\n   g,\n   h,\n   i]\nafter\n";
         let span = Span::new(text.find('[').unwrap(), text.find(']').unwrap() + 1).unwrap();
         insta::assert_snapshot!(render(text, span), @"
-        error: finding
+        error[YC002]: finding (syntax)
           --> input:2:3
            |
          1 |   before

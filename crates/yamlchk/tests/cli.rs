@@ -21,7 +21,7 @@ fn output_formats() {
         run(&dir, &["input"], 1),
     );
     insta::assert_snapshot!(run(&dir, &["--output-format", "pretty", "--line-length", "10", "input"], 1), @"
-    warning: higher YAML minor version processed as YAML 1.2
+    warning[YC003]: higher YAML minor version processed as YAML 1.2 (compatibility)
      --> input:1:1
       |
     1 | %YAML 1.3
@@ -29,14 +29,14 @@ fn output_formats() {
     2 | ---
     3 | é: &x abcdef
       |
-    error: unused anchor &x
+    error[YC004]: unused anchor &x (unused-anchor)
      --> input:3:4
       |
     1 | %YAML 1.3
     2 | ---
     3 | é: &x abcdef
       |    ^^
-    error: line exceeds 10 columns
+    error[YC005]: line exceeds 10 columns (line-length)
      --> input:3:11
       |
     1 | %YAML 1.3
@@ -52,13 +52,13 @@ fn pretty_end_of_input() {
     let dir = TempDir::new().unwrap();
     fs::write(dir.path().join("input"), "[\n").unwrap();
     insta::assert_snapshot!(run(&dir, &["--output-format", "pretty", "input"], 1), @"
-    error: unterminated flow sequence
+    error[YC002]: unterminated flow sequence (syntax)
      --> input:1:2
       |
     1 | [
       |  ^ end of input
     ");
-    insta::assert_snapshot!(run(&dir, &["input"], 1), @"input:2:1: unterminated flow sequence");
+    insta::assert_snapshot!(run(&dir, &["input"], 1), @"input:2:1: YC002 unterminated flow sequence (syntax)");
 }
 
 #[test]
@@ -70,7 +70,7 @@ fn pretty_end_of_input_after_blank_lines() {
     )
     .unwrap();
     insta::assert_snapshot!(run(&dir, &["--output-format", "pretty", "input"], 1), @"
-    error: unterminated flow sequence
+    error[YC002]: unterminated flow sequence (syntax)
      --> input:4:5
       |
     2 | items: [
@@ -87,11 +87,11 @@ fn mixed_line_endings() {
     let path = dir.path().join("input");
     fs::write(&path, input).unwrap();
     insta::assert_snapshot!(run(&dir, &["input"], 1), @"
-    input:2:5: expected LF line endings
-    input:3:4: unused anchor &x
+    input:2:5: YC001 expected LF line endings (lineendings)
+    input:3:4: YC004 unused anchor &x (unused-anchor)
     ");
     insta::assert_snapshot!(run(&dir, &["--output-format", "pretty", "input"], 1), @"
-    error: expected LF line endings
+    error[YC001]: expected LF line endings (lineendings)
      --> input:2:5
       |
     1 | a: 1
@@ -99,7 +99,7 @@ fn mixed_line_endings() {
       |     ^
     3 | b: &x 3
       |
-    error: unused anchor &x
+    error[YC004]: unused anchor &x (unused-anchor)
      --> input:3:4
       |
     1 | a: 1
@@ -120,10 +120,10 @@ fn discovery() {
     fs::write(root.join("ignored.yaml"), "&unused x\n").unwrap();
     fs::write(root.join("other"), "&other x\n").unwrap();
     fs::write(root.join(".github/workflows/test.yml"), "&workflow x\n").unwrap();
-    insta::assert_snapshot!(run(&dir, &[".", ".github/workflows/test.yml"], 1), @"./.github/workflows/test.yml:1:1: unused anchor &workflow");
+    insta::assert_snapshot!(run(&dir, &[".", ".github/workflows/test.yml"], 1), @"./.github/workflows/test.yml:1:1: YC004 unused anchor &workflow (unused-anchor)");
     insta::assert_snapshot!(run(&dir, &["other", "ignored.yaml", "missing"], 2), @"
-    ignored.yaml:1:1: unused anchor &unused
-    other:1:1: unused anchor &other
+    ignored.yaml:1:1: YC004 unused anchor &unused (unused-anchor)
+    other:1:1: YC004 unused anchor &other (unused-anchor)
     ");
     run(&dir, &[], 2);
     run(&dir, &["--line-length", "0", "."], 2);
@@ -138,9 +138,9 @@ fn findings() {
     )
     .unwrap();
     insta::assert_snapshot!(run(&dir, &["--line-length", "10", "input"], 1), @"
-    input:1:1: higher YAML minor version processed as YAML 1.2
-    input:3:3: unused anchor &x
-    input:6:11: line exceeds 10 columns
+    input:1:1: YC003 higher YAML minor version processed as YAML 1.2 (compatibility)
+    input:3:3: YC004 unused anchor &x (unused-anchor)
+    input:6:11: YC005 line exceeds 10 columns (line-length)
     ");
     fs::write(dir.path().join("input"), "[\n").unwrap();
     run(&dir, &["input"], 1);

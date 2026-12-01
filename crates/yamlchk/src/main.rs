@@ -1,4 +1,5 @@
 mod diagnostic;
+mod rules;
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io;
@@ -6,10 +7,11 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use astral_yaml::{NodeKind, Source, Stream};
+use astral_yaml::Source;
 use clap::Parser;
-use diagnostic::{Finding, OutputFormat, report};
+use diagnostic::{OutputFormat, report};
 use ignore::WalkBuilder;
+use rules::Rule;
 
 /// Check YAML 1.2 files.
 #[derive(Parser)]
@@ -64,29 +66,6 @@ fn discover(
     Ok(())
 }
 
-fn lint(stream: &Stream<'_>, findings: &mut Vec<Finding>) {
-    for warning in stream.warnings() {
-        findings.push(Finding::warning(warning));
-    }
-
-    let mut used = vec![false; stream.nodes().len()];
-    for node in stream.nodes() {
-        if let NodeKind::Alias { target, .. } = node.kind {
-            used[target.index()] = true;
-        }
-    }
-    for (node, used) in stream.nodes().iter().zip(used) {
-        if let Some(anchor) = &node.anchor
-            && !used
-        {
-            findings.push(Finding::error(
-                anchor.span,
-                format!("unused anchor &{}", anchor.value),
-            ));
-        }
-    }
-}
-
 fn check(path: &Path, args: &Args) -> io::Result<bool> {
     let bytes = fs::read(path)?;
     let source = match Source::from_bytes(&bytes) {
@@ -96,18 +75,19 @@ fn check(path: &Path, args: &Args) -> io::Result<bool> {
             return Ok(true);
         }
     };
-    let text = astral_yaml::normalize_line_endings(source.text());
+    let limit = args.line_length.get();
     let mut findings = Vec::new();
-    // Up to the first CR, offsets in the original and normalized text agree.
-    if let Some(offset) = source.text().find('\r') {
-        let point = astral_yaml::Span::new(offset, offset).unwrap();
-        findings.push(Finding::error(point, "expected LF line endings"));
-    }
-    match astral_yaml::parse(&text) {
-        Ok(stream) => lint(&stream, &mut findings),
-        Err(error) => findings.push(Finding::error(error.location.span, error.message)),
-    }
-    Ok(report(path, &text, args, findings))
+    let text = rules::line_endings(source.text(), &mut findings);
+    let stream = match astral_yaml::parse(&text) {
+        Ok(stream) => stream,
+        Err(error) => {
+            findings.push(Rule::Syntax.finding(error.location.span, error.message));
+            rules::line_length(&text, limit, &mut findings);
+            return Ok(report(path, &text, args.output_format, findings));
+        }
+    };
+    rules::lint(&stream, limit, &mut findings);
+    Ok(report(path, &text, args.output_format, findings))
 }
 
 fn main() -> ExitCode {
