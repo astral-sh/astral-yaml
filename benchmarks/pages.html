@@ -6,17 +6,18 @@
 <title>astral-yaml benchmarks</title>
 <style>
   :root {
-    color: #211b3e;
-    background: #faf9fd;
-    font-family: Inter, system-ui, sans-serif;
-    --muted: #5e5874;
-    --accent: #5633cb;
-    --rule: #dbd8e6;
-    --mono: "IBM Plex Mono", ui-monospace, monospace;
+    color-scheme: dark;
+    color: #fff;
+    background: #30173d;
+    font-family: "Alliance Text", system-ui, sans-serif;
+    --muted: #cbbdd1;
+    --accent: #d7ff64;
+    --rule: #6f5d6f;
+    --mono: "Roboto Mono", ui-monospace, monospace;
   }
   body { margin: 0; }
   main, header > div { max-width: 74rem; margin: auto; padding: 0 clamp(1rem, 4vw, 4rem); }
-  header { background: #211b3e; color: #fff; }
+  header { background: #261230; }
   header > div { padding-block: 1.5rem; }
   nav, .meta, .versions, .heading {
     display: flex;
@@ -25,18 +26,24 @@
     gap: .5rem 1.3rem;
   }
   a { color: inherit; text-underline-offset: .22em; }
+  a:hover, a:focus-visible { color: var(--accent); }
   a:focus-visible { outline: 2px solid currentColor; outline-offset: .3em; }
-  h1, h2 { margin: 0 auto 0 0; letter-spacing: -.03em; }
+  h1, h2, h3 {
+    font-family: "Alliance Platt", system-ui, sans-serif;
+    font-weight: 500;
+    letter-spacing: -.01em;
+  }
+  h1, h2 { margin: 0 auto 0 0; }
   h1 { font-size: clamp(1.4rem, 5vw, 1.8rem); }
-  h1 a { color: #dafe87; text-decoration: none; }
+  h1 a { color: var(--accent); text-decoration: none; }
   h1 a:hover { text-decoration: underline; }
-  .meta, .versions { font: .84rem/1.5 var(--mono); }
-  .meta { color: #e2ddff; margin-top: 1rem; }
+  code { font-family: var(--mono); }
+  .meta, .versions { font: .84rem/1.5 var(--mono); color: var(--muted); }
+  .meta { margin-top: 1rem; }
   main { padding-block: 1rem 4rem; }
   p { line-height: 1.55; color: var(--muted); margin: .5rem 0 1rem; }
   section { scroll-margin-top: 1rem; }
-  section .heading { margin-top: 2rem; padding-bottom: .6rem; border-bottom: 2px solid; }
-  .versions { color: var(--muted); }
+  section .heading { margin-top: 2rem; padding-bottom: .6rem; border-bottom: 1px solid var(--rule); }
   h3 { margin: 1.8rem 0 .6rem; }
   .charts {
     display: grid;
@@ -45,19 +52,19 @@
     gap: 2rem clamp(1.5rem, 4vw, 3.5rem);
   }
   table { width: 100%; border-spacing: 0; font-size: clamp(.85rem, 4vw, .9rem); }
-  th, td { text-align: right; padding: .7rem 0; font-weight: 500; }
+  th, td { text-align: right; padding: .7rem 0; font-weight: 400; }
   th:first-child { text-align: left; }
   thead th { color: var(--muted); border-bottom: 1px solid var(--rule); }
-  thead th:first-child { font-weight: 700; color: inherit; white-space: nowrap; }
+  thead th:first-child { font-weight: 500; color: inherit; white-space: nowrap; }
   td { font-variant-numeric: tabular-nums; white-space: nowrap; padding-left: .45rem; }
   td:last-child { width: 21%; }
   tbody tr {
-    --bar: #85809d;
-    background: linear-gradient(to right, var(--bar) var(--width), #e6e3ef var(--width))
+    --bar: #b2a4b9;
+    background: linear-gradient(to right, var(--bar) var(--width), #493453 var(--width))
                 left bottom / 100% .32rem no-repeat;
   }
-  tbody tr:first-child { --bar: var(--accent); color: var(--accent); }
-  tbody tr:first-child > * { font-weight: 700; }
+  .astral-yaml { --bar: var(--accent); color: var(--accent); }
+  .astral-yaml > * { font-weight: 600; }
 </style>
 </head>
 <body>
@@ -80,7 +87,7 @@
   </div>
 </header>
 <main>
-  <p>Bars show simulated time. Each chart has its own scale.
+  <p>Bars show simulated time, fastest first. Each chart has its own scale.
     2× means twice as long as astral-yaml.</p>
 
   <section id="rust">
