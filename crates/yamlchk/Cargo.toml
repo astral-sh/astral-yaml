@@ -10,11 +10,11 @@ rust-version.workspace = true
 [dependencies]
 astral-yaml.workspace = true
 clap.workspace = true
-ignore = "0.4"
+ignore.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
-tempfile = "3"
+tempfile.workspace = true
 
 [lints]
 workspace = true
