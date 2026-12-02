@@ -35,6 +35,7 @@ fn empty_collections_have_flow_delimiters(source: &str) {
 
 // https://yaml.org/spec/1.2.2/#742-flow-mappings
 #[test_case("a: b", false, false, Some(1); "block key")]
+#[test_case("!!str a: b", false, false, Some(7); "tag on an implicit key")]
 #[test_case("[a: b]", false, false, Some(2); "compact pair")]
 #[test_case("[? a]", false, true, None; "compact explicit key")]
 #[test_case("&x {a: b}", true, false, Some(5); "mapping with properties")]
@@ -51,10 +52,9 @@ fn mapping_notation(source: &str, delimited: bool, explicit: bool, colon: Option
             Some((node, &entries[0]))
         })
         .unwrap();
-    let key = stream.nodes()[entry.key.index()].span;
     assert_eq!(node.has_flow_delimiters(), delimited);
-    assert_eq!(entry.is_explicit_key(key), explicit);
-    assert_eq!(entry.colon(source, key), colon);
+    assert_eq!(entry.is_explicit_key(&stream), explicit);
+    assert_eq!(entry.colon(&stream), colon);
 }
 
 // https://yaml.org/spec/1.2.2/#51-character-set

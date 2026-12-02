@@ -910,6 +910,8 @@ pub(super) fn omitted<Location>(node: &super::Node<Location>) -> bool {
 pub(super) enum KeyForm {
     Explicit,
     Implicit,
+    /// The value indicator must immediately follow the key spelling.
+    NeedsAdjacentColon,
     Quoted,
 }
 
@@ -928,7 +930,7 @@ pub(super) fn key_form<Location>(
     // imposing implicit-key restrictions. Multiline styles can survive in an
     // explicit key. The implicit limit includes properties and escapes.
     let position = if flow {
-        ScalarPosition::Flow
+        ScalarPosition::FlowKey
     } else if *style == ScalarStyle::Plain && !value.contains('\n') {
         // The following separator can make a final ':' plain content.
         ScalarPosition::BlockKey
@@ -955,6 +957,11 @@ pub(super) fn key_form<Location>(
     }
     if text.starts_with(['\'', '"']) {
         KeyForm::Quoted
+    } else if text.ends_with(':')
+        || matches!(text.as_str(), "-" | "?")
+        || (!flow && astral_yaml::emit::starts_document_marker(&text))
+    {
+        KeyForm::NeedsAdjacentColon
     } else {
         KeyForm::Implicit
     }

@@ -295,7 +295,7 @@ impl Tree<'_, '_> {
                         start: entry.span.start(),
                         end,
                         key: Some(key),
-                        colon: entry.colon(source, self.nodes[key].span),
+                        colon: entry.colon(stream),
                         value,
                     };
                 }

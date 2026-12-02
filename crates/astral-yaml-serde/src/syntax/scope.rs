@@ -28,7 +28,6 @@ pub(super) struct KeySyntax {
 
 pub(super) fn key_syntax(stream: &Stream<'_>) -> Vec<Option<KeySyntax>> {
     let mut keys = Vec::new();
-    let source = stream.source();
     for node in stream.nodes() {
         let astral_yaml::NodeKind::Mapping { entries, .. } = &node.kind else {
             continue;
@@ -38,16 +37,15 @@ pub(super) fn key_syntax(stream: &Stream<'_>) -> Vec<Option<KeySyntax>> {
         }
         let braced = node.has_flow_delimiters();
         for entry in entries {
-            let key = stream.nodes()[entry.key.index()].span;
             let value = stream.nodes()[entry.value.index()].span;
-            let separator = match entry.colon(source, key) {
+            let separator = match entry.colon(stream) {
                 None => KeySeparator::Missing,
                 Some(at) if !value.is_empty() && value.start() == at + 1 => KeySeparator::Adjacent,
                 Some(_) => KeySeparator::Separated,
             };
             keys[entry.key.index()] = Some(KeySyntax {
                 separator,
-                length_limited: !braced && !entry.is_explicit_key(key),
+                length_limited: !braced && !entry.is_explicit_key(stream),
             });
         }
     }
@@ -362,6 +360,11 @@ impl<'plan> Scopes<'plan> {
                     suffix.len() - suffix.trim_start_matches([' ', '\t']).len()
                 });
                 let form = emit::key_form(new, slot.flow, padding);
+                if form == KeyForm::NeedsAdjacentColon
+                    && !self.original.text[old.span.end()..].starts_with(':')
+                {
+                    return false;
+                }
                 form != KeyForm::Explicit
                     && match syntax.separator {
                         KeySeparator::Missing => !emit::omitted(new),

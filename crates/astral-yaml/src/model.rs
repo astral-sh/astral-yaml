@@ -190,19 +190,24 @@ pub struct Entry {
 
 impl Entry {
     /// Whether the key has an explicit `?` indicator before its spelling.
+    /// Pass the stream that contains this entry.
     #[must_use]
-    pub fn is_explicit_key(&self, key: Span) -> bool {
-        self.span.start != key.start
+    pub fn is_explicit_key(&self, stream: &Stream<'_>) -> bool {
+        stream
+            .node(self.key)
+            .is_some_and(|key| self.span.start != key.span.start)
     }
 
     /// The byte offset of the value indicator, if present.
+    /// Pass the stream that contains this entry.
     ///
     /// Nested explicit keys can end at the same byte. Each entry owns only
     /// the separation up to its own value indicator.
     #[must_use]
-    pub fn colon(&self, source: &str, key: Span) -> Option<usize> {
-        let entry = source.get(..self.span.end)?;
-        let at = crate::comments::skip_trivia(entry, key.end);
+    pub fn colon(&self, stream: &Stream<'_>) -> Option<usize> {
+        let key = stream.node(self.key)?;
+        let entry = stream.source().get(..self.span.end)?;
+        let at = crate::comments::skip_trivia(entry, key.span.end);
         (entry.as_bytes().get(at) == Some(&b':')).then_some(at)
     }
 }
