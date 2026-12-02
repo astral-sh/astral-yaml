@@ -1,5 +1,12 @@
 use super::*;
 
+fn relaxed_options() -> ParseOptions {
+    ParseOptions {
+        allow_under_indented_flow_nodes: true,
+        ..ParseOptions::default()
+    }
+}
+
 #[test]
 fn layout_preserves_scalar_content() {
     let input = "root:  \n    -   key:   [ a,'b,c' ] # note  \n        text: |-\n          keep  ";
@@ -98,10 +105,7 @@ fn implicit_key_stays_flat_while_its_value_wraps() {
 
 #[test]
 fn corpus() {
-    let options = ParseOptions {
-        allow_under_indented_flow_nodes: true,
-        ..Default::default()
-    };
+    let options = relaxed_options();
 
     for path in astral_yaml_dev::fixtures::yaml_files(".") {
         let bytes = std::fs::read(&path).unwrap();
@@ -134,10 +138,7 @@ fn format_after_edit() {
 // Even when parsing the input was permissive, a changed candidate must
 // parse strictly and survive verification before the next pass.
 fn reject_candidate(input: &str, candidate: &str) -> Error {
-    let options = ParseOptions {
-        allow_under_indented_flow_nodes: true,
-        ..ParseOptions::default()
-    };
+    let options = relaxed_options();
     let stream = astral_yaml::parse_with_options(input, options).unwrap();
     stabilize(&stream, options, |_| Ok(replacement(candidate.to_owned()))).unwrap_err()
 }
@@ -242,6 +243,19 @@ fn document_limits(input: &str) {
 }
 
 #[test]
+fn quoted_continuation_uses_the_innermost_flow_indent() {
+    let stream = astral_yaml::parse_with_options("k: {v: ['a\nb']}\n", relaxed_options()).unwrap();
+    insta::assert_snapshot!(format_stream(&stream, 88).unwrap().text, @"
+    k: {
+        v: [
+          'a
+            b'
+        ]
+      }
+    ");
+}
+
+#[test]
 fn flow_comment_remains_detached() {
     let stream = astral_yaml::parse("items: [\n  # note\n\n  a, b]\n").unwrap();
     insta::assert_snapshot!(format_stream(&stream, 20).unwrap().text, @"
@@ -277,14 +291,7 @@ fn replacement(output: String) -> Formatted<'static> {
 
 #[test]
 fn unchanged_relaxed_source_is_not_a_successful_fix() {
-    let stream = astral_yaml::parse_with_options(
-        "a: [\nb]\n",
-        ParseOptions {
-            allow_under_indented_flow_nodes: true,
-            ..ParseOptions::default()
-        },
-    )
-    .unwrap();
+    let stream = astral_yaml::parse_with_options("a: [\nb]\n", relaxed_options()).unwrap();
     let error = stabilize(&stream, ParseOptions::default(), |input| {
         Ok(Formatted {
             text: Cow::Borrowed(input.source()),
