@@ -20,16 +20,17 @@ pub struct Formatted<'a> {
 }
 
 /// Format a parsed stream with LF endings and two-space indentation.
+/// Wrap flow collections to fit the line limit in Unicode characters.
 /// Unchanged text borrows the input. Scalar spellings, including escapes and
 /// folding, are retained. Under-indented flow continuations are repaired.
 ///
 /// # Errors
 /// Returns an error if the edits exceed the default parser limits, change
 /// document content or comment ownership, or fail to reach a stable layout.
-pub fn format_stream<'a>(stream: &Stream<'a>) -> Result<Formatted<'a>, Error> {
+pub fn format_stream<'a>(stream: &Stream<'a>, limit: usize) -> Result<Formatted<'a>, Error> {
     let options = ParseOptions::default();
     match astral_yaml::normalize_line_endings(stream.source()).text {
-        Cow::Borrowed(_) => format_lf(stream, options),
+        Cow::Borrowed(_) => format_lf(stream, options, limit),
         Cow::Owned(text) => {
             let input = astral_yaml::parse_with_options(
                 &text,
@@ -41,7 +42,7 @@ pub fn format_stream<'a>(stream: &Stream<'a>) -> Result<Formatted<'a>, Error> {
             let Formatted {
                 text: output,
                 first_layout_edit,
-            } = format_lf(&input, options)?;
+            } = format_lf(&input, options, limit)?;
             let output = match output {
                 Cow::Borrowed(_) => text,
                 Cow::Owned(output) => output,
@@ -61,15 +62,19 @@ impl super::DocumentSyntax {
     /// # Errors
     /// Uses this document's resource limits. Edited output must parse strictly
     /// and preserve the document's content and comment ownership.
-    pub fn formatted_yaml(&self) -> Result<Cow<'_, str>, Error> {
+    pub fn formatted_yaml(&self, limit: usize) -> Result<Cow<'_, str>, Error> {
         let input = astral_yaml::parse_with_options(self.source(), self.options())?;
-        Ok(format_lf(&input, self.options())?.text)
+        Ok(format_lf(&input, self.options(), limit)?.text)
     }
 }
 
-fn format_lf<'a>(stream: &Stream<'a>, options: ParseOptions) -> Result<Formatted<'a>, Error> {
+fn format_lf<'a>(
+    stream: &Stream<'a>,
+    options: ParseOptions,
+    limit: usize,
+) -> Result<Formatted<'a>, Error> {
     stabilize(stream, options, |input| {
-        layout(input, options.max_input_bytes)
+        layout(input, options.max_input_bytes, limit)
     })
 }
 
@@ -79,10 +84,12 @@ enum Kind {
     Property,
     Comment,
     Verbatim,
+    /// Opening delimiter and end offset of its parsed flow collection.
+    Open(usize),
     Indicator(char),
 }
 
-use Kind::Indicator;
+use Kind::{Indicator, Open};
 
 struct Token<'a> {
     kind: Kind,
@@ -135,7 +142,7 @@ impl Block {
 
 // Protect scalar and property spellings before looking for punctuation.
 // The remaining non-whitespace characters are YAML indicators.
-fn tokens<'a>(stream: &Stream<'a>) -> (Vec<Token<'a>>, Vec<Block>) {
+fn tokens<'a>(stream: &Stream<'a>) -> (Vec<Token<'a>>, Vec<Block>, Vec<Span>) {
     let source = stream.source();
     let mut ranges = Vec::new();
     let mut blocks = Vec::new();
@@ -164,6 +171,7 @@ fn tokens<'a>(stream: &Stream<'a>) -> (Vec<Token<'a>>, Vec<Block>) {
         let start = node.content_span(source).start();
         // Compact flow pairs start at their sole entry and have no braces.
         if node.has_flow_delimiters() {
+            protect(span(start, start + 1), Open(node.span.end()));
             continue;
         }
 
@@ -235,7 +243,7 @@ fn tokens<'a>(stream: &Stream<'a>) -> (Vec<Token<'a>>, Vec<Block>) {
     }
     keys.sort_by_key(|key| key.start());
     protect_long_keys(&mut tokens, &keys, source);
-    (tokens, blocks)
+    (tokens, blocks, keys)
 }
 
 fn spelled_tokens(source: &str, mut ranges: Vec<(Span, Kind)>) -> Vec<Token<'_>> {
@@ -281,7 +289,7 @@ fn separation(left: Kind, right: Kind, separated: bool) -> bool {
     match (left, right) {
         (_, Kind::Comment) | (Kind::Property, Indicator(':')) => separated,
         (Indicator('?'), Indicator(']' | '}' | ',')) => true,
-        (Indicator('[' | '{'), _) | (_, Indicator(']' | '}' | ',')) => false,
+        (Open(_), _) | (_, Indicator(']' | '}' | ',')) => false,
         (_, Indicator(':')) => matches!(left, Indicator('?' | '-' | ',')),
         (Indicator(':' | ',' | '-' | '?'), _) => true,
         _ => separated,
@@ -293,6 +301,7 @@ fn separation(left: Kind, right: Kind, separated: bool) -> bool {
 fn reindent(
     token: &Token<'_>,
     active: &[Block],
+    flow: Option<&Flow>,
     patches: &mut Whitespace<'_, '_>,
     padding: &mut String,
 ) -> Result<(), Error> {
@@ -308,6 +317,7 @@ fn reindent(
     }
 
     let block = active.last().expect("enclosing block");
+    let continuation = flow.map_or(block.target + 2, |flow| flow.indent + 4);
     let mut offset = token.end() - lines.len();
     for line in lines.split_inclusive('\n') {
         // A protected tab prefix belongs to the following comment's line.
@@ -332,7 +342,7 @@ fn reindent(
         let indent = if patches.repairs_flow(offset + prefix, offset + prefix) {
             // Only quoted scalars can have relaxed continuation indentation.
             rest = rest.trim_start_matches([' ', '\t']);
-            if rest == "\n" { 0 } else { block.target + 2 }
+            if rest == "\n" { 0 } else { continuation }
         } else if prefix > 0 {
             // An unterminated blank line still counts for block chomping.
             (prefix + block.target)
@@ -359,13 +369,8 @@ fn protect_long_keys<'a>(tokens: &mut Vec<Token<'a>>, keys: &[Span], source: &'a
         }
         let start = tokens.partition_point(|token| token.start < key.start());
         let end = tokens.partition_point(|token| token.start < key.end());
-        let parts = &tokens[start..end];
-        let spelling: usize = parts.iter().map(|part| part.text.chars().count()).sum();
-        let spaces = parts
-            .windows(2)
-            .filter(|pair| separation(pair[0].kind, pair[1].kind, pair[0].end() < pair[1].start))
-            .count();
-        if spelling + spaces > IMPLICIT_KEY_LIMIT {
+        let spelling = &tokens[start..end];
+        if !fits(spelling, key.end(), source, IMPLICIT_KEY_LIMIT, None) {
             tokens[start].kind = Kind::Verbatim;
             tokens[start].text = key.slice(source).expect("parsed key span");
             protected_end = key.end();
@@ -375,6 +380,61 @@ fn protect_long_keys<'a>(tokens: &mut Vec<Token<'a>>, keys: &[Span], source: &'a
         // Drop the punctuation and scalars covered by a verbatim key.
         tokens.dedup_by(|next, previous| next.start < previous.end());
     }
+}
+
+// A flat collection must fit along with everything through the next
+// possible break, such as a mapping value or a comma and inline comment.
+fn fits(
+    tokens: &[Token<'_>],
+    end: usize,
+    source: &str,
+    limit: usize,
+    parent: Option<&Flow>,
+) -> bool {
+    let mut width = tokens[0].text.chars().count();
+    for pair in tokens.windows(2) {
+        let left = &pair[0];
+        let right = &pair[1];
+        let gap = &source[left.end()..right.start];
+        let suffix = right.start >= end;
+        if suffix && line_break(parent, left.kind, right.kind, gap) {
+            break;
+        }
+        if !suffix && right.kind == Kind::Comment {
+            return false;
+        }
+
+        let space = separation(left.kind, right.kind, !gap.is_empty());
+        let line = right.text.split('\n').next().expect("first line");
+        width += usize::from(space) + line.chars().count();
+        if width > limit {
+            return false;
+        }
+        // A multiline scalar forces expansion inside the collection.
+        // After the closing delimiter only its first line counts.
+        if line.len() < right.text.len() {
+            return suffix;
+        }
+    }
+    true
+}
+
+struct Flow {
+    expanded: bool,
+    indent: usize,
+}
+
+fn line_break(flow: Option<&Flow>, left: Kind, right: Kind, gap: &str) -> bool {
+    let Some(flow) = flow else {
+        return gap.contains('\n');
+    };
+    flow.expanded
+        && match (left, right) {
+            (_, Kind::Comment) => gap.contains('\n'),
+            (Open(_), Indicator(']' | '}')) => false, // Keep empty collections together.
+            (_, Indicator(']' | '}')) | (Open(_) | Indicator(',') | Kind::Comment, _) => true,
+            _ => false,
+        }
 }
 
 // Keep document markers out of column zero. Without a BOM the first
@@ -400,17 +460,11 @@ fn comment_indent(active: &[Block], indent: usize) -> usize {
     column
 }
 
-fn indentation(
-    source: &str,
-    token: &Token<'_>,
-    active: &[Block],
-    indent: usize,
-    in_flow: bool,
-) -> usize {
+fn indentation(source: &str, token: &Token<'_>, active: &[Block], indent: usize) -> usize {
     if token.kind == Kind::Comment {
         comment_indent(active, indent)
     } else if let Some(block) = active.last() {
-        block.target + usize::from(in_flow || indent > block.indent) * 2
+        block.target + usize::from(indent > block.indent) * 2
     } else if token.kind == Kind::Scalar(ScalarStyle::Plain) && needs_indent(source, token.start) {
         2
     } else {
@@ -454,12 +508,13 @@ impl Whitespace<'_, '_> {
     }
 }
 
-fn layout<'a>(stream: &Stream<'a>, bytes: usize) -> Result<Formatted<'a>, Error> {
+fn layout<'a>(stream: &Stream<'a>, bytes: usize, limit: usize) -> Result<Formatted<'a>, Error> {
     let source = stream.source();
-    let (tokens, blocks) = tokens(stream);
+    let (tokens, blocks, keys) = tokens(stream);
+    let mut keys = keys.into_iter().peekable();
     let mut blocks = blocks.into_iter().peekable();
     let mut active: Vec<Block> = Vec::new();
-    let mut depth = 0;
+    let mut flows: Vec<Flow> = Vec::new();
     let mut patches = Whitespace {
         stream,
         output: Patches::new(source, bytes),
@@ -468,7 +523,7 @@ fn layout<'a>(stream: &Stream<'a>, bytes: usize) -> Result<Formatted<'a>, Error>
     let mut gap_text = String::new();
     let mut end = 0;
     let mut previous = Kind::Verbatim;
-    for token in &tokens {
+    for (index, token) in tokens.iter().enumerate() {
         // A trailing comment can terminate a block scalar. Keep it relative
         // to the block until the next content token.
         let opening = blocks.next_if(|b| b.start == token.start);
@@ -483,24 +538,51 @@ fn layout<'a>(stream: &Stream<'a>, bytes: usize) -> Result<Formatted<'a>, Error>
         }
         let gap = &source[end..token.start];
         gap_text.clear();
-        if gap.contains('\n') || end == 0 || source[..end].ends_with(['\n', '\u{feff}']) {
+        let parent = flows.last();
+        let at_start =
+            parent.is_none() && (end == 0 || source[..end].ends_with(['\n', '\u{feff}']));
+        if at_start || line_break(parent, previous, token.kind, gap) {
+            // Blank lines separate detached comments from nearby items.
             gap_text.extend(gap.chars().filter(|&ch| ch == '\n'));
-            let indent = gap.rsplit('\n').next().expect("last line").len();
-            spaces(
-                &mut gap_text,
-                indentation(source, token, &active, indent, depth > 0),
-            );
+            let indent = if let Some(flow) = parent {
+                if gap_text.is_empty() {
+                    gap_text.push('\n');
+                }
+                let close = matches!(token.kind, Indicator(']' | '}'));
+                flow.indent + if close { 0 } else { 2 }
+            } else {
+                let column = gap.rsplit('\n').next().expect("last line").len();
+                indentation(source, token, &active, column)
+            };
+            spaces(&mut gap_text, indent);
         } else if separation(previous, token.kind, !gap.is_empty()) {
             gap_text.push(' ');
         }
         patches.edit(span(end, token.start), &gap_text)?;
-        match token.kind {
-            Indicator('[' | '{') => depth += 1,
-            Indicator(']' | '}') => depth -= 1,
-            _ => {}
+        if let Open(close) = token.kind {
+            while keys.peek().is_some_and(|key| key.end() <= token.start) {
+                keys.next();
+            }
+            let key = keys.peek().is_some_and(|key| key.start() <= token.start);
+            let expanded = !key
+                && parent.is_none_or(|flow| flow.expanded)
+                && !fits(
+                    &tokens[index..],
+                    close,
+                    source,
+                    limit.saturating_sub(patches.output.column(token.start)),
+                    parent,
+                );
+            let indent = match parent {
+                Some(flow) => flow.indent + 2,
+                None => active.last().map_or(0, |block| block.target + 2),
+            };
+            flows.push(Flow { expanded, indent });
+        } else if matches!(token.kind, Indicator(']' | '}')) {
+            flows.pop();
         }
         if !active.is_empty() && matches!(token.kind, Kind::Scalar(_)) {
-            reindent(token, &active, &mut patches, &mut gap_text)?;
+            reindent(token, &active, flows.last(), &mut patches, &mut gap_text)?;
         }
         previous = token.kind;
         end = token.end();
