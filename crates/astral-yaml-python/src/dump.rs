@@ -241,7 +241,14 @@ impl<'py> Dumper<'py> {
 
         let mut entries = prepare(&self.nodes, &mut self.output)?;
         let first = entries.next();
-        let layout = kind.layout(position, self.style, first.is_none());
+        let layout = kind.layout(
+            position,
+            astral_yaml::emit::SerializationPolicy {
+                collection_style: self.style,
+                ..Default::default()
+            },
+            first.is_none(),
+        );
         let block_indent = layout.indent();
         position.start(&mut self.output, block_indent)?;
         let site = AnchorSite {
