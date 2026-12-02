@@ -1,17 +1,17 @@
 //! Replace source regions with rendered YAML.
 //!
 //! Reserve each region before rendering so its whitespace cannot overlap another
-//! replacement. [`PatchSet`] checks ranges and output size before assembling the result.
+//! replacement. Source patches check ranges and output size as they are applied.
 
 use super::emit::{self, Context, Ending, Fragment};
 use super::layout::Layout;
 use super::lines::Line;
+use super::patch::apply_patches;
 use super::source::Source;
 use super::view::Emission;
 use super::{Comment, DocumentSyntax};
 use astral_yaml::comments::CommentPlacement;
 use astral_yaml::{Error, NodeId, Span};
-use std::borrow::Cow;
 
 #[cfg(test)]
 mod tests;
@@ -391,7 +391,7 @@ pub(super) fn apply(
         regions.extend(patches.iter().map(|(span, _)| *span));
     }
     let limit = source.options.max_input_bytes;
-    let set = PatchSet::new(&source.text, patches, limit).map_err(error)?;
+    let output = apply_patches(&source.text, patches, limit).map_err(error)?;
     let mut covered = Vec::new();
     for region in regions {
         let first = marks.partition_point(|mark| mark.start() < region.start());
@@ -399,13 +399,12 @@ pub(super) fn apply(
         covered.extend_from_slice(&marks[first..last]);
     }
     if covered.is_empty() {
-        return Ok(set.apply());
+        return Ok(output);
     }
-    if covered.len() > (limit - set.length) / '\u{feff}'.len_utf8() {
+    if covered.len() > (limit - output.len()) / '\u{feff}'.len_utf8() {
         return Err(error("emitted YAML exceeds input byte limit"));
     }
 
-    let output = set.apply();
     let stream = astral_yaml::parse_with_options(&output, source.options)?;
     let [document] = stream.documents() else {
         return Err(error("expected exactly one document"));
@@ -461,61 +460,5 @@ pub(super) fn apply(
             (super::span(at, at), text)
         })
         .collect();
-    PatchSet::new(&output, patches, limit)
-        .map(PatchSet::apply)
-        .map_err(error)
-}
-
-/// Source replacements ready to apply.
-///
-/// Construction checks for overlapping ranges, invalid UTF-8 boundaries, and
-/// excessive output size. Applying the patches only concatenates the checked segments.
-struct PatchSet<'source> {
-    segments: Vec<Cow<'source, str>>,
-    length: usize,
-}
-
-impl<'source> PatchSet<'source> {
-    fn new(
-        source: &'source str,
-        mut patches: Vec<(Span, String)>,
-        limit: usize,
-    ) -> Result<Self, &'static str> {
-        // Stable order preserves multiple insertions at the same boundary.
-        // Insertions precede nonempty replacements starting at that boundary.
-        patches.sort_by_key(|(span, _)| (span.start(), span.end()));
-        let mut segments = Vec::new();
-        let mut position = 0;
-        let mut length = 0usize;
-        for (span, replacement) in patches {
-            let prefix = source
-                .get(position..span.start())
-                .ok_or("overlapping or invalid source patches")?;
-            source
-                .get(span.start()..span.end())
-                .ok_or("overlapping or invalid source patches")?;
-            length = length
-                .checked_add(prefix.len())
-                .and_then(|size| size.checked_add(replacement.len()))
-                .filter(|&size| size <= limit)
-                .ok_or("emitted YAML exceeds input byte limit")?;
-            segments.extend([Cow::Borrowed(prefix), Cow::Owned(replacement)]);
-            position = span.end();
-        }
-        let suffix = &source[position..];
-        length = length
-            .checked_add(suffix.len())
-            .filter(|&size| size <= limit)
-            .ok_or("emitted YAML exceeds input byte limit")?;
-        segments.push(Cow::Borrowed(suffix));
-        Ok(Self { segments, length })
-    }
-
-    fn apply(self) -> String {
-        let mut output = String::with_capacity(self.length);
-        for segment in self.segments {
-            output.push_str(&segment);
-        }
-        output
-    }
+    apply_patches(&output, patches, limit).map_err(error)
 }

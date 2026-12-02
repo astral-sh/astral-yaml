@@ -1,5 +1,6 @@
 mod diagnostic;
 mod rules;
+
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io::{self, Read, Write};
@@ -11,7 +12,7 @@ use astral_yaml::{ParseOptions, Source};
 use clap::Parser;
 use diagnostic::{OutputFormat, report};
 use ignore::WalkBuilder;
-use rules::{LineEndings, Rule};
+use rules::{Format, LineEndings, Rule};
 
 /// Check YAML 1.2 files.
 #[derive(Parser)]
@@ -107,11 +108,24 @@ fn check(path: &Path, args: &Args) -> io::Result<bool> {
             return Ok(true);
         }
     };
+    let formatted = astral_yaml_serde::edit::format_stream(&stream);
     if let Some(first) = normalized.first_cr {
         LineEndings.check(first, &mut findings);
     }
+    if let Ok(layout) = &formatted
+        && let Some(first) = layout.first_layout_edit
+    {
+        Format.check(first, &mut findings);
+    }
     rules::lint(&stream, limit, &mut findings);
-    report(path, stream.source(), args.output_format, findings)
+    let failed = report(path, stream.source(), args.output_format, findings)?;
+    let candidate = formatted.map_err(io::Error::other)?.text;
+    if candidate != stream.source() {
+        let name = path.to_string_lossy();
+        let diff = similar::TextDiff::from_lines(stream.source(), candidate.as_ref());
+        write!(io::stdout(), "{}", diff.unified_diff().header(&name, &name))?;
+    }
+    Ok(failed)
 }
 
 fn main() -> ExitCode {

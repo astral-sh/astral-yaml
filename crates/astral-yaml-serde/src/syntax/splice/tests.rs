@@ -1,6 +1,6 @@
 use test_case::test_case;
 
-use super::{Boundary, Line, PatchSet};
+use super::{Boundary, Line, apply_patches};
 use crate::syntax::emit::{Ending, Fragment};
 use astral_yaml::Span;
 use astral_yaml_dev::{edit_diff, indoc};
@@ -94,9 +94,8 @@ fn lexical_endings_stay_inside_the_reserved_boundary() {
             .unwrap();
         assert!(boundary.reserved().start() <= replacement.span.start());
         assert!(replacement.span.end() <= boundary.reserved().end());
-        let output = PatchSet::new(&source, vec![(replacement.span, replacement.text)], 1024)
-            .unwrap()
-            .apply();
+        let output =
+            apply_patches(&source, vec![(replacement.span, replacement.text)], 1024).unwrap();
         results.push(format!("{name}\n{}", edit_diff(&source, &output)));
     }
     insta::assert_snapshot!(results.join("\n"), @"
@@ -172,9 +171,7 @@ fn erased_root_boundaries_retain_shared_marker_lines(source: &str) -> String {
         .unwrap();
     assert!(boundary.reserved().start() <= replacement.span.start());
     assert!(replacement.span.end() <= boundary.reserved().end());
-    let output = PatchSet::new(source, vec![(replacement.span, replacement.text)], 1024)
-        .unwrap()
-        .apply();
+    let output = apply_patches(source, vec![(replacement.span, replacement.text)], 1024).unwrap();
     edit_diff(source, &output)
 }
 
@@ -211,7 +208,7 @@ fn patch_order_preserves_insertions_at_shared_boundaries() {
     .into_iter()
     .map(|(start, end, text)| (Span::new(start, end).unwrap(), text.to_owned()))
     .collect();
-    let output = PatchSet::new(source, patches, 7).unwrap().apply();
+    let output = apply_patches(source, patches, 7).unwrap();
     insta::assert_snapshot!(edit_diff(source, &output), @r"
     @@ -1 +1 @@
     -αβγ
@@ -240,7 +237,7 @@ fn patch_application_checks_intervals_utf8_and_complete_output_size() {
                 (Span::new(start, end).unwrap(), replacement.to_owned())
             })
             .collect();
-        results.push(PatchSet::new("éab", patches, limit).map(PatchSet::apply));
+        results.push(apply_patches("éab", patches, limit));
     }
     insta::assert_debug_snapshot!(results, @r#"
     [

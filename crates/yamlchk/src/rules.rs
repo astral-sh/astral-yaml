@@ -133,6 +133,17 @@ impl Rule<&Stream<'_>> for MappingKeys {
     }
 }
 
+pub(super) struct Format;
+
+impl Rule<Span> for Format {
+    const ID: &'static str = "YC007";
+    const SLUG: &'static str = "format";
+
+    fn check(self, first: Span, findings: &mut Vec<Finding>) {
+        findings.push(Self::finding(first, "file needs formatting"));
+    }
+}
+
 pub(super) fn lint(stream: &Stream<'_>, limit: usize, findings: &mut Vec<Finding>) {
     FlowIndentation.check(stream, findings);
     LineLength(limit).check(stream.source(), findings);

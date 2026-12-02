@@ -39,7 +39,15 @@ fn output_formats() {
 #[test]
 fn under_indented_quoted_scalar() {
     let fixture = Fixture::input("key: 'first\nsecond'\n");
-    insta::assert_snapshot!(fixture.run(&["input"], 1), @"input:2:1: YC002 flow continuation must be indented (flow-indentation)");
+    insta::assert_snapshot!(fixture.run(&["input"], 1), @r"
+    input:2:1: YC002 flow continuation must be indented (flow-indentation)
+    --- input
+    +++ input
+    @@ -1,2 +1,2 @@
+     key: 'first
+    -second'
+    +  second'
+    ");
 }
 
 #[test]
@@ -109,4 +117,31 @@ fn duplicate_keys() {
     input:1:8: YC006 duplicate mapping key (mapping-keys)
     input:4:1: YC006 duplicate mapping key (mapping-keys)
     ");
+}
+
+#[test]
+fn flow_repairs_do_not_hide_other_edits() {
+    let fixture = Fixture::input("a: [\nb,\nc]\nd:  e\n");
+    let output = fixture.run(&["input"], 1);
+    let (diagnostics, _) = output.split_once("--- input").unwrap();
+    insta::assert_snapshot!(diagnostics, @"
+    input:2:1: YC002 flow continuation must be indented (flow-indentation)
+    input:3:1: YC002 flow continuation must be indented (flow-indentation)
+    input:4:4: YC007 file needs formatting (format)
+    ");
+}
+
+#[test]
+fn check_shows_diff() {
+    let input = "key: [ a,b ]\n";
+    let fixture = Fixture::input(input);
+    insta::assert_snapshot!(fixture.run(&["input"], 1), @"
+    input:1:7: YC007 file needs formatting (format)
+    --- input
+    +++ input
+    @@ -1 +1 @@
+    -key: [ a,b ]
+    +key: [a, b]
+    ");
+    assert_eq!(fixture.text("input"), input);
 }

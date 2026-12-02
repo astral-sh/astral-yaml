@@ -10,8 +10,9 @@ rust-version.workspace = true
 [dependencies]
 annotate-snippets.workspace = true
 astral-yaml.workspace = true
-astral-yaml-serde.workspace = true
+astral-yaml-serde = { workspace = true, features = ["editable"] }
 clap.workspace = true
+similar.workspace = true
 ignore.workspace = true
 
 [dev-dependencies]
