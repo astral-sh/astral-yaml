@@ -2,12 +2,12 @@ mod diagnostic;
 mod rules;
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
-use std::io;
+use std::io::{self, Read, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use astral_yaml::Source;
+use astral_yaml::{ParseOptions, Source};
 use clap::Parser;
 use diagnostic::{OutputFormat, report};
 use ignore::WalkBuilder;
@@ -33,11 +33,18 @@ fn discover(
     files: &mut BTreeSet<PathBuf>,
     errors: &mut Vec<String>,
 ) -> io::Result<()> {
-    let metadata = path.symlink_metadata()?;
+    // A trailing slash or "/." would make the OS follow a directory symlink.
+    let metadata = path.components().as_path().symlink_metadata()?;
     if metadata.is_file() {
         files.insert(path.to_owned());
     } else if metadata.is_dir() {
-        let walk = WalkBuilder::new(path)
+        // WalkBuilder treats a bare "-" as stdin.
+        let root = if path == Path::new("-") {
+            Path::new("./-")
+        } else {
+            path
+        };
+        let walk = WalkBuilder::new(root)
             .hidden(false)
             .ignore(false)
             .filter_entry(|entry| entry.file_name() != ".git")
@@ -66,12 +73,22 @@ fn discover(
     Ok(())
 }
 
+// The extra byte lets the caller distinguish an exact fit from oversized input.
+fn read_limited(reader: impl Read, limit: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 fn check(path: &Path, args: &Args) -> io::Result<bool> {
-    let bytes = fs::read(path)?;
+    let bytes = read_limited(
+        fs::File::open(path)?,
+        ParseOptions::default().max_input_bytes,
+    )?;
     let source = match Source::from_bytes(&bytes) {
         Ok(source) => source,
         Err(error) => {
-            args.output_format.decoding_error(path, error);
+            args.output_format.decoding_error(path, error)?;
             return Ok(true);
         }
     };
@@ -81,7 +98,7 @@ fn check(path: &Path, args: &Args) -> io::Result<bool> {
     let (stream, indentation) = match rules::parse(&text) {
         Ok(parsed) => parsed,
         Err(error) => {
-            args.output_format.syntax_error(path, &text, error);
+            args.output_format.syntax_error(path, &text, error)?;
             return Ok(true);
         }
     };
@@ -89,7 +106,7 @@ fn check(path: &Path, args: &Args) -> io::Result<bool> {
         FlowIndentation.check(span, &mut findings);
     }
     rules::lint(&stream, limit, &mut findings);
-    Ok(report(path, &text, args.output_format, findings))
+    report(path, &text, args.output_format, findings)
 }
 
 fn main() -> ExitCode {
@@ -119,10 +136,18 @@ fn main() -> ExitCode {
     }
     if !errors.is_empty() {
         errors.sort();
+        let mut stderr = io::stderr().lock();
         for error in errors {
-            eprintln!("{error}");
+            if writeln!(stderr, "{error}").is_err() {
+                break;
+            }
         }
         return ExitCode::from(2);
     }
     ExitCode::from(u8::from(failed))
+}
+
+#[test]
+fn oversized_input_stops_after_the_first_excess_byte() {
+    assert_eq!(read_limited(&b"abcdef"[..], 3).unwrap(), b"abcd");
 }

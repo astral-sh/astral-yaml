@@ -175,6 +175,20 @@ fn discovery() {
     ");
     fixture.run(&[], 2);
     fixture.run(&["--line-length", "0", "."], 2);
+
+    fixture.write("-/test.yaml", "&unused x\n");
+    fixture.run(&["--", "-"], 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn directory_symlinks_are_rejected_with_or_without_a_trailing_slash() {
+    let fixture = Fixture::new();
+    fixture.write("target/test.yaml", "&unused x\n");
+    std::os::unix::fs::symlink("target", fixture.path("link")).unwrap();
+    fixture.run(&["link"], 2);
+    fixture.run(&["link/"], 2);
+    fixture.run(&["link/."], 2);
 }
 
 #[test]

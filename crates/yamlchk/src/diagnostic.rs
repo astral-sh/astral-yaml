@@ -1,5 +1,5 @@
 use std::fmt::Display;
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -16,8 +16,17 @@ pub(super) enum OutputFormat {
     Pretty,
 }
 
-fn terse(path: &Path, pos: Position, message: impl Display) {
-    println!("{}:{}:{}: {message}", path.display(), pos.line, pos.column);
+fn emit(message: impl Display) -> io::Result<()> {
+    writeln!(io::stdout(), "{message}")
+}
+
+fn terse(path: &Path, pos: Position, message: impl Display) -> io::Result<()> {
+    emit(format_args!(
+        "{}:{}:{}: {message}",
+        path.display(),
+        pos.line,
+        pos.column
+    ))
 }
 
 fn pretty(
@@ -55,28 +64,33 @@ static RENDERER: LazyLock<Renderer> = LazyLock::new(|| {
 });
 
 impl OutputFormat {
-    pub(super) fn syntax_error(self, path: &Path, text: &str, error: astral_yaml::Error) {
+    pub(super) fn syntax_error(
+        self,
+        path: &Path,
+        text: &str,
+        error: astral_yaml::Error,
+    ) -> io::Result<()> {
         match self {
             Self::Terse => {
                 let pos = error.location.position.expect("parser errors are located");
-                terse(path, pos, error.message);
+                terse(path, pos, error.message)
             }
             Self::Pretty => {
                 let span = error.location.span;
                 let map = SourceMap::new(text);
                 let title = Level::ERROR.primary_title(error.message);
-                println!("{}", pretty(path, &map, &RENDERER, span, title));
+                emit(pretty(path, &map, &RENDERER, span, title))
             }
         }
     }
 
-    pub(super) fn decoding_error(self, path: &Path, error: astral_yaml::Error) {
+    pub(super) fn decoding_error(self, path: &Path, error: astral_yaml::Error) -> io::Result<()> {
         let message = format!("{}: {error}", path.display());
         match self {
-            Self::Terse => println!("{message}"),
+            Self::Terse => emit(message),
             Self::Pretty => {
                 let group = Group::with_title(Level::ERROR.primary_title(message));
-                println!("{}", RENDERER.render(&[group]));
+                emit(RENDERER.render(&[group]))
             }
         }
     }
@@ -87,9 +101,9 @@ pub(super) fn report(
     text: &str,
     format: OutputFormat,
     mut findings: Vec<Finding>,
-) -> bool {
+) -> io::Result<bool> {
     if findings.is_empty() {
-        return false;
+        return Ok(false);
     }
     findings.sort_by(|a, b| (a.span.start(), &a.message).cmp(&(b.span.start(), &b.message)));
     let map = SourceMap::new(text);
@@ -98,18 +112,18 @@ pub(super) fn report(
         match format {
             OutputFormat::Terse => {
                 let pos = map.position(finding.span.start()).unwrap();
-                terse(path, pos, format_args!("{} {message}", finding.id));
+                terse(path, pos, format_args!("{} {message}", finding.id))?;
             }
             OutputFormat::Pretty => {
                 let title = finding
                     .level
                     .primary_title(message.to_string())
                     .id(finding.id);
-                println!("{}", pretty(path, &map, &RENDERER, finding.span, title));
+                emit(pretty(path, &map, &RENDERER, finding.span, title))?;
             }
         }
     }
-    true
+    Ok(true)
 }
 
 #[cfg(test)]
