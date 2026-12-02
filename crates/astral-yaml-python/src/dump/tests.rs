@@ -47,6 +47,10 @@ fn limits(
     style: CollectionStyle,
     (expression, depth, nodes, bytes, message): (&CStr, usize, usize, usize, &str),
 ) {
+    let policy = super::Policy {
+        collection_style: style,
+        ..Default::default()
+    };
     Python::initialize();
     Python::attach(|py| {
         let options = ParseOptions {
@@ -56,27 +60,31 @@ fn limits(
             ..ParseOptions::default()
         };
         let obj = py.eval(expression, None, None).unwrap();
-        let error = Dumper::serialize(&obj, options, style).unwrap_err();
+        let error = Dumper::serialize(&obj, options, policy).unwrap_err();
         assert!(error.to_string().contains(message), "{error}");
     });
 }
 
 #[test_matrix(
     [CollectionStyle::Block, CollectionStyle::Flow],
-    [c"[[]] * 2", c"[[0]] * 2", c"{'ports': [80, 443]}", c"{chr(233): 0}", c"[[[[[[[[[[1, 2]]]]]]]]]]"]
+    [c"'plain'", c"[[]] * 2", c"[[0]] * 2", c"{'ports': [80, 443]}", c"{chr(233): 0}", c"[[[[[[[[[[1, 2]]]]]]]]]]"]
 )]
 fn byte_limit_counts_complete_output(style: CollectionStyle, expression: &CStr) {
+    let policy = super::Policy {
+        collection_style: style,
+        ..Default::default()
+    };
     Python::initialize();
     Python::attach(|py| {
         let obj = py.eval(expression, None, None).unwrap();
         let mut options = ParseOptions::default();
-        let expected = Dumper::serialize(&obj, options, style).unwrap();
+        let expected = Dumper::serialize(&obj, options, policy).unwrap();
 
         options.max_input_bytes = expected.len();
-        assert_eq!(Dumper::serialize(&obj, options, style).unwrap(), expected);
+        assert_eq!(Dumper::serialize(&obj, options, policy).unwrap(), expected);
 
         options.max_input_bytes -= 1;
-        let error = Dumper::serialize(&obj, options, style).unwrap_err();
+        let error = Dumper::serialize(&obj, options, policy).unwrap_err();
         assert!(error.to_string().contains("byte limit"), "{error}");
     });
 }

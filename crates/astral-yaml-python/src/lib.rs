@@ -7,6 +7,7 @@ use pyo3::types::PyString;
 
 mod dump;
 mod load;
+mod policy;
 
 create_exception!(
     astral_yaml,
@@ -41,6 +42,8 @@ pub mod bindings {
     use super::dump::{dump, dumps};
     #[pymodule_export]
     use super::load::{load, load_all, loads, loads_all};
+    #[pymodule_export]
+    use super::policy::SerializationPolicy;
 }
 
 #[cfg(test)]
