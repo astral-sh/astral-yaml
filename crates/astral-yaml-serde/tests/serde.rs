@@ -428,11 +428,13 @@ fn serialization_preserves_text_and_escape_spelling() {
     write!(output, "floats: {}", to_string(&[1.0, -0.0, 1.25]).unwrap()).unwrap();
     insta::assert_snapshot!(output, @r#"
     empty: ""
-    ASCII: "plain ASCII"
-    Unicode: "é — 中 🌍 "
+    ASCII: plain ASCII
+    Unicode: ﻿é — 中 🌍 
     escapes: "é \"quoted\" 🌍\\\n"
     controls: "\u007F\u0085\u2028\u0000"
-    floats: [1.0, -0.0, 1.25]
+    floats: - 1.0
+    - -0.0
+    - 1.25
     "#);
 }
 

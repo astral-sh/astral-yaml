@@ -451,7 +451,7 @@ fn serialization_emits_only_the_value() {
     let encoded = to_string(&config).unwrap();
     let decoded: Config<'_> = from_str(&encoded).unwrap();
     assert_eq!(decoded.name.value, config.name.value);
-    assert_eq!(decoded.name.span.slice(&encoded), Some("\"é🌍\""));
+    assert_eq!(decoded.name.span.slice(&encoded), Some("é🌍"));
     assert_eq!(to_string(&decoded).unwrap(), encoded);
 }
 

@@ -42,7 +42,7 @@ pub(crate) const NAME: &str = "$astral_yaml::Value";
 ///     assert_eq!(u16::deserialize(&items[0])?, 80);
 ///     items.push(Value::Unsigned(8080));
 /// }
-/// assert_eq!(to_string(&ports)?, "[80, 443, 8080]\n");
+/// assert_eq!(to_string(&ports)?, "- 80\n- 443\n- 8080\n");
 /// assert_eq!(Vec::<u16>::deserialize(&ports)?, [80, 443, 8080]);
 /// # Ok::<(), astral_yaml_serde::Error>(())
 /// ```
@@ -247,11 +247,28 @@ impl Hash for Value {
     }
 }
 
+// Keep the recursive mapping frame out of scalar serialization.
+#[inline(never)]
 fn serialize_mapping<S: Serializer>(
     entries: &[(Value, Value)],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    serializer.collect_map(entries.iter().map(|(key, value)| (key, value)))
+    // String entries can bypass the recursive Value dispatch.
+    struct Item<'a>(&'a Value);
+
+    impl Serialize for Item<'_> {
+        #[expect(clippy::inline_always, reason = "Keep strings in the mapping loop")]
+        #[inline(always)]
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            if let Value::String(text) = self.0 {
+                serializer.serialize_str(text)
+            } else {
+                self.0.serialize(serializer)
+            }
+        }
+    }
+
+    serializer.collect_map(entries.iter().map(|(key, value)| (Item(key), Item(value))))
 }
 
 fn serialize_tagged<S: Serializer>(

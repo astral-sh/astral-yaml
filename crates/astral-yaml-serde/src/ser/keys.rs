@@ -26,8 +26,7 @@ pub(super) struct Scope {
 impl Scope {
     pub(super) fn insert(&mut self, signature: u64) {
         // Mix the prefix and length before selecting one of 64 bits.
-        let hash = signature ^ (signature >> 32);
-        let bit = 1 << (hash.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58);
+        let bit = 1 << (signature.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58);
         self.available = if self.available & bit == 0 {
             0
         } else {
@@ -44,7 +43,7 @@ struct Key {
 
 #[derive(Clone, Copy)]
 enum Identity {
-    // Quoted keys are nonempty. The nonzero end lets Rust store both variants
+    // Emitted string keys are nonempty. The nonzero end lets Rust store both variants
     // in two words without a separate discriminant.
     Output { start: usize, end: NonZeroUsize },
     Canonical(usize),
@@ -58,16 +57,8 @@ struct Canonical {
 impl Key {
     #[inline]
     fn new(identity: Identity, bytes: &[u8]) -> Self {
-        // For most quoted keys, skipping the opening quote avoids reading
-        // across separately written bytes.
-        let prefix = bytes
-            .get(1..)
-            .and_then(<[u8]>::first_chunk)
-            .or_else(|| bytes.first_chunk())
-            .copied()
-            .map_or(0, u32::from_ne_bytes);
-        // This only filters candidates: equal signatures still compare every byte.
-        let signature = (u64::from(prefix) << 32) ^ bytes.len() as u64;
+        let prefix = bytes.first_chunk().copied().map_or(0, u32::from_ne_bytes);
+        let signature = u64::from(prefix) ^ bytes.len() as u64;
         Self {
             identity,
             signature,
@@ -91,24 +82,32 @@ impl Keys {
     }
 
     #[inline]
-    pub(super) fn insert(&mut self, output: &str, range: Range<usize>) -> Result<u64, Error> {
-        let source = &output.as_bytes()[range.clone()];
-        if let (Some(b'"'), Some(end)) = (source.first(), NonZeroUsize::new(range.end)) {
-            let identity = Identity::Output {
-                start: range.start,
-                end,
-            };
-            let key = Key::new(identity, source);
-            self.push(key);
-            Ok(key.signature)
-        } else {
-            self.insert_canonical(&output[range])
-        }
+    pub(super) fn insert_string(&mut self, output: &str, range: Range<usize>) -> u64 {
+        let end = NonZeroUsize::new(range.end).expect("string keys have nonempty spellings");
+        let identity = Identity::Output {
+            start: range.start,
+            end,
+        };
+        let key = Key::new(identity, &output.as_bytes()[range]);
+        self.push(key);
+        key.signature
     }
 
     #[cold]
-    fn insert_canonical(&mut self, source: &str) -> Result<u64, Error> {
-        let identity = de::canonical_key(source).map_err(|error| Error::new(error.message))?;
+    pub(super) fn insert_canonical(
+        &mut self,
+        source: &str,
+        policy: crate::SerializationPolicy,
+    ) -> Result<u64, Error> {
+        let key = de::canonical_key(source).map_err(|error| Error::new(error.message))?;
+        let identity = match key {
+            de::CanonicalKey::String(text) => {
+                let mut spelling = String::new();
+                policy.string::<Error>(&mut spelling, &text, true)?;
+                spelling
+            }
+            de::CanonicalKey::Other(identity) => identity,
+        };
         let key = Key::new(
             Identity::Canonical(self.canonical.len()),
             identity.as_bytes(),
@@ -129,6 +128,7 @@ impl Keys {
         self.entries.push(key);
     }
 
+    #[inline]
     pub(super) fn finish(&mut self, output: &str, scope: Scope) -> Result<(), Error> {
         let start = scope.start;
         if self.entries.len() == start {

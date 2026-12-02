@@ -211,9 +211,15 @@ pub(crate) fn check_document_keys(stream: &Stream<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Canonical identity for a serialized mapping key. String identities use the
-/// serializer's quoting so they compare with its allocation-free string path.
-pub(crate) fn canonical_key(source: &str) -> Result<String> {
+/// String keys retain their decoded text so the serializer can compare them
+/// to string keys held directly in its output buffer.
+#[derive(Debug, PartialEq)]
+pub(crate) enum CanonicalKey {
+    String(String),
+    Other(String),
+}
+
+pub(crate) fn canonical_key(source: &str) -> Result<CanonicalKey> {
     let stream = astral_yaml::parse(source)?;
     // The serializer emits exactly one node for each key.
     let document = &stream.documents()[0];
@@ -221,9 +227,14 @@ pub(crate) fn canonical_key(source: &str) -> Result<String> {
     let context = Context::new(Parsed::new(&stream, 0), &budget);
     let key = context.deserializer(document.root).key(&mut Vec::new())?;
 
-    let mut identity = String::new();
+    if let Key::String(text) = key {
+        return Ok(CanonicalKey::String(text.to_owned()));
+    }
+
+    // Neither a plain nor a quoted string key begins with a tag indicator.
+    let mut identity = String::from("!");
     key.write_identity(&mut identity);
-    Ok(identity)
+    Ok(CanonicalKey::Other(identity))
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
