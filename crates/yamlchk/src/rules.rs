@@ -1,5 +1,3 @@
-use std::borrow::Cow;
-
 use annotate_snippets::Level;
 use astral_yaml::{NodeKind, Span, Stream};
 
@@ -11,13 +9,12 @@ pub(super) struct Finding {
     pub(super) message: String,
 }
 
-/// Rules record findings and can return input for the next stage.
-pub(super) trait Rule<Input, Output = ()> {
+pub(super) trait Rule<Input> {
     const ID: &'static str;
     const SLUG: &'static str;
     const LEVEL: Level<'static> = Level::ERROR;
 
-    fn check(self, input: Input, findings: &mut Vec<Finding>) -> Output;
+    fn check(self, input: Input, findings: &mut Vec<Finding>);
 
     fn finding(span: Span, message: impl Into<String>) -> Finding {
         Finding {
@@ -32,44 +29,27 @@ pub(super) trait Rule<Input, Output = ()> {
 
 pub(super) struct LineEndings;
 
-impl<'a> Rule<&'a str, Cow<'a, str>> for LineEndings {
+impl Rule<usize> for LineEndings {
     const ID: &'static str = "YC001";
     const SLUG: &'static str = "lineendings";
 
-    fn check(self, text: &'a str, findings: &mut Vec<Finding>) -> Cow<'a, str> {
-        let Some(first) = text.find('\r') else {
-            return Cow::Borrowed(text);
-        };
+    fn check(self, first: usize, findings: &mut Vec<Finding>) {
         let point = Span::new(first, first).unwrap();
         findings.push(Self::finding(point, "expected LF line endings"));
-        astral_yaml::normalize_line_endings(text)
     }
 }
 
-// A strict error is recoverable only if relaxing flow indentation alone
-// makes the entire stream valid. Otherwise return the blocking syntax error.
-pub(super) fn parse(text: &str) -> Result<(Stream<'_>, Option<Span>), astral_yaml::Error> {
-    match astral_yaml::parse(text) {
-        Ok(stream) => Ok((stream, None)),
-        Err(error) => {
-            let options = astral_yaml::ParseOptions {
-                allow_under_indented_flow_nodes: true,
-                ..Default::default()
-            };
-            let stream = astral_yaml::parse_with_options(text, options)?;
-            Ok((stream, Some(error.location.span)))
-        }
-    }
-}
+struct FlowIndentation;
 
-pub(super) struct FlowIndentation;
-
-impl Rule<Span> for FlowIndentation {
+impl Rule<&Stream<'_>> for FlowIndentation {
     const ID: &'static str = "YC002";
     const SLUG: &'static str = "flow-indentation";
 
-    fn check(self, span: Span, findings: &mut Vec<Finding>) {
-        findings.push(Self::finding(span, "flow continuation must be indented"));
+    fn check(self, stream: &Stream<'_>, findings: &mut Vec<Finding>) {
+        for &offset in stream.under_indented_flow_offsets() {
+            let point = Span::new(offset, offset).unwrap();
+            findings.push(Self::finding(point, "flow continuation must be indented"));
+        }
     }
 }
 
@@ -133,6 +113,7 @@ impl Rule<&str> for LineLength {
 }
 
 pub(super) fn lint(stream: &Stream<'_>, limit: usize, findings: &mut Vec<Finding>) {
+    FlowIndentation.check(stream, findings);
     LineLength(limit).check(stream.source(), findings);
     Compatibility.check(stream, findings);
     UnusedAnchor.check(stream, findings);

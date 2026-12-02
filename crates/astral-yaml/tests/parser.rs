@@ -432,6 +432,23 @@ fn opt_in_only_relaxes_quoted_and_collection_continuation_indentation(source: &s
     assert!(parse_with_relaxed_flow_indentation(source).is_err());
 }
 
+#[test]
+fn relaxed_parse_records_each_offending_continuation() {
+    let text = "key: [\n'x\n\t\ny',\n z\n]\n";
+    let stream = parse_with_relaxed_flow_indentation(text).unwrap();
+    let map = stream.source_map();
+    let lines: Vec<_> = stream
+        .under_indented_flow_offsets()
+        .iter()
+        .map(|&at| map.position(at).unwrap().line)
+        .collect();
+    assert_eq!(lines, [2, 3, 4, 6]);
+    assert_eq!(
+        parse(text).unwrap_err().location.span.start(),
+        stream.under_indented_flow_offsets()[0]
+    );
+}
+
 fn parse_with_relaxed_flow_indentation(source: &str) -> Result<Stream<'_>, Error> {
     parse_with_options(
         source,

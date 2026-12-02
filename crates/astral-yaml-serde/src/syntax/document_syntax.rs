@@ -165,7 +165,7 @@ impl DocumentSyntax {
 
 /// Normalize physical line breaks and mark UTF-8 when its first character requires it.
 fn normalized_source(source: &str) -> Cow<'_, str> {
-    let mut normalized = astral_yaml::normalize_line_endings(source);
+    let mut normalized = astral_yaml::normalize_line_endings(source).text;
     if source.starts_with(|c: char| !c.is_ascii() && c != '\u{feff}') {
         normalized.to_mut().insert(0, '\u{feff}');
     }
