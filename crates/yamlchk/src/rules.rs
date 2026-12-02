@@ -1,12 +1,13 @@
 use annotate_snippets::Level;
 use astral_yaml::{NodeKind, Span, Stream};
+use std::borrow::Cow;
 
 pub(super) struct Finding {
     pub(super) id: &'static str,
     pub(super) slug: &'static str,
     pub(super) level: Level<'static>,
     pub(super) span: Span,
-    pub(super) message: String,
+    pub(super) message: Cow<'static, str>,
 }
 
 pub(super) trait Rule<Input> {
@@ -16,7 +17,7 @@ pub(super) trait Rule<Input> {
 
     fn check(self, input: Input, findings: &mut Vec<Finding>);
 
-    fn finding(span: Span, message: impl Into<String>) -> Finding {
+    fn finding(span: Span, message: impl Into<Cow<'static, str>>) -> Finding {
         Finding {
             id: Self::ID,
             slug: Self::SLUG,
