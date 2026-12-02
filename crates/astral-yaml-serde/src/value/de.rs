@@ -70,7 +70,7 @@ macro_rules! deserialize {
 
             $(
                 fn $method<V: Visitor<'de>>($de, $($arg: $ty,)* $visitor: V) -> Result<V::Value, Error> {
-                    de::charge_visit($de.depth, $de.budget)?;
+                    de::charge_visit($de.depth, $de.budget, None)?;
                     $body
                 }
             )+

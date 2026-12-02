@@ -120,8 +120,15 @@ impl Rule<&Stream<'_>> for MappingKeys {
     const SLUG: &'static str = "mapping-keys";
 
     fn check(self, stream: &Stream<'_>, findings: &mut Vec<Finding>) {
-        for error in astral_yaml_serde::mapping_key_errors(stream) {
-            findings.push(Self::finding(error.location.unwrap().span, error.message));
+        let scan = astral_yaml_serde::mapping_key_errors(stream);
+        for error in scan.findings {
+            findings.push(Self::finding(error.span, error.message));
+        }
+        if let Some(error) = scan.incomplete {
+            findings.push(Self::finding(
+                error.span,
+                format!("{} before all keys were checked", error.message),
+            ));
         }
     }
 }

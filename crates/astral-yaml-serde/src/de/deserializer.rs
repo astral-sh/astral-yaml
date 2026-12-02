@@ -1,5 +1,5 @@
-use super::ResolvedScalar;
 use super::input::{Entry, Input, Kind as NodeKind, Node, Parsed, Scalar, ScalarOf};
+use super::{ResolvedScalar, VisitError};
 use crate::tagged::is_core_tag;
 use crate::with::yaml_tag;
 use crate::{AttachedComment, CommentPlacement, Error, commented, spanned, tagged, value};
@@ -11,7 +11,7 @@ use serde::de::{
 };
 use std::collections::HashSet;
 
-type Result<T> = std::result::Result<T, Error>;
+type Result<T, E = Error> = std::result::Result<T, E>;
 
 const DEFAULT_WORK_LIMIT: usize = 1_000_000;
 
@@ -199,26 +199,61 @@ pub(crate) fn check_document_keys(stream: &Stream<'_>) -> Result<()> {
     })
 }
 
-/// Check every mapping in a stream using the deserializer's core-schema key equality.
+/// A mapping key diagnostic in a parsed stream.
+#[derive(Debug, Eq, PartialEq)]
+pub struct MappingKeyError {
+    /// Byte range in the decoded source.
+    pub span: Span,
+    /// A description of the error.
+    pub message: String,
+}
+
+impl MappingKeyError {
+    fn from_parsed(error: Error) -> Self {
+        Self {
+            span: error.location.expect("parsed keys have source spans").span,
+            message: error.message,
+        }
+    }
+}
+
+/// The result of checking mapping keys across a stream.
+#[derive(Debug)]
+pub struct MappingKeyReport {
+    /// Duplicate and unresolvable keys, in source order.
+    pub findings: Vec<MappingKeyError>,
+    /// The failed budget charge that stopped the scan, if any.
+    pub incomplete: Option<MappingKeyError>,
+}
+
+/// Check every mapping using the deserializer's core-schema key equality.
 ///
-/// Reports duplicate and unresolvable keys in source order, with byte spans.
-/// Mappings share the default deserialization budgets. If the work budget runs
-/// out, the scan reports the error and stops.
+/// Integer magnitudes must fit in `u128`. Floats compare after rounding to
+/// `f64`, with all NaNs equal and both signs of zero equal. Mappings share
+/// the default deserialization work and expanded byte budgets.
 #[must_use]
-pub fn mapping_key_errors(stream: &Stream<'_>) -> Vec<Error> {
-    let mut errors = Vec::new();
-    let result = check_stream_keys(stream, DEFAULT_WORK_LIMIT, Some(&mut errors));
-    errors.extend(result.err());
+pub fn mapping_key_errors(stream: &Stream<'_>) -> MappingKeyReport {
+    scan_mapping_keys(stream, DEFAULT_WORK_LIMIT)
+}
+
+fn scan_mapping_keys(stream: &Stream<'_>, limit: usize) -> MappingKeyReport {
+    let mut findings = Vec::new();
+    let result = check_stream_keys(stream, limit, Some(&mut findings));
     // Nested keys and aliases can resolve to the same invalid scalar.
-    errors.sort_by_key(|error| error.location.map(|location| location.span.start()));
-    errors.dedup();
-    errors
+    findings.sort_unstable_by(|a, b| {
+        (a.span.start(), a.span.end(), &a.message).cmp(&(b.span.start(), b.span.end(), &b.message))
+    });
+    findings.dedup();
+    MappingKeyReport {
+        findings,
+        incomplete: result.err().map(MappingKeyError::from_parsed),
+    }
 }
 
 fn check_stream_keys(
     stream: &Stream<'_>,
     limit: usize,
-    mut errors: Option<&mut Vec<Error>>,
+    mut errors: Option<&mut Vec<MappingKeyError>>,
 ) -> Result<()> {
     let budget = Budget::new(limit);
     let context = Context::new(Parsed::new(stream, 0), &budget);
@@ -287,16 +322,17 @@ struct Deserializer<C> {
 
 impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>> {
     #[inline]
-    fn raw_node(self) -> Result<I::Node<'input>> {
+    fn raw_node(self) -> Result<I::Node<'input>, VisitError> {
         let node = self.context.input.node(self.id)?;
-        super::charge_visit(self.depth, Some(self.context.budget))
-            .map_err(|error| error.located(node.span()))?;
+        super::charge_visit(self.depth, Some(self.context.budget), node.span())?;
 
         if let NodeKind::Scalar(scalar) = node.kind() {
-            self.context
-                .scalar_budget
-                .try_charge(scalar.value().len())
-                .ok_or_else(|| Error::at("expanded scalar byte limit exceeded", node.span()))?;
+            super::charge(
+                &self.context.scalar_budget,
+                scalar.value().len(),
+                node.span(),
+                "expanded scalar byte limit exceeded",
+            )?;
         }
 
         Ok(node)
@@ -542,7 +578,11 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         }
     }
 
-    fn key(self, ancestors: &mut Vec<NodeId>, check_nested: bool) -> Result<Key<'input>> {
+    fn key(
+        self,
+        ancestors: &mut Vec<NodeId>,
+        check_nested: bool,
+    ) -> Result<Key<'input>, VisitError> {
         let node = self.raw_node()?;
 
         if let Some(tag) = node
@@ -551,10 +591,12 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         {
             // Aliases can bring the same tag into many keys. Charge for each
             // occurrence before hashing or comparing the tag text.
-            self.context
-                .scalar_budget
-                .try_charge(tag.len())
-                .ok_or_else(|| Error::at("expanded key tag byte limit exceeded", node.span()))?;
+            super::charge(
+                &self.context.scalar_budget,
+                tag.len(),
+                node.span(),
+                "expanded key tag byte limit exceeded",
+            )?;
 
             // Application tags define their own scalar types. Without an
             // application-specific canonical form, compare the scalar text.
@@ -607,7 +649,7 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
                 let key = items
                     .iter()
                     .map(|&id| self.child(id).key(ancestors, check_nested))
-                    .collect::<Result<Vec<_>>>()
+                    .collect::<Result<Vec<_>, VisitError>>()
                     .map(Key::Sequence);
                 ancestors.pop();
                 key
@@ -624,14 +666,14 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
                             self.child(value).key(ancestors, check_nested)?,
                         ))
                     })
-                    .collect::<Result<Vec<_>>>();
+                    .collect::<Result<Vec<_>, VisitError>>();
                 ancestors.pop();
                 let mut pairs = pairs?;
                 pairs.sort();
                 // A stream scan reports duplicates at the repeated entry when
                 // it visits this mapping, even if aliases reuse it as a key.
                 if check_nested && pairs.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-                    return Err(Error::at("duplicate mapping key", node.span()));
+                    return Err(Error::at("duplicate mapping key", node.span()).into());
                 }
 
                 Ok(Key::Mapping(pairs))
@@ -687,7 +729,7 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         self,
         entries: &[I::Entry],
         span: Option<Span>,
-        mut errors: Option<&mut Vec<Error>>,
+        mut errors: Option<&mut Vec<MappingKeyError>>,
     ) -> Result<()> {
         // Keep up to eight canonical keys on the stack. Use a hash set beyond
         // that threshold to avoid quadratic duplicate checks.
@@ -713,14 +755,14 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
                     let span = self.context.input.node(id).map_or(span, Node::span);
                     Error::at("duplicate mapping key", span)
                 }
-                Err(error) if errors.is_some() && self.context.budget.remaining() == 0 => {
+                Err(VisitError::Exhausted(error)) if errors.is_some() => {
                     return Err(error.located(span));
                 }
-                Err(error) => error,
+                Err(error) => error.into(),
             };
 
             if let Some(errors) = &mut errors {
-                errors.push(error.located(span));
+                errors.push(MappingKeyError::from_parsed(error.located(span)));
             } else {
                 return Err(error.in_path(format_args!(".key_at({index})")));
             }
@@ -1495,8 +1537,9 @@ mod tests {
 ";
         let stream = astral_yaml::parse(source).unwrap();
         let keys: Vec<_> = super::mapping_key_errors(&stream)
+            .findings
             .iter()
-            .map(|error| error.location.unwrap().span.slice(source).unwrap())
+            .map(|error| error.span.slice(source).unwrap())
             .collect();
         insta::assert_debug_snapshot!(keys, @r#"
         [
@@ -1511,12 +1554,46 @@ mod tests {
     }
 
     #[test]
-    fn key_scan_stops_when_the_work_budget_runs_out() {
-        let stream = astral_yaml::parse("{a: 1, a: 2, b: 3, b: 4}").unwrap();
-        let mut errors = Vec::new();
-        let limit = super::check_stream_keys(&stream, 2, Some(&mut errors)).unwrap_err();
-        insta::assert_snapshot!(limit, @"deserialization resource limit exceeded at bytes 13..14");
-        assert_eq!(errors.len(), 1);
+    fn key_scan_stops_on_the_first_failed_charge() {
+        let source = "{!!int bad: 1, x: 2, x: 3}";
+        let stream = astral_yaml::parse(source).unwrap();
+        let scan = super::scan_mapping_keys(&stream, 1);
+        let incomplete = scan.incomplete.unwrap();
+        let finding = &scan.findings[0];
+        let diagnostic = astral_yaml_dev::span_snapshot(
+            source,
+            [
+                (&finding.message, finding.span),
+                (&incomplete.message, incomplete.span),
+            ],
+        );
+        insta::assert_snapshot!(diagnostic, @"
+          |
+        1 | {!!int bad: 1, x: 2, x: 3}
+          |        ^^^     ^ deserialization resource limit exceeded
+          |        |
+          |        scalar does not match its tag
+        ");
+    }
+
+    #[test]
+    fn repeated_key_errors_at_the_same_span() {
+        // The middle alias reaches the same scalar at the depth limit.
+        let source = format!(
+            "{{z: &x [1e400], *x : a, {}*x{}: b, *x : c}}",
+            "[".repeat(61),
+            "]".repeat(61)
+        );
+        let stream = astral_yaml::parse(&source).unwrap();
+        let scan = super::mapping_key_errors(&stream);
+        assert!(scan.incomplete.is_none());
+        let messages: Vec<_> = scan.findings.iter().map(|error| &error.message).collect();
+        insta::assert_debug_snapshot!(messages, @r#"
+        [
+            "deserialization resource limit exceeded",
+            "float out of range",
+        ]
+        "#);
     }
 
     // Anchor names are serialization details. YAML leaves equality of cyclic nodes
