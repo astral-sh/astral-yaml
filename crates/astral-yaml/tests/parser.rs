@@ -449,6 +449,27 @@ fn relaxed_parse_records_each_offending_continuation() {
     );
 }
 
+#[test]
+fn under_indented_continuations_share_the_element_budget() {
+    let text = "- 'a\n\t\nb'\n";
+    let mut options = ParseOptions {
+        max_nodes: 2, // The sequence and its quoted scalar.
+        ..ParseOptions::default()
+    };
+    let error = parse_with_options(text, options).unwrap_err();
+    assert_eq!(error.message, "invalid continuation of quoted scalar");
+
+    // The tab on the otherwise empty line uses the one remaining element.
+    options.allow_under_indented_flow_nodes = true;
+    options.max_nodes = 3;
+    let error = parse_with_options(text, options).unwrap_err();
+    assert_eq!(error.message, "syntax element limit exceeded");
+    assert_eq!(error.location.span.slice(text), Some("b"));
+
+    options.max_nodes = 4;
+    assert!(parse_with_options(text, options).is_ok());
+}
+
 fn parse_with_relaxed_flow_indentation(source: &str) -> Result<Stream<'_>, Error> {
     parse_with_options(
         source,

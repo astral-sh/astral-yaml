@@ -48,6 +48,7 @@ pub struct ParseOptions {
     pub max_depth: usize,
 
     /// Maximum number of nodes, comments, directives, BOMs, and end markers in a stream.
+    /// Relaxed parsing also counts each recorded under-indented flow continuation.
     pub max_nodes: usize,
 
     /// Maximum UTF-8 input length in bytes. The same limit applies separately to the
@@ -311,6 +312,7 @@ impl<'source> Parser<'source> {
         if !self.options.allow_under_indented_flow_nodes {
             return Err(self.error(message));
         }
+        self.reserve_element()?;
         self.under_indented.push(self.pos);
         Ok(())
     }
