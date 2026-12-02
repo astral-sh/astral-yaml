@@ -1,9 +1,31 @@
 use astral_yaml::{Location, SourceMap, SourceRange, Span};
 use std::fmt;
 
+/// The layer that reported an error. Neither kind alone determines YAML validity.
+///
+/// ```
+/// use astral_yaml_serde::{ErrorKind, from_str};
+///
+/// let malformed = from_str::<Vec<u16>>("[80").unwrap_err();
+/// assert_eq!(malformed.kind, ErrorKind::Syntax);
+///
+/// let wrong_type = from_str::<Vec<u16>>("[http]").unwrap_err();
+/// assert_eq!(wrong_type.kind, ErrorKind::Serde);
+/// ```
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ErrorKind {
+    /// A core YAML error, including decoding, parsing, and parser limit failures.
+    Syntax,
+    /// A Serde layer error, including type mismatches, duplicate keys,
+    /// deserialization limits, and serialization or editing failures.
+    Serde,
+}
+
 /// A YAML error, optionally associated with a path and source location.
 #[derive(Clone, Eq, PartialEq)]
 pub struct Error {
+    /// The layer that reported the error.
+    pub kind: ErrorKind,
     /// The diagnostic text without its path or source location.
     pub message: String,
     /// The position being edited or deserialized, such as `$["ports"][1]`.
@@ -29,9 +51,10 @@ impl Error {
         Self::new(message).located(span)
     }
 
-    /// Create a diagnostic without source information.
+    /// Create an [`ErrorKind::Serde`] diagnostic without source information.
     pub fn new(message: impl Into<String>) -> Self {
         Self {
+            kind: ErrorKind::Serde,
             message: message.into(),
             path: None,
             location: None,
@@ -79,6 +102,7 @@ impl From<fmt::Error> for Error {
 impl From<astral_yaml::Error> for Error {
     fn from(error: astral_yaml::Error) -> Self {
         Self {
+            kind: ErrorKind::Syntax,
             location: Some(error.location),
             ..Self::new(error.message)
         }
@@ -88,6 +112,7 @@ impl From<astral_yaml::Error> for Error {
 impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Error")
+            .field("kind", &self.kind)
             .field("message", &self.message)
             .field("path", &self.path)
             .field("location", &self.location)

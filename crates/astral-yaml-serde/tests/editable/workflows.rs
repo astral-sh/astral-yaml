@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use astral_yaml_dev::{diagnostic_snapshot, edit_diff, span_snapshot};
-use astral_yaml_serde::{Editable, EditableYaml};
+use astral_yaml_serde::{Editable, EditableYaml, ErrorKind};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -162,6 +162,7 @@ fn a_rejected_insert_can_be_highlighted_in_the_candidate() {
         })
         .unwrap_err();
 
+    assert_eq!(error.kind, ErrorKind::Serde);
     let range = error.source_range().expect("retained candidate");
     let (start, end) = range.positions();
     let path = error.path.as_deref().unwrap();
