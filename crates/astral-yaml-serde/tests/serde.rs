@@ -1,6 +1,6 @@
-use astral_yaml::{Budget, Encoding, ParseOptions};
+use astral_yaml::{Budget, Encoding, ParseOptions, Source};
 use astral_yaml_dev::diagnostic_snapshot;
-use test_case::test_case;
+use test_case::{test_case, test_matrix};
 
 mod support;
 
@@ -708,34 +708,17 @@ fn block_scalars_and_nulls_across_documents() {
 }
 
 // https://yaml.org/spec/1.2.2/#52-character-encodings
-#[test_case(Encoding::Utf8)]
-#[test_case(Encoding::Utf16Be)]
-#[test_case(Encoding::Utf16Le)]
-#[test_case(Encoding::Utf32Be)]
-#[test_case(Encoding::Utf32Le)]
-fn deserialize_encoded_streams(encoding: Encoding) {
-    use astral_yaml::Source;
-
-    for bom in [false, true] {
-        let text = format!("{}message: 'é 🌍'\n", if bom { "\u{feff}" } else { "" });
-        let bytes: Vec<u8> = match encoding {
-            Encoding::Utf8 => text.as_bytes().to_vec(),
-            Encoding::Utf16Be => text.encode_utf16().flat_map(u16::to_be_bytes).collect(),
-            Encoding::Utf16Le => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
-            Encoding::Utf32Be => text
-                .chars()
-                .flat_map(|c| u32::from(c).to_be_bytes())
-                .collect(),
-            Encoding::Utf32Le => text
-                .chars()
-                .flat_map(|c| u32::from(c).to_le_bytes())
-                .collect(),
-        };
-        let source = Source::from_bytes(&bytes).unwrap();
-        let stream = source.parse().unwrap();
-        let value = from_stream::<serde_json::Value>(&stream).unwrap();
-        assert_eq!(value, serde_json::json!({"message": "é 🌍"}));
-    }
+#[test_matrix(
+    [Encoding::Utf8, Encoding::Utf16Be, Encoding::Utf16Le, Encoding::Utf32Be, Encoding::Utf32Le],
+    ["", "\u{feff}"]
+)]
+fn deserialize_encoded_streams(encoding: Encoding, prefix: &str) {
+    let text = format!("{prefix}message: 'é 🌍'\n");
+    let bytes = encoding.encode(&text);
+    let source = Source::from_bytes(&bytes).unwrap();
+    let stream = source.parse().unwrap();
+    let value = from_stream::<serde_json::Value>(&stream).unwrap();
+    assert_eq!(value, serde_json::json!({"message": "é 🌍"}));
 }
 
 // A native integer type can have a smaller range than a YAML integer.

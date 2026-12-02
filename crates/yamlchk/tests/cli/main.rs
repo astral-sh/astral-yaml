@@ -1,3 +1,4 @@
+mod fix;
 mod input_errors;
 mod rules;
 
@@ -38,13 +39,19 @@ impl Fixture {
         fs::read_to_string(self.path(name)).unwrap()
     }
 
+    fn bytes(&self, name: &str) -> Vec<u8> {
+        fs::read(self.path(name)).unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_yamlchk"));
+        command.current_dir(self.dir.path()).args(args);
+        command
+    }
+
     #[track_caller]
     fn run(&self, args: &[&str], status: i32) -> String {
-        let output = Command::new(env!("CARGO_BIN_EXE_yamlchk"))
-            .current_dir(self.dir.path())
-            .args(args)
-            .output()
-            .unwrap();
+        let output = self.command(args).output().unwrap();
         assert_eq!(
             output.status.code(),
             Some(status),

@@ -1,6 +1,6 @@
 [package]
 name = "yamlchk"
-description = "Check YAML 1.2 files"
+description = "Check and format YAML 1.2 files"
 repository = "https://github.com/astral-sh/astral-yaml"
 version.workspace = true
 edition.workspace = true
@@ -12,12 +12,13 @@ annotate-snippets.workspace = true
 astral-yaml.workspace = true
 astral-yaml-serde = { workspace = true, features = ["editable"] }
 clap.workspace = true
-similar.workspace = true
 ignore.workspace = true
+similar.workspace = true
+tempfile.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
-tempfile.workspace = true
+test-case.workspace = true
 
 [lints]
 workspace = true

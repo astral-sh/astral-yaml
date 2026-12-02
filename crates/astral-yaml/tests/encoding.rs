@@ -1,22 +1,8 @@
+use std::borrow::Cow;
+
 use test_case::{test_case, test_matrix};
 
 use astral_yaml::{Encoding, Position, Source, Span};
-
-fn encode(text: &str, encoding: Encoding) -> Vec<u8> {
-    match encoding {
-        Encoding::Utf8 => text.as_bytes().to_vec(),
-        Encoding::Utf16Be => text.encode_utf16().flat_map(u16::to_be_bytes).collect(),
-        Encoding::Utf16Le => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
-        Encoding::Utf32Be => text
-            .chars()
-            .flat_map(|c| u32::from(c).to_be_bytes())
-            .collect(),
-        Encoding::Utf32Le => text
-            .chars()
-            .flat_map(|c| u32::from(c).to_le_bytes())
-            .collect(),
-    }
-}
 
 // https://yaml.org/spec/1.2.2/#52-character-encodings
 #[test_matrix(
@@ -25,11 +11,15 @@ fn encode(text: &str, encoding: Encoding) -> Vec<u8> {
 )]
 fn encodings_and_original_spans(encoding: Encoding, prefix: &str) {
     let text = format!("{prefix}é: '🌍 é' # café\n");
-    let bytes = encode(&text, encoding);
-    let source: Source<'_> = bytes.as_slice().try_into().unwrap();
+    let bytes = encoding.encode(&text);
+    assert_eq!(
+        matches!(bytes, Cow::Borrowed(_)),
+        encoding == Encoding::Utf8
+    );
+    let source: Source<'_> = bytes.as_ref().try_into().unwrap();
     assert_eq!(source.text(), text);
     assert_eq!(source.encoding(), encoding);
-    assert_eq!(source.bytes(), bytes);
+    assert_eq!(source.bytes(), bytes.as_ref());
 
     let stream = source.parse().unwrap();
     let map = source.source_map();
@@ -45,7 +35,7 @@ fn encodings_and_original_spans(encoding: Encoding, prefix: &str) {
         let original = map.range(span).unwrap().original_span().unwrap();
         assert_eq!(
             original.slice_bytes(&bytes).unwrap(),
-            encode(decoded_text, encoding)
+            encoding.encode(decoded_text).as_ref()
         );
     }
 
@@ -59,18 +49,15 @@ fn encodings_and_original_spans(encoding: Encoding, prefix: &str) {
 }
 
 // https://yaml.org/spec/1.2.2/#52-character-encodings
-#[test_case(Encoding::Utf8)]
-#[test_case(Encoding::Utf16Be)]
-#[test_case(Encoding::Utf16Le)]
-#[test_case(Encoding::Utf32Be)]
-#[test_case(Encoding::Utf32Le)]
-fn a_non_ascii_initial_character_needs_a_bom(encoding: Encoding) {
-    let bytes = encode("éx", encoding);
+#[test_case(Encoding::Utf8, &[0xc3, 0xa9])]
+#[test_case(Encoding::Utf16Be, &[0, 0xe9])]
+#[test_case(Encoding::Utf16Le, &[0xe9, 0])]
+#[test_case(Encoding::Utf32Be, &[0, 0, 0, 0xe9])]
+#[test_case(Encoding::Utf32Le, &[0xe9, 0, 0, 0])]
+fn a_non_ascii_initial_character_needs_a_bom(encoding: Encoding, first: &[u8]) {
+    let bytes = encoding.encode("éx");
     let error = Source::from_bytes(&bytes).unwrap_err();
-    assert_eq!(
-        error.location.span.slice_bytes(&bytes).unwrap(),
-        encode("é", encoding)
-    );
+    assert_eq!(error.location.span.slice_bytes(&bytes).unwrap(), first);
     assert_eq!(
         error.message,
         "non-ASCII stream start requires a byte order mark"
@@ -105,7 +92,7 @@ fn invalid_encodings_and_limits() {
 #[test_case(Encoding::Utf16Be, &[0xd8, 0, 0]; "truncated UTF-16 trail unit")]
 #[test_case(Encoding::Utf32Be, &[0, 0x11, 0, 0]; "invalid UTF-32 code point")]
 fn decoding_errors_locate_the_end_of_the_valid_prefix(encoding: Encoding, malformed: &[u8]) {
-    let mut bytes = encode("a\r\né🌍", encoding);
+    let mut bytes = encoding.encode("a\r\né🌍").into_owned();
     let start = bytes.len();
     bytes.extend_from_slice(malformed);
 
