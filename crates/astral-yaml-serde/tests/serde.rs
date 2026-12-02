@@ -5,7 +5,7 @@ use test_case::test_case;
 mod support;
 
 use astral_yaml_serde::{
-    Commented, DeserializationPolicy, Value, from_document_with_policy, from_str,
+    Commented, DeserializationPolicy, ErrorKind, Value, from_document_with_policy, from_str,
     from_str_with_policy, from_stream, to_string,
 };
 use serde::de;
@@ -796,10 +796,9 @@ fn serialization_recursion_limit() {
 
     to_string(&nested).unwrap();
     nested = Value::Sequence(vec![nested]);
-    assert_eq!(
-        to_string(&nested).unwrap_err().message,
-        "serialization nesting limit exceeded"
-    );
+    let error = to_string(&nested).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Serde);
+    assert_eq!(error.message, "serialization nesting limit exceeded");
 }
 
 // https://yaml.org/spec/1.2.2/#3213-node-comparison
@@ -888,6 +887,7 @@ fn mapping_key_uniqueness_uses_core_types() {
         "{!!str true: a, 'true': b}",
     ] {
         let error = from_str::<Value>(source).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Serde);
         assert_eq!(error.message, "duplicate mapping key", "{source}: {error}");
         let ignored_error = from_str::<de::IgnoredAny>(source).unwrap_err();
         assert_eq!(
