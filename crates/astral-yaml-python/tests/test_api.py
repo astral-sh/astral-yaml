@@ -79,7 +79,7 @@ def test_empty_stream(source: str) -> None:
 
 
 def test_mapping_keys_round_trip() -> None:
-    data = {1: "first", "1": "second"}
+    data = {1: "integer", "1": "string", None: "null", False: "boolean", 0.5: "float"}
     document = yaml.dumps(data)
     assert yaml.loads(document) == data
 
@@ -87,7 +87,9 @@ def test_mapping_keys_round_trip() -> None:
 @pytest.mark.parametrize("style", ["block", "flow"])
 def test_alias_identity(style: Literal["block", "flow"]) -> None:
     data = yaml.loads("first: &one [1]\nsecond: *one\nthird: [1]")
-    copied = yaml.loads(yaml.dumps(data, style=style))
+    copied = yaml.loads(
+        yaml.dumps(data, policy=yaml.SerializationPolicy(collection_style=style))
+    )
     assert copied["first"] is copied["second"]
     assert copied["first"] is not copied["third"]
     assert copied["first"] == copied["third"]
@@ -97,7 +99,9 @@ def test_alias_identity(style: Literal["block", "flow"]) -> None:
 def test_recursive_containers(style: Literal["block", "flow"]) -> None:
     data = yaml.loads("&root {children: [*root]}")
     assert data["children"][0] is data
-    copied = yaml.loads(yaml.dumps(data, style=style))
+    copied = yaml.loads(
+        yaml.dumps(data, policy=yaml.SerializationPolicy(collection_style=style))
+    )
     assert copied["children"][0] is copied
 
 
@@ -107,7 +111,7 @@ def test_alias_graph(style: Literal["block", "flow"]) -> None:
     for i in range(1, 40):
         source.append(f"- &a{i} [*a{i - 1}, *a{i - 1}]")
     data = yaml.loads("\n".join(source))
-    rendered = yaml.dumps(data, style=style)
+    rendered = yaml.dumps(data, policy=yaml.SerializationPolicy(collection_style=style))
     assert len(rendered) < 4096
     copied = yaml.loads(rendered)
     for parent, child in zip(copied[1:], copied):

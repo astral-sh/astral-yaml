@@ -5,33 +5,17 @@ import astral_yaml as yaml
 import pytest
 from inline_snapshot import snapshot
 
-_NESTED_COLLECTION = {"items": [{"name": "café", "flags": []}, [1, 2], {}]}
 
-
-def test_block_style() -> None:
-    assert yaml.dumps(_NESTED_COLLECTION, style="block") == snapshot("""\
+def test_default_style() -> None:
+    items = [{"name": "café", "flags": []}, [1, 2], {}]
+    assert yaml.dumps({"items": items}) == snapshot("""\
 items:
-  - name: "café"
+  - name: café
     flags: []
   - - 1
     - 2
   - {}
 """)
-
-
-def test_flow_style() -> None:
-    assert yaml.dumps(_NESTED_COLLECTION, style="flow") == snapshot(
-        '{"items": [{"name": "café", "flags": []}, [1, 2], {}]}\n'
-    )
-
-
-@pytest.mark.parametrize("style", ["block", "flow"])
-def test_collection_style_round_trip(style: Literal["block", "flow"]) -> None:
-    output = io.StringIO()
-    yaml.dump(_NESTED_COLLECTION, output, style=style)
-    document = output.getvalue()
-    assert document == yaml.dumps(_NESTED_COLLECTION, style=style)
-    assert yaml.loads(document) == _NESTED_COLLECTION
 
 
 @pytest.mark.parametrize(
@@ -41,19 +25,38 @@ def test_empty_collections(value: object, expected: str) -> None:
     assert yaml.dumps(value) == expected
 
 
-@pytest.mark.parametrize(("style", "error"), [("BLOCK", ValueError), (None, TypeError)])
-def test_invalid_style(style: object, error: type[Exception]) -> None:
-    with pytest.raises(error, match="style"):
-        yaml.dumps(None, style=style)  # ty: ignore[invalid-argument-type]
-    with pytest.raises(error, match="style"):
-        yaml.dump(None, None, style=style)  # ty: ignore[invalid-argument-type]
+@pytest.mark.parametrize(
+    "field", ["collection_style", "quoting_style", "list_indentation"]
+)
+def test_invalid_option(field: str) -> None:
+    with pytest.raises(ValueError, match=field):
+        yaml.SerializationPolicy(**{field: "invalid"})  # ty: ignore[invalid-argument-type]
 
 
-def test_style_is_keyword_only() -> None:
+def test_option_requires_a_string() -> None:
     with pytest.raises(TypeError):
-        yaml.dumps(None, "flow")  # ty: ignore[too-many-positional-arguments]
+        yaml.SerializationPolicy(collection_style=None)  # ty: ignore[invalid-argument-type]
+
+
+def test_invalid_policy_does_not_write() -> None:
+    output = io.StringIO()
     with pytest.raises(TypeError):
-        yaml.dump(None, io.StringIO(), "flow")  # ty: ignore[too-many-positional-arguments]
+        yaml.dump(None, output, policy="flow")  # ty: ignore[invalid-argument-type]
+    with pytest.raises(TypeError):
+        yaml.dump(None, output, style="flow")  # ty: ignore[unknown-argument]
+    with pytest.raises(TypeError):
+        yaml.dumps(None, style="block")  # ty: ignore[unknown-argument]
+    assert not output.getvalue()
+
+
+def test_policy_is_keyword_only() -> None:
+    policy = yaml.SerializationPolicy()
+    with pytest.raises(TypeError):
+        yaml.SerializationPolicy("flow")  # ty: ignore[too-many-positional-arguments]
+    with pytest.raises(TypeError):
+        yaml.dumps(None, policy)  # ty: ignore[too-many-positional-arguments]
+    with pytest.raises(TypeError):
+        yaml.dump(None, io.StringIO(), policy)  # ty: ignore[too-many-positional-arguments]
 
 
 # https://yaml.org/spec/1.2.2/#822-block-mappings
@@ -72,9 +75,15 @@ def test_implicit_key_limit(
 ) -> None:
     key = "é" * length
     data = {key: [1]}
-    document = yaml.dumps(data, style=style)
+    document = yaml.dumps(
+        data,
+        policy=yaml.SerializationPolicy(
+            collection_style=style,
+            quoting_style="always" if style == "flow" else "default",
+        ),
+    )
     assert document == template % key
-    assert yaml.loads(document) == data
+    assert yaml.loads(document.encode()) == data
 
 
 def test_distinct_nan_keys() -> None:
@@ -106,43 +115,45 @@ def test_short_write() -> None:
         yaml.dump("αβγ", ShortWriter())
 
 
-# https://yaml.org/spec/1.2.2/#733-plain-style
-@pytest.mark.parametrize(
-    ("key", "spelling"),
-    [
-        ("foo", "foo"),
-        ("x,y", "x,y"),
-        ("yes", "yes"),
-        ("true", '"true"'),
-        ("null", '"null"'),
-        ("0x10", '"0x10"'),
-        ("1e2", '"1e2"'),
-        ("", '""'),
-        (" lead", '" lead"'),
-        ("trail ", '"trail "'),
-        ("a: b", '"a: b"'),
-        ("a #b", '"a #b"'),
-        ("a#b", "a#b"),
-        ("a:b", "a:b"),
-        ("-", "-"),
-        ("?", "?"),
-        (":", ":"),
-        ("--- x", '"--- x"'),
-        ("... x", '"... x"'),
-        ("a\nb", '"a\\nb"'),
-        ("café", "café"),
-        ("é", "\ufeffé"),
-    ],
-)
-def test_block_string_key(key: str, spelling: str) -> None:
-    data = {key: "yes"}
-    document = yaml.dumps(data)
-    assert document == f'{spelling}: "yes"\n'
-    assert yaml.loads(document.encode()) == data
-
-
 def test_explicit_block_key_ending_in_a_colon() -> None:
     key = "a" * 1024 + ":"
     document = yaml.dumps({key: 1})
     assert document == f'? "{key}"\n: 1\n'
     assert yaml.loads(document) == {key: 1}
+
+
+def test_shared_policy_fixtures(pytestconfig: pytest.Config) -> None:
+    path = pytestconfig.rootpath / "crates/astral-yaml-serde/tests/support/policy.yaml"
+    fixture = yaml.loads(path.read_bytes())
+    data = fixture.pop("input")
+    for style, cases in fixture.items():
+        for quoting, layouts in cases.items():
+            for indentation, expected in layouts.items():
+                policy = yaml.SerializationPolicy(
+                    collection_style=style,
+                    quoting_style=quoting,
+                    list_indentation=indentation,
+                )
+                assert (
+                    policy.collection_style,
+                    policy.quoting_style,
+                    policy.list_indentation,
+                ) == (style, quoting, indentation)
+                assert yaml.dumps(data, policy=policy) == expected
+
+
+def test_policy_is_immutable() -> None:
+    policy = yaml.SerializationPolicy()
+    with pytest.raises(AttributeError):
+        policy.collection_style = "flow"  # ty: ignore[invalid-assignment]
+
+
+def test_indentless_alias() -> None:
+    items = ["west"]
+    policy = yaml.SerializationPolicy(list_indentation="match_parent")
+    output = io.StringIO()
+    yaml.dump({"first": items, "second": items}, output, policy=policy)
+    document = output.getvalue()
+    assert document == "first: &id1\n- west\nsecond: *id1\n"
+    data = yaml.loads(document)
+    assert data["first"] is data["second"]

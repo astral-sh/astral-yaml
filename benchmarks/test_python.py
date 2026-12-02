@@ -1,7 +1,6 @@
 from collections.abc import Callable
 from functools import partial
 from io import BytesIO, StringIO
-from pathlib import Path
 from typing import NamedTuple
 
 import astral_yaml
@@ -26,11 +25,12 @@ class YamlAPI(NamedTuple):
 )
 def api(request: pytest.FixtureRequest) -> YamlAPI:
     if request.param == "astral-yaml":
+        flow = astral_yaml.SerializationPolicy(collection_style="flow")
         return YamlAPI(
             astral_yaml.loads,
             astral_yaml.load,
-            partial(astral_yaml.dumps, style="flow"),
-            partial(astral_yaml.dump, style="flow"),
+            partial(astral_yaml.dumps, policy=flow),
+            partial(astral_yaml.dump, policy=flow),
         )
 
     if request.param == "ryaml":
@@ -66,7 +66,7 @@ def api(request: pytest.FixtureRequest) -> YamlAPI:
 def document(request: pytest.FixtureRequest) -> str:
     if request.param == "small-config":
         return "name: café\nports: [8000, 8443]\nratio: 0.75\nenabled: true\n"
-    fixtures = Path(__file__).resolve().parents[1] / "fixtures" / "real-world"
+    fixtures = request.config.rootpath / "fixtures/real-world"
     return (fixtures / f"{request.param}.yaml").read_text(encoding="utf-8")
 
 
