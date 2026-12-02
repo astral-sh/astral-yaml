@@ -1,0 +1,53 @@
+input: {items: [west, "on", [a, b], {sub: ["a,b", true]}, []]}
+block:
+  default:
+    default: |
+      items:
+        - west
+        - "on"
+        - - a
+          - b
+        - sub:
+            - a,b
+            - true
+        - []
+    match_parent: |
+      items:
+      - west
+      - "on"
+      - - a
+        - b
+      - sub:
+        - a,b
+        - true
+      - []
+  always:
+    default: |
+      "items":
+        - "west"
+        - "on"
+        - - "a"
+          - "b"
+        - "sub":
+            - "a,b"
+            - true
+        - []
+    match_parent: |
+      "items":
+      - "west"
+      - "on"
+      - - "a"
+        - "b"
+      - "sub":
+        - "a,b"
+        - true
+      - []
+flow:
+  default:
+    default: &plain |
+      {items: [west, "on", [a, b], {sub: ["a,b", true]}, []]}
+    match_parent: *plain
+  always:
+    default: &quoted |
+      {"items": ["west", "on", ["a", "b"], {"sub": ["a,b", true]}, []]}
+    match_parent: *quoted

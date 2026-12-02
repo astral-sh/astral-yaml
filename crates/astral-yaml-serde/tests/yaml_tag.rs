@@ -34,12 +34,15 @@ fn enums_use_strings_and_maps_by_default() {
         write!(output, "{name}: {yaml}").unwrap();
     }
 
-    insta::assert_snapshot!(output, @r#"
-    unit: "Ready"
-    newtype: {? "Text": "hello"}
-    tuple: {"Pair": [1, true]}
-    struct: {"Config": {? "enabled": true}}
-    "#);
+    insta::assert_snapshot!(output, @"
+    unit: Ready
+    newtype: Text: hello
+    tuple: Pair:
+      - 1
+      - true
+    struct: Config:
+      enabled: true
+    ");
 }
 
 #[test]
@@ -245,12 +248,9 @@ fn core_tags_still_validate_their_payloads() {
 fn adapter_roundtrips_every_variant_shape() {
     for (yaml, expected) in [
         ("!Ready", Message::Ready),
-        ("!Text \"hello\"", Message::Text("hello".into())),
-        ("!Pair [1, true]", Message::Pair(1, true)),
-        (
-            "!Config {? \"enabled\": true}",
-            Message::Config { enabled: true },
-        ),
+        ("!Text hello", Message::Text("hello".into())),
+        ("!Pair\n- 1\n- true", Message::Pair(1, true)),
+        ("!Config\nenabled: true", Message::Config { enabled: true }),
     ] {
         let value = from_tag::<Message>(yaml).unwrap();
         assert_eq!(value, expected);
@@ -399,7 +399,7 @@ fn adapter_scope_survives_transparent_wrappers_but_stops_at_children() {
     let value = from_str::<Config>(source).unwrap();
     let encoded = to_string(&value).unwrap();
     assert!(encoded.contains("!Text"));
-    assert!(encoded.contains("{? \"Text\": \"world\"}"));
+    assert!(encoded.contains("Text: world"));
     assert_eq!(from_str::<Config>(&encoded).unwrap(), value);
     assert!(from_str::<Config>("tagged: !Ready\nordinary: !Ready").is_err());
     let value = from_str::<Config>("tagged: null\nordinary: Ready").unwrap();

@@ -15,11 +15,26 @@ use astral_yaml_serde::{from_str, to_string};
 
 let ports: Vec<u16> = from_str("- 80\n- 443\n").unwrap();
 assert_eq!(ports, [80, 443]);
-assert_eq!(to_string(&ports).unwrap(), "[80, 443]\n");
+assert_eq!(to_string(&ports).unwrap(), "- 80\n- 443\n");
 ```
 
-Note that astral-yaml-serde uses YAML's flow style for
-serialization.
+By default, collections use block style and safe single-line strings are
+plain. Strings such as `on` and `2026-01-01` are quoted to preserve their
+type in YAML 1.1 readers. To request quoted flow output, pass a policy.
+
+```rust
+use astral_yaml_serde::{CollectionStyle, QuotingStyle, SerializationPolicy, to_string_with_policy};
+
+let policy = SerializationPolicy {
+    collection_style: CollectionStyle::Flow,
+    quoting_style: QuotingStyle::Always,
+    ..SerializationPolicy::default()
+};
+assert_eq!(to_string_with_policy(&["west"], policy).unwrap(), "[\"west\"]\n");
+```
+
+In block style, set `list_indentation` to `ListIndentation::MatchParent`
+to align sequence dashes with the mapping key above them.
 
 See the [documentation] for more information.
 

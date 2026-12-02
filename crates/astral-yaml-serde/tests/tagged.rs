@@ -280,6 +280,8 @@ fn tagged_aliases_compare_expanded_tags_across_nodes() {
 // https://yaml.org/spec/1.2.2/#3213-node-comparison
 #[test]
 fn serialization_compares_tagged_mapping_keys_by_yaml_identity() {
+    use astral_yaml_serde::{CollectionStyle, SerializationPolicy, to_string_with_policy};
+
     #[derive(Eq, Ord, PartialEq, PartialOrd, Serialize)]
     #[serde(untagged)]
     enum Key<'a> {
@@ -307,7 +309,7 @@ fn serialization_compares_tagged_mapping_keys_by_yaml_identity() {
         }
     }
 
-    for text in ["", "a", "ab", "abc", "abcd", "ab\"cd", "λ😃"] {
+    for text in ["", "a", "ab", "abc", "abcd", "ab\"cd", "λ😃", "a,b"] {
         let mapping = BTreeMap::from([
             (Key::Plain(text), 1),
             (
@@ -318,11 +320,17 @@ fn serialization_compares_tagged_mapping_keys_by_yaml_identity() {
                 2,
             ),
         ]);
-        assert_eq!(
-            to_string(&mapping).unwrap_err().message,
-            "duplicate mapping key",
-            "{text:?}"
-        );
+        for collection_style in [CollectionStyle::Block, CollectionStyle::Flow] {
+            let policy = SerializationPolicy {
+                collection_style,
+                ..Default::default()
+            };
+            assert_eq!(
+                to_string_with_policy(&mapping, policy).unwrap_err().message,
+                "duplicate mapping key",
+                "{text:?}"
+            );
+        }
     }
 
     // https://yaml.org/spec/1.2.2/#333-recognized-and-valid-tags
@@ -618,5 +626,5 @@ fn tag_serialization_validates_the_private_protocol() {
         declared: 2,
         fields: 2,
     };
-    assert_eq!(to_string(&record).unwrap(), "[\"!Text\", \"!Text\"]\n");
+    assert_eq!(to_string(&record).unwrap(), "- \"!Text\"\n- \"!Text\"\n");
 }

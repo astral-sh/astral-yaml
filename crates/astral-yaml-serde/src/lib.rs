@@ -21,6 +21,10 @@ mod value;
 pub mod edit;
 pub mod with;
 
+pub use astral_yaml::{
+    CollectionStyle,
+    emit::{ListIndentation, QuotingStyle, SerializationPolicy},
+};
 pub use commented::Commented;
 pub use comments::{AttachedComment, CommentPlacement};
 pub use de::{
@@ -30,7 +34,7 @@ pub use de::{
 #[cfg(feature = "editable")]
 pub use editable::{Editable, EditableYaml};
 pub use error::Error;
-pub use ser::to_string;
+pub use ser::{to_string, to_string_with_policy};
 pub use spanned::Spanned;
 pub use tagged::Tagged;
 pub use value::Value;

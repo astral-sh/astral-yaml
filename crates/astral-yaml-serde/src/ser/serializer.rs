@@ -3,11 +3,14 @@ use super::INSERTED_BYTE_LIMIT;
 use super::{keys, tag};
 use crate::with::yaml_tag;
 use crate::{Error, tagged};
+use astral_yaml::CollectionStyle;
 #[cfg(feature = "editable")]
 use astral_yaml::Span;
 #[cfg(feature = "editable")]
 use astral_yaml::emit::LimitedWriter;
-use astral_yaml::emit::{FlowWrite, non_finite_float};
+use astral_yaml::emit::{
+    Collection, FlowWrite, Layout, Position, SerializationPolicy, non_finite_float, separate,
+};
 use astral_yaml::schema::CoreType;
 use serde::Serialize;
 use serde::ser::{self, SerializeMap, SerializeSeq};
@@ -16,11 +19,12 @@ use std::fmt;
 type Result<T> = std::result::Result<T, Error>;
 
 const MAX_DEPTH: usize = 63;
+#[cfg(feature = "editable")]
 const EXPLICIT_KEY: &str = "? ";
 
-/// Serialize `value` as a YAML 1.2 document in flow style.
+/// Serialize `value` as a YAML 1.2 document using the default serialization policy.
 ///
-/// Strings are quoted to preserve their type. Unit enum variants use their name,
+/// Collections use block style. Strings are quoted when needed. Unit enum variants use their name,
 /// and variants with data use a mapping with the variant name as its key.
 ///
 /// Inside an application tag, a null spelling such as `"null"` reads as `None`
@@ -36,7 +40,18 @@ const EXPLICIT_KEY: &str = "? ";
 /// or a resource limit is exceeded.
 #[inline]
 pub fn to_string<T: Serialize + ?Sized>(value: &T) -> Result<String> {
-    let mut serializer = Serializer::new(String::new());
+    to_string_with_policy(value, SerializationPolicy::default())
+}
+
+/// Serialize a YAML document with the requested collection and string styles.
+///
+/// # Errors
+/// Returns the same serialization errors as [`to_string`].
+pub fn to_string_with_policy<T: Serialize + ?Sized>(
+    value: &T,
+    policy: SerializationPolicy,
+) -> Result<String> {
+    let mut serializer = Serializer::new(String::new(), policy);
     value.serialize(&mut serializer)?;
     serializer.finish()
 }
@@ -69,7 +84,14 @@ pub(crate) fn serialize_fragment<T: Serialize + ?Sized>(
     let on_limit = || Error::at(INSERTED_BYTE_LIMIT, span);
     // The fragment includes the newline after the serialized value.
     let limit = limit.checked_sub(1).ok_or_else(on_limit)?;
-    let mut serializer = Serializer::new(LimitedWriter::new(limit, on_limit));
+    let mut serializer = Serializer::new(
+        LimitedWriter::new(limit, on_limit),
+        SerializationPolicy {
+            collection_style: CollectionStyle::Flow,
+            quoting_style: astral_yaml::emit::QuotingStyle::Always,
+            ..Default::default()
+        },
+    );
     serializer.enum_tags = Some(Vec::new());
     value.serialize(&mut serializer)?;
     let enum_tags = serializer
@@ -89,9 +111,20 @@ pub(crate) fn quote_with_limit(value: &str, limit: usize, span: Span) -> Result<
     output.finish()
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum KeyState {
+    Value,
+    Key,
+    String,
+}
+
 struct Serializer<O> {
     output: O,
     depth: usize,
+    policy: SerializationPolicy,
+    position: Position,
+    after_tag: bool,
+    key: KeyState,
     pending_tag: Option<tag::Constraint>,
     yaml_tag: bool,
     #[cfg(feature = "editable")]
@@ -99,18 +132,16 @@ struct Serializer<O> {
     keys: keys::Keys,
 }
 
-#[derive(Clone, Copy)]
-enum Collection {
-    Sequence,
-    Mapping,
-}
-
 impl<O: FlowWrite<Error>> Serializer<O> {
     #[inline]
-    fn new(output: O) -> Self {
+    fn new(output: O, policy: SerializationPolicy) -> Self {
         Self {
             output,
             depth: 0,
+            policy,
+            position: Position::Inline(0),
+            after_tag: false,
+            key: KeyState::Value,
             pending_tag: None,
             yaml_tag: false,
             #[cfg(feature = "editable")]
@@ -122,6 +153,9 @@ impl<O: FlowWrite<Error>> Serializer<O> {
     #[inline]
     fn finish(self) -> Result<String> {
         let mut output = self.output.finish()?;
+        if !output.as_bytes()[0].is_ascii() {
+            output.insert(0, '\u{feff}');
+        }
         output.push('\n');
         Ok(output)
     }
@@ -148,6 +182,24 @@ impl<O: FlowWrite<Error>> Serializer<O> {
 
     #[inline]
     fn compound(&mut self, kind: Collection) -> Result<Compound<'_, O>> {
+        let layout = self.enter_collection(kind, false)?;
+        let state = match kind {
+            Collection::Sequence => CompoundState::Sequence,
+            Collection::Mapping => CompoundState::MapKey,
+        };
+        let key_scope = self.keys.scope();
+        Ok(Compound {
+            serializer: self,
+            first: true,
+            key_scope,
+            state,
+            layout,
+            variant: None,
+        })
+    }
+
+    #[inline]
+    fn enter_collection(&mut self, kind: Collection, empty: bool) -> Result<Layout> {
         // Nested collections without a core tag only need a depth increment.
         let tag = self.take_core_tag();
         if self.depth == 0 || self.depth >= MAX_DEPTH || tag.is_some() {
@@ -156,19 +208,28 @@ impl<O: FlowWrite<Error>> Serializer<O> {
             self.depth += 1;
         }
 
-        let (opening, state) = match kind {
-            Collection::Sequence => ("[", CompoundState::Sequence),
-            Collection::Mapping => ("{", CompoundState::MapKey),
-        };
-        self.output.push_str(opening)?;
-        let key_scope = self.keys.scope();
-        Ok(Compound {
-            serializer: self,
-            first: true,
-            key_scope,
-            state,
-            variant: false,
-        })
+        // Collection keys stay on one line, including their descendants.
+        if self.key == KeyState::Key {
+            self.policy.collection_style = CollectionStyle::Flow;
+            self.key = KeyState::Value;
+        }
+        Ok(kind.layout(self.position, self.policy, empty))
+    }
+
+    // Incremental collections defer opening until their first entry or end.
+    #[inline]
+    fn open_collection(&mut self, layout: Layout) -> Result<()> {
+        self.start(layout.indent())?;
+        layout.open(&mut self.output)
+    }
+
+    // Defer the colon until the value is known so inline values use one write.
+    fn start(&mut self, indent: Option<usize>) -> Result<()> {
+        if std::mem::take(&mut self.after_tag) {
+            separate(&mut self.output, indent)
+        } else {
+            self.position.start(&mut self.output, indent)
+        }
     }
 
     #[cold]
@@ -177,32 +238,76 @@ impl<O: FlowWrite<Error>> Serializer<O> {
         self.enter()
     }
 
+    #[expect(
+        clippy::inline_always,
+        reason = "Fold the layout and fragment checks into the mapping loop"
+    )]
+    #[inline(always)]
+    fn write_key<T: Serialize + ?Sized>(
+        &mut self,
+        key: &T,
+        layout: Layout,
+        scope: &mut keys::Scope,
+    ) -> Result<()> {
+        let policy = self.policy;
+        self.position = Position::Inline(0);
+        self.key = KeyState::Key;
+
+        // Editable fragments retain explicit keys and stable enum-tag offsets.
+        #[cfg(feature = "editable")]
+        let fragment = layout.indent().is_none() && self.enum_tags.is_some();
+        #[cfg(not(feature = "editable"))]
+        let fragment = false;
+        #[cfg(feature = "editable")]
+        if fragment {
+            self.output.push_str(EXPLICIT_KEY)?;
+        }
+        let start = self.output.as_ref().len();
+        key.serialize(&mut *self)?;
+        let range = if fragment {
+            start..self.output.as_ref().len()
+        } else {
+            layout.mark_key(&mut self.output, start)?
+        };
+        let signature = if self.key == KeyState::String {
+            self.keys.insert_string(self.output.as_ref(), range)
+        } else {
+            self.policy = policy;
+            self.keys
+                .insert_canonical(&self.output.as_ref()[range], policy)?
+        };
+        self.key = KeyState::Value;
+        scope.insert(signature);
+        Ok(())
+    }
+
     fn variant(&mut self, name: &str, kind: Collection) -> Result<Compound<'_, O>> {
         if std::mem::take(&mut self.yaml_tag) {
             self.enum_tag(name)?;
-            self.output.push_str(" ")?;
             return self.compound(kind);
         }
 
-        self.enter()?;
-        Self::check_collection_tag(self.take_core_tag(), Collection::Mapping)?;
-        self.output.push_str("{")?;
+        let layout = self.enter_collection(Collection::Mapping, false)?;
+        self.open_collection(layout)?;
+        self.position = layout.entry(&mut self.output, true)?;
         let start = self.output.as_ref().len();
-        self.output.quote(name)?;
-        self.output.finish_implicit_key(start)?;
+        self.policy.string(&mut self.output, name, true)?;
+        layout.mark_key(&mut self.output, start)?;
 
         let mut compound = self.compound(kind)?;
-        compound.variant = true;
+        compound.variant = Some(layout);
         Ok(compound)
     }
 
     fn number(&mut self, value: impl fmt::Display) -> Result<()> {
+        self.start(None)?;
         let start = self.output.as_ref().len();
         self.output.display(value)?;
         self.check_written_scalar_tag(start)
     }
 
     fn float(&mut self, value: impl fmt::Display + Into<f64> + Copy) -> Result<()> {
+        self.start(None)?;
         let start = self.output.as_ref().len();
         if let Some(spelling) = non_finite_float(value.into()) {
             self.output.push_str(spelling)?;
@@ -233,6 +338,7 @@ impl<O: FlowWrite<Error>> Serializer<O> {
 
     #[inline]
     fn check_scalar_tag(&mut self, value: &str) -> Result<()> {
+        self.start(None)?;
         if let Some(tag) = self.take_tag() {
             tag.check_scalar(value)?;
         }
@@ -272,6 +378,7 @@ impl<O: FlowWrite<Error>> Serializer<O> {
     }
 
     fn write_tag(&mut self, tag: tag::Tag) -> Result<()> {
+        self.after_tag = true;
         self.pending_tag = Some(tag.write(&mut self.output)?);
         Ok(())
     }
@@ -284,6 +391,7 @@ impl<O: FlowWrite<Error>> Serializer<O> {
         self.require_untagged()?;
         self.output.check(variant.len().saturating_add(1))?;
         let tag = tag::Tag::parse(&format!("!{variant}"), &mut self.output)?;
+        self.start(None)?;
         #[cfg(feature = "editable")]
         if let Some(tags) = &mut self.enum_tags {
             tags.push(self.output.as_ref().len());
@@ -344,12 +452,23 @@ impl<'ser, O: FlowWrite<Error>> ser::Serializer for &'ser mut Serializer<O> {
         self.serialize_str(value.encode_utf8(&mut [0; 4]))
     }
 
+    #[expect(
+        clippy::inline_always,
+        reason = "Elide key and tag checks for known string entries"
+    )]
+    #[inline(always)]
     fn serialize_str(self, value: &str) -> Result<()> {
         if let Some(tag) = self.take_tag() {
+            self.start(None)?;
             self.output.check(value.len().saturating_add(2))?;
             tag.check_scalar(value)?;
+        } else if self.key == KeyState::Key {
+            self.key = KeyState::String;
+        } else {
+            self.position.start(&mut self.output, None)?;
         }
-        self.output.quote(value)
+        self.policy
+            .string(&mut self.output, value, self.key != KeyState::Value)
     }
 
     fn collect_str<T: fmt::Display + ?Sized>(self, value: &T) -> Result<()> {
@@ -358,14 +477,7 @@ impl<'ser, O: FlowWrite<Error>> ser::Serializer for &'ser mut Serializer<O> {
     }
 
     fn serialize_bytes(self, value: &[u8]) -> Result<()> {
-        let mut seq = self.compound(Collection::Sequence)?;
-
-        for byte in value {
-            seq.separator()?;
-            seq.serializer.number(byte)?;
-        }
-
-        SerializeSeq::end(seq)
+        self.collect_seq(value)
     }
 
     fn serialize_none(self) -> Result<()> {
@@ -391,12 +503,10 @@ impl<'ser, O: FlowWrite<Error>> ser::Serializer for &'ser mut Serializer<O> {
 
     fn serialize_unit_variant(self, _: &'static str, _: u32, variant: &'static str) -> Result<()> {
         if std::mem::take(&mut self.yaml_tag) {
-            // A node immediately after the explicit-key indicator will be followed
-            // by a colon. Separate it from the bare tag.
-            let is_key = self.output.as_ref().ends_with(EXPLICIT_KEY);
             self.enum_tag(variant)?;
             self.pending_tag = None;
-            if is_key {
+            self.after_tag = false;
+            if self.key == KeyState::Key {
                 self.output.push_str(" ")?;
             }
             return Ok(());
@@ -426,7 +536,6 @@ impl<'ser, O: FlowWrite<Error>> ser::Serializer for &'ser mut Serializer<O> {
     ) -> Result<()> {
         if std::mem::take(&mut self.yaml_tag) {
             self.enum_tag(variant)?;
-            self.output.push_str(" ")?;
             return self.wrapped(value);
         }
 
@@ -453,12 +562,14 @@ impl<'ser, O: FlowWrite<Error>> ser::Serializer for &'ser mut Serializer<O> {
             self.enter()?;
             self.yaml_tag = false;
             let key_scope = self.keys.scope();
+            let layout = Collection::Sequence.layout(self.position, self.policy, true);
             return Ok(Compound {
                 serializer: self,
                 first: true,
                 key_scope,
                 state: CompoundState::Tag,
-                variant: false,
+                layout,
+                variant: None,
             });
         }
 
@@ -473,6 +584,55 @@ impl<'ser, O: FlowWrite<Error>> ser::Serializer for &'ser mut Serializer<O> {
         _: usize,
     ) -> Result<Compound<'ser, O>> {
         self.variant(variant, Collection::Sequence)
+    }
+
+    #[inline]
+    fn collect_map<K: Serialize, V: Serialize, I: IntoIterator<Item = (K, V)>>(
+        self,
+        iter: I,
+    ) -> Result<()> {
+        let mut iter = iter.into_iter();
+        // A larger root mapping often contains nested collections. Keep the
+        // initial allocation small for short maps and unknown iterator sizes.
+        if self.depth == 0 && iter.size_hint().0 > 4 {
+            self.output.reserve(8192);
+        }
+        let mut next = iter.next();
+        let layout = self.enter_collection(Collection::Mapping, next.is_none())?;
+        self.open_collection(layout)?;
+        let mut scope = self.keys.scope();
+        let mut first = true;
+        while let Some((key, value)) = next {
+            let position = layout.entry(&mut self.output, first)?;
+            self.write_key(&key, layout, &mut scope)?;
+            self.position = position;
+            value.serialize(&mut *self)?;
+            next = iter.next();
+            first = false;
+        }
+        layout.close(&mut self.output)?;
+        self.depth -= 1;
+        self.keys.finish(self.output.as_ref(), scope)
+    }
+
+    #[inline]
+    fn collect_seq<I: IntoIterator>(self, iter: I) -> Result<()>
+    where
+        I::Item: Serialize,
+    {
+        let mut iter = iter.into_iter();
+        let mut next = iter.next();
+        let layout = self.enter_collection(Collection::Sequence, next.is_none())?;
+        self.open_collection(layout)?;
+        let mut first = true;
+        while let Some(value) = next {
+            self.position = layout.entry(&mut self.output, first)?;
+            value.serialize(&mut *self)?;
+            next = iter.next();
+            first = false;
+        }
+        self.depth -= 1;
+        layout.close(&mut self.output)
     }
 
     fn serialize_map(self, _: Option<usize>) -> Result<Compound<'ser, O>> {
@@ -506,10 +666,11 @@ enum CompoundState {
 }
 
 impl CompoundState {
-    fn closing_delimiter(self) -> Result<Option<&'static str>> {
+    #[inline]
+    fn collection(self) -> Result<Option<Collection>> {
         match self {
-            Self::Sequence => Ok(Some("]")),
-            Self::MapKey => Ok(Some("}")),
+            Self::Sequence => Ok(Some(Collection::Sequence)),
+            Self::MapKey => Ok(Some(Collection::Mapping)),
             Self::TaggedEnd => Ok(None),
             Self::MapValue => Err(Error::new("mapping key has no value")),
             Self::Tag | Self::TaggedValue => {
@@ -525,13 +686,19 @@ struct Compound<'ser, O> {
     first: bool,
     key_scope: keys::Scope,
     state: CompoundState,
-    variant: bool,
+    layout: Layout,
+    variant: Option<Layout>,
 }
 
 impl<O: FlowWrite<Error>> Compound<'_, O> {
     #[inline]
     fn separator(&mut self) -> Result<()> {
-        self.serializer.output.separator(&mut self.first)
+        if self.first {
+            self.serializer.open_collection(self.layout)?;
+        }
+        self.serializer.position = self.layout.entry(&mut self.serializer.output, self.first)?;
+        self.first = false;
+        Ok(())
     }
 
     /// Leave the collection failed until the current field has been written in full.
@@ -549,13 +716,20 @@ impl<O: FlowWrite<Error>> Compound<'_, O> {
                 .finish(self.serializer.output.as_ref(), self.key_scope)?;
         }
 
-        if let Some(closing) = self.state.closing_delimiter()? {
-            self.serializer.output.push_str(closing)?;
+        if let Some(kind) = self.state.collection()? {
+            let layout = if self.first {
+                let layout = kind.layout(self.serializer.position, self.serializer.policy, true);
+                self.serializer.open_collection(layout)?;
+                layout
+            } else {
+                self.layout
+            };
+            layout.close(&mut self.serializer.output)?;
         }
         self.serializer.depth -= 1;
 
-        if self.variant {
-            self.serializer.output.push_str("}")?;
+        if let Some(layout) = self.variant {
+            layout.close(&mut self.serializer.output)?;
             self.serializer.depth -= 1;
         }
 
@@ -572,8 +746,8 @@ impl<O: FlowWrite<Error>> SerializeSeq for Compound<'_, O> {
         match state {
             CompoundState::Tag => {
                 let tag = value.serialize(tag::TagSerializer(&mut self.serializer.output))?;
+                self.serializer.start(None)?;
                 self.serializer.write_tag(tag)?;
-                self.serializer.output.push_str(" ")?;
                 self.state = CompoundState::TaggedValue;
                 return Ok(());
             }
@@ -630,13 +804,10 @@ impl<O: FlowWrite<Error>> SerializeMap for Compound<'_, O> {
         }
 
         self.separator()?;
-        self.serializer.output.push_str(EXPLICIT_KEY)?;
-        let start = self.serializer.output.as_ref().len();
-        key.serialize(&mut *self.serializer)?;
-        let output = self.serializer.output.as_ref();
-        let signature = self.serializer.keys.insert(output, start..output.len())?;
-        self.key_scope.insert(signature);
-        self.serializer.output.push_str(": ")?;
+        let position = self.serializer.position;
+        self.serializer
+            .write_key(key, self.layout, &mut self.key_scope)?;
+        self.serializer.position = position;
         self.state = CompoundState::MapValue;
         Ok(())
     }
@@ -698,7 +869,15 @@ mod tests {
     #[test_case(&Tagged { tag: "!Local".to_owned(), value: 1 }; "local tag")]
     #[test_case(&Tagged { tag: "tag:example.com,2026:value".to_owned(), value: 1 }; "verbatim tag")]
     fn limit_counts_serialized_bytes<T: Serialize + ?Sized>(value: &T) {
-        let expected = to_string(value).unwrap();
+        let expected = crate::to_string_with_policy(
+            value,
+            crate::SerializationPolicy {
+                collection_style: crate::CollectionStyle::Flow,
+                quoting_style: crate::QuotingStyle::Always,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let span = Span::new(0, 0).unwrap();
         assert_eq!(
             serialize_fragment(value, expected.len(), span)
@@ -708,6 +887,13 @@ mod tests {
         );
         let error = serialize_fragment(value, expected.len() - 1, span).unwrap_err();
         assert_eq!(error.message, INSERTED_BYTE_LIMIT);
+    }
+
+    #[test]
+    fn fragment_keeps_explicit_numeric_keys() {
+        let mapping = std::collections::BTreeMap::from([(123, "abc")]);
+        let fragment = serialize_fragment(&mapping, 64, Span::new(0, 0).unwrap()).unwrap();
+        assert_eq!(fragment.yaml, "{? 123: \"abc\"}\n");
     }
 
     #[test]

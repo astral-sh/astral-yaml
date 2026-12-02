@@ -453,7 +453,7 @@ impl Serialize for BadSerializer {
 
 #[test]
 fn map_serializers_must_follow_the_protocol() {
-    assert_eq!(to_string(&BadSerializer(4)).unwrap(), "{? \"a\": 1}\n");
+    assert_eq!(to_string(&BadSerializer(4)).unwrap(), "a: 1\n");
 
     for (mode, expected) in [
         (0, "mapping value has no key"),
