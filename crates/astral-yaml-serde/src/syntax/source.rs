@@ -39,17 +39,7 @@ pub(super) fn contents(source: &str, nodes: &[astral_yaml::Node<'_>], root: Node
                 last_empty = Some((start, content));
                 return content;
             }
-            let properties_end = node
-                .anchor
-                .iter()
-                .chain(node.tag.iter())
-                .map(|property| property.span.end())
-                .max()
-                .unwrap_or(node.span.start());
-            super::span(
-                astral_yaml::comments::skip_trivia(&source[..node.span.end()], properties_end),
-                node.span.end(),
-            )
+            node.content_span(source)
         })
         .collect()
 }
@@ -60,6 +50,8 @@ pub(super) struct Source {
     pub(super) nodes: Vec<Node>,
     /// Parsed content ranges exclude tags, anchors, and their intervening trivia.
     pub(super) contents: Vec<Span>,
+    /// Original key notation indexed by key ID. Empty for documents without entries.
+    pub(super) keys: Vec<Option<super::scope::KeySyntax>>,
     pub(super) root: NodeId,
     pub(super) options: ParseOptions,
     pub(super) byte_order_marks: Vec<Span>,
@@ -262,6 +254,7 @@ impl<'source> Frame<'source> {
         let source = Source {
             text: self.text,
             nodes: source_nodes,
+            keys: self.original.keys.clone(),
             contents: self
                 .original
                 .contents

@@ -1,7 +1,6 @@
 use super::source::{self, Source};
 use super::splice::{self, OuterComments};
 use super::{Comment, CommentPosition, Node, emit};
-use astral_yaml::comments::CommentIndex;
 use astral_yaml::{Error, NodeId, ParseOptions, SourceMap};
 use std::borrow::Cow;
 
@@ -34,7 +33,8 @@ impl DocumentSyntax {
         let stream = astral_yaml::parse_with_options(&source, options)?;
         let document = super::single_document(&stream)?;
         let contents = source::contents(&source, stream.nodes(), document.root);
-        let comments = CommentIndex::new(&stream, 0)?;
+        let keys = super::scope::key_syntax(&stream);
+        let comments = astral_yaml::comments::attach(&stream, 0)?;
         let root = document.root;
         let start_marker = document.start_marker;
         let byte_order_marks = stream.byte_order_marks().to_vec();
@@ -50,11 +50,11 @@ impl DocumentSyntax {
             .into_iter()
             .map(Node::from_parsed)
             .collect();
-        for (owner, attached) in comments.direct() {
+        for (owner, attached) in comments {
             let position = CommentPosition::for_comment(
                 &nodes,
                 owner,
-                attached,
+                &attached,
                 contents[owner.index()].start(),
             );
             nodes[owner.index()].comments.push(Comment {
@@ -68,6 +68,7 @@ impl DocumentSyntax {
             source: Source {
                 nodes,
                 contents,
+                keys,
                 root,
                 options,
                 byte_order_marks,
@@ -166,7 +167,7 @@ impl DocumentSyntax {
 /// Normalize physical line breaks and mark UTF-8 when its first character requires it.
 fn normalized_source(source: &str) -> Cow<'_, str> {
     let mut normalized = astral_yaml::normalize_line_endings(source).text;
-    if source.starts_with(|c: char| !c.is_ascii() && c != '\u{feff}') {
+    if source.starts_with(astral_yaml::emit::requires_bom) {
         normalized.to_mut().insert(0, '\u{feff}');
     }
     normalized

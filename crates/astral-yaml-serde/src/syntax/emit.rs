@@ -843,10 +843,7 @@ impl<'syntax, Location: Copy + Into<Option<Span>>> Emitter<'syntax, '_, Location
         // A flow scalar can occupy column zero in a multiline collection. Indent
         // a marker spelling so it stays scalar content before retained whitespace.
         if context.in_flow()
-            && text
-                .strip_prefix("---")
-                .or_else(|| text.strip_prefix("..."))
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t', '\n']))
+            && astral_yaml::emit::starts_document_marker(&text)
             && self.at_document_boundary()
         {
             self.push(" ")?;
@@ -952,7 +949,7 @@ pub(super) fn key_form<Location>(
             .anchor
             .as_ref()
             .map_or(0, |anchor| anchor.chars().count() + 2);
-        if text.chars().count() + tag + anchor + padding > 1024 {
+        if text.chars().count() + tag + anchor + padding > astral_yaml::emit::IMPLICIT_KEY_LIMIT {
             return KeyForm::Explicit;
         }
     }

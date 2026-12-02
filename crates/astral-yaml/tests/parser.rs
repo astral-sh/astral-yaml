@@ -8,6 +8,55 @@ use astral_yaml::{
 };
 use astral_yaml_dev::{diagnostic_snapshot, span_snapshot};
 
+// https://yaml.org/spec/1.2.2/#8112-block-chomping-indicator
+#[test_case("k: |+\n  data\n\t\n", "|+\n  data\n\t", false; "tab terminates kept content")]
+#[test_case("k: |+\n  data\n \t# note\n", "|+\n  data\n \t", false; "tab before comment")]
+#[test_case("--- |2+\n\t\n", "|2+\n\t", false; "explicit indentation")]
+#[test_case("k: >\n  data\n # note\n", ">\n  data\n", false; "outdented comment")]
+#[test_case(">2- # header\n  data", ">2- # header\n  data", true; "strip indicator")]
+#[test_case("text", "text", true; "plain scalar")]
+fn scalar_termination(source: &str, expected: &str, append_break: bool) {
+    let stream = parse(source).unwrap();
+    let NodeKind::Scalar(scalar) = &stream.nodes().last().unwrap().kind else {
+        panic!("expected scalar");
+    };
+    let spelling = scalar.protected_span(source).slice(source).unwrap();
+    assert_eq!(spelling, expected);
+    assert_eq!(scalar.style.can_append_break(spelling), append_break);
+}
+
+// https://yaml.org/spec/1.2.2/#742-flow-mappings
+#[test_case("[]")]
+#[test_case("!!map {}")]
+fn empty_collections_have_flow_delimiters(source: &str) {
+    let stream = parse(source).unwrap();
+    assert!(stream.nodes()[0].has_flow_delimiters());
+}
+
+// https://yaml.org/spec/1.2.2/#742-flow-mappings
+#[test_case("a: b", false, false, Some(1); "block key")]
+#[test_case("[a: b]", false, false, Some(2); "compact pair")]
+#[test_case("[? a]", false, true, None; "compact explicit key")]
+#[test_case("&x {a: b}", true, false, Some(5); "mapping with properties")]
+#[test_case("{? a : b}", true, true, Some(5); "braced explicit key")]
+fn mapping_notation(source: &str, delimited: bool, explicit: bool, colon: Option<usize>) {
+    let stream = parse(source).unwrap();
+    let (node, entry) = stream
+        .nodes()
+        .iter()
+        .find_map(|node| {
+            let NodeKind::Mapping { entries, .. } = &node.kind else {
+                return None;
+            };
+            Some((node, &entries[0]))
+        })
+        .unwrap();
+    let key = stream.nodes()[entry.key.index()].span;
+    assert_eq!(node.has_flow_delimiters(), delimited);
+    assert_eq!(entry.is_explicit_key(key), explicit);
+    assert_eq!(entry.colon(source, key), colon);
+}
+
 // https://yaml.org/spec/1.2.2/#51-character-set
 #[test_case(0)]
 #[test_case(7)]

@@ -123,6 +123,25 @@ pub struct Scalar<'source> {
 }
 
 impl Scalar<'_> {
+    /// The scalar spelling and any separation needed to terminate it.
+    ///
+    /// An under-indented tab can end a block scalar before a comment or
+    /// empty line. Removing that tab can make the line part of the value.
+    /// Pass the source of the stream that contains this scalar.
+    #[must_use]
+    pub fn protected_span(&self, source: &str) -> Span {
+        let mut span = self.span;
+        if matches!(self.style, ScalarStyle::Literal | ScalarStyle::Folded)
+            && let Some(suffix) = source.get(span.end..)
+        {
+            let rest = suffix.trim_start_matches(' ');
+            if rest.starts_with('\t') {
+                span.end = source.len() - rest.trim_start_matches([' ', '\t']).len();
+            }
+        }
+        span
+    }
+
     pub(crate) fn empty(offset: usize) -> Self {
         Self {
             value: Cow::Borrowed(""),
@@ -132,6 +151,19 @@ impl Scalar<'_> {
                 end: offset,
             },
         }
+    }
+}
+
+impl ScalarStyle {
+    /// Whether appending a line break after this spelling preserves the value.
+    /// A clipped or kept block scalar can treat the break as content.
+    #[must_use]
+    pub fn can_append_break(self, spelling: &str) -> bool {
+        !matches!(self, Self::Literal | Self::Folded)
+            || spelling
+                .split_ascii_whitespace()
+                .next()
+                .is_some_and(|header| header.contains('-'))
     }
 }
 
@@ -154,6 +186,25 @@ pub struct Entry {
     pub value: NodeId,
     /// The source range covering the key and value.
     pub span: Span,
+}
+
+impl Entry {
+    /// Whether the key has an explicit `?` indicator before its spelling.
+    #[must_use]
+    pub fn is_explicit_key(&self, key: Span) -> bool {
+        self.span.start != key.start
+    }
+
+    /// The byte offset of the value indicator, if present.
+    ///
+    /// Nested explicit keys can end at the same byte. Each entry owns only
+    /// the separation up to its own value indicator.
+    #[must_use]
+    pub fn colon(&self, source: &str, key: Span) -> Option<usize> {
+        let entry = source.get(..self.span.end)?;
+        let at = crate::comments::skip_trivia(entry, key.end);
+        (entry.as_bytes().get(at) == Some(&b':')).then_some(at)
+    }
 }
 
 /// Node content. Aliases retain identity without expanding their targets.
@@ -195,6 +246,49 @@ pub struct Node<'source> {
     pub tag: Option<Property<'source>>,
     /// Scalar or collection contents, or a reference to an anchored node.
     pub kind: NodeKind<'source>,
+}
+
+impl Node<'_> {
+    /// Whether this node is enclosed in brackets or braces. A compact
+    /// mapping in a flow sequence starts at its sole entry and has no braces.
+    #[must_use]
+    pub fn has_flow_delimiters(&self) -> bool {
+        match &self.kind {
+            NodeKind::Mapping {
+                style: CollectionStyle::Flow,
+                entries,
+            } => entries
+                .first()
+                .is_none_or(|entry| entry.span.start != self.span.start),
+            NodeKind::Sequence {
+                style: CollectionStyle::Flow,
+                ..
+            } => true,
+            _ => false,
+        }
+    }
+
+    /// The spelling after tags, anchors, and intervening trivia.
+    /// Pass the source of the stream that contains this node.
+    #[must_use]
+    pub fn content_span(&self, source: &str) -> Span {
+        if let NodeKind::Scalar(scalar) = &self.kind {
+            return scalar.span;
+        }
+        let properties_end = self
+            .anchor
+            .iter()
+            .chain(&self.tag)
+            .map(|property| property.span.end())
+            .max();
+        match properties_end {
+            Some(end) => Span {
+                start: crate::comments::skip_trivia(source, end).min(self.span.end),
+                end: self.span.end,
+            },
+            None => self.span,
+        }
+    }
 }
 
 /// A comment's text and source range.

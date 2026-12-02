@@ -248,17 +248,22 @@ impl<'bytes> Source<'bytes> {
     }
 }
 
+/// Whether this character at the start of an encoded YAML stream needs a preceding BOM.
+#[must_use]
+pub fn requires_bom(first: char) -> bool {
+    !first.is_ascii() && first != '\u{feff}'
+}
+
 fn check_initial_character(first: char, end: usize) -> Result<(), Error> {
-    if first.is_ascii() || first == '\u{feff}' {
-        Ok(())
-    } else {
-        Err(decoding_error(
+    if requires_bom(first) {
+        return Err(decoding_error(
             0,
             end,
             "non-ASCII stream start requires a byte order mark",
             "",
-        ))
+        ));
     }
+    Ok(())
 }
 
 fn utf16_word(bytes: &[u8], offset: usize, encoding: Encoding, prefix: &str) -> Result<u16, Error> {

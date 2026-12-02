@@ -40,3 +40,15 @@ fn an_omitted_value_does_not_use_its_parent_mapping_separator() {
     "outer value" belongs to "outer"
     "#);
 }
+
+#[test]
+fn direct_attachments_follow_source_order() {
+    let stream = astral_yaml::parse("a: 1 # first\n... # last").unwrap();
+    let comments = astral_yaml::comments::attach(&stream, 0).unwrap();
+    assert!(
+        comments
+            .map(|(_, c)| c.comment)
+            .eq(stream.comments().iter().copied())
+    );
+    assert!(astral_yaml::comments::attach(&stream, 1).is_err());
+}

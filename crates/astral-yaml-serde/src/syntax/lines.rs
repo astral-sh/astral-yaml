@@ -8,6 +8,7 @@ pub(super) struct Line {
     start: usize,
     end: usize,
     column_zero: usize,
+    indent_end: usize,
     content: usize,
 }
 
@@ -17,13 +18,20 @@ impl Line {
         let start = memchr::memrchr(b'\n', &bytes[..at]).map_or(0, |newline| newline + 1);
         let end = memchr::memchr(b'\n', &bytes[at..]).map_or(bytes.len(), |newline| at + newline);
         let text = &source[start..end];
-        let content = text.trim_start_matches('\u{feff}');
-        let column_zero = end - content.len();
+        let prefix = astral_yaml::comments::line_prefix(text);
+        let column_zero = start + prefix.start();
+        let content = start + prefix.end();
+        // Tabs separate an own-line comment from the margin, but only
+        // spaces before the first tab count toward block indentation.
+        let indent_end = source[column_zero..content]
+            .find('\t')
+            .map_or(content, |tab| column_zero + tab);
         Self {
             start,
             end,
             column_zero,
-            content: end - content.trim_start_matches(' ').len(),
+            indent_end,
+            content,
         }
     }
 
@@ -32,7 +40,7 @@ impl Line {
     }
 
     pub(super) fn indent(self, at: usize) -> usize {
-        self.column(at.min(self.content))
+        self.column(at.min(self.indent_end))
     }
 
     pub(super) fn own_line(self, at: usize) -> bool {
@@ -64,5 +72,21 @@ impl<'source> LineIndex<'source> {
         let line = Line::at(self.source, at);
         self.by_end.insert(line.end, line);
         line
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Line;
+
+    // https://yaml.org/spec/1.2.2/#61-indentation-spaces
+    #[test_case::test_case("\t# note", 0, true; "tab before a comment")]
+    #[test_case::test_case("\u{feff} \t # note", 1, true; "tab after indentation")]
+    #[test_case::test_case("  a:\t# note", 2, false; "inline comment")]
+    fn comment_lines(source: &str, indent: usize, own_line: bool) {
+        let at = source.find('#').unwrap();
+        let line = Line::at(source, at);
+        assert_eq!(line.indent(at), indent);
+        assert_eq!(line.own_line(at), own_line);
     }
 }
