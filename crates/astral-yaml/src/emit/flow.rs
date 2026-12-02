@@ -1,6 +1,6 @@
 use std::fmt::{self, Write};
 
-/// Writes flow-style YAML into a [`String`] or a byte-limited [`LimitedWriter`].
+/// Writes YAML into a [`String`] or a byte-limited [`LimitedWriter`].
 ///
 /// The caller traverses the value, choosing which scalars and collections to emit.
 /// Operations on a limited writer return its configured error when the encoded
@@ -60,6 +60,14 @@ pub trait FlowWrite<E = fmt::Error>: AsRef<str> + Write + Sized {
     fn push_str(&mut self, value: &str) -> Result<(), E> {
         let result = self.write_str(value);
         self.write_result(result)
+    }
+
+    /// Write a line break followed by spaces.
+    ///
+    /// # Errors
+    /// Returns an error if the indentation exceeds the budget.
+    fn newline(&mut self, indent: usize) -> Result<(), E> {
+        write_newline(self, indent)
     }
 
     /// Write a double-quoted scalar, including any necessary escapes.
@@ -147,6 +155,22 @@ pub trait FlowWrite<E = fmt::Error>: AsRef<str> + Write + Sized {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn write_newline<E>(output: &mut impl FlowWrite<E>, mut indent: usize) -> Result<(), E> {
+    const LINE: &str = "\n                ";
+    let spaces = &LINE[1..];
+    let first = indent.min(spaces.len());
+    output.push_str(&LINE[..=first])?;
+    indent -= first;
+    while indent > 0 {
+        let count = indent.min(spaces.len());
+        output.push_str(&spaces[..count])?;
+        indent -= count;
+    }
+    Ok(())
+}
+
 impl<E: From<fmt::Error>> FlowWrite<E> for String {
     #[inline]
     fn finish(self) -> Result<String, E> {
@@ -161,6 +185,21 @@ impl<E: From<fmt::Error>> FlowWrite<E> for String {
     #[inline]
     fn write_result(&self, result: fmt::Result) -> Result<(), E> {
         result.map_err(E::from)
+    }
+
+    #[inline]
+    fn newline(&mut self, indent: usize) -> Result<(), E> {
+        // A fixed-width append lets the compiler copy short indentation
+        // without a variable-length memcpy. Only ASCII spaces are discarded.
+        const LINE: &str = "\n               ";
+        if indent < LINE.len() {
+            let len = self.len();
+            self.push_str(LINE);
+            self.truncate(len + 1 + indent);
+            Ok(())
+        } else {
+            write_newline(self, indent)
+        }
     }
 
     fn insert_explicit_key(&mut self, start: usize) -> Result<(), E> {
@@ -296,6 +335,16 @@ impl<E, F: Fn() -> E> FlowWrite<E> for LimitedWriter<F> {
 #[cfg(test)]
 mod tests {
     use super::{FlowWrite, LimitedWriter};
+
+    #[test]
+    fn only_subsequent_entries_charge_a_separator() {
+        let mut writer = LimitedWriter::new(2, || "limit");
+        let mut first = true;
+        writer.separator(&mut first).unwrap();
+        writer.separator(&mut first).unwrap();
+        assert_eq!(writer.as_ref(), ", ");
+        assert_eq!(writer.separator(&mut first), Err("limit"));
+    }
 
     #[test_case::test_case(9, Ok("[\"\\u0000\""); "full escape fits")]
     #[test_case::test_case(8, Err("limit"); "one byte short")]

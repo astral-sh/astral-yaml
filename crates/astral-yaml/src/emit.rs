@@ -1,8 +1,10 @@
-//! Write YAML 1.2 scalars and flow collections.
+//! Write YAML 1.2 scalars and collections.
 
 mod flow;
+mod layout;
 
 pub use flow::{FlowWrite, LimitedWriter};
+pub use layout::{Collection, Layout, Position, separate};
 
 use std::fmt::{self, Write};
 
@@ -76,8 +78,10 @@ pub fn plain_block_string_key(value: &str) -> bool {
         })
 }
 
+const IMPLICIT_KEY_LIMIT: usize = 1024;
+
 fn exceeds_implicit_key_limit(spelling: &str) -> bool {
-    spelling.len() > 1024 && spelling.chars().count() > 1024
+    spelling.len() > IMPLICIT_KEY_LIMIT && spelling.chars().count() > IMPLICIT_KEY_LIMIT
 }
 
 /// Write a double-quoted scalar, escaping characters that cannot appear literally.

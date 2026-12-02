@@ -2,7 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use astral_yaml::emit::{FlowWrite, LimitedWriter, non_finite_float, plain_block_string_key};
+use astral_yaml::emit::{
+    Collection, FlowWrite, Layout, LimitedWriter, Position, non_finite_float,
+    plain_block_string_key, separate,
+};
 use astral_yaml::{Budget, CollectionStyle, ParseOptions};
 use pyo3::exceptions::{PyOSError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -65,48 +68,6 @@ fn output_limit() -> PyErr {
 
 type Output = LimitedWriter<fn() -> PyErr>;
 
-#[derive(Clone, Copy)]
-enum Position {
-    Inline(usize),
-    AfterKey(usize),
-}
-
-impl Position {
-    fn depth(self) -> usize {
-        match self {
-            Self::Inline(depth) | Self::AfterKey(depth) => depth,
-        }
-    }
-
-    fn indent(self) -> usize {
-        (self.depth() - 1) * 2
-    }
-
-    fn start(self, output: &mut Output, block_indent: Option<usize>) -> PyResult<()> {
-        if let Self::AfterKey(_) = self {
-            separate(output, block_indent)?;
-        }
-        Ok(())
-    }
-}
-
-fn separate(output: &mut Output, block_indent: Option<usize>) -> PyResult<()> {
-    match block_indent {
-        Some(indent) => newline(output, indent),
-        None => output.push_str(" "),
-    }
-}
-
-fn newline(output: &mut Output, mut indent: usize) -> PyResult<()> {
-    const SPACES: &str = "                ";
-    output.push_str("\n")?;
-    while indent > SPACES.len() {
-        output.push_str(SPACES)?;
-        indent -= SPACES.len();
-    }
-    output.push_str(&SPACES[..indent])
-}
-
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 struct AnchorSite {
     offset: usize,
@@ -160,7 +121,7 @@ impl<'py> Dumper<'py> {
             seen: Visits::default(),
             anchors: BTreeMap::new(),
         };
-        dumper.node(value, Position::Inline(1))?;
+        dumper.node(value, Position::Inline(0), 1)?;
         dumper.output.push_str("\n")?;
         if !dumper.anchors.is_empty() {
             let mut anchored = Output::new(options.max_input_bytes, output_limit);
@@ -193,14 +154,19 @@ impl<'py> Dumper<'py> {
         self.nodes.try_charge(1).ok_or_else(node_limit)
     }
 
-    fn node(&mut self, value: &Bound<'py, PyAny>, position: Position) -> PyResult<()> {
-        self.enter(position.depth())?;
+    fn node(
+        &mut self,
+        value: &Bound<'py, PyAny>,
+        position: Position,
+        depth: usize,
+    ) -> PyResult<()> {
+        self.enter(depth)?;
         if let Some(list) = as_builtin::<PyList>(value) {
-            self.sequence(value, list.iter(), position)
+            self.sequence(value, list.iter(), position, depth)
         } else if let Some(tuple) = as_builtin::<PyTuple>(value) {
-            self.sequence(value, tuple.iter_borrowed(), position)
+            self.sequence(value, tuple.iter_borrowed(), position, depth)
         } else if let Some(dict) = as_builtin::<PyDict>(value) {
-            self.mapping(dict, position)
+            self.mapping(dict, position, depth)
         } else {
             position.start(&mut self.output, None)?;
             if self.scalar(value, false)? {
@@ -263,9 +229,9 @@ impl<'py> Dumper<'py> {
         &mut self,
         value: &Bound<'py, PyAny>,
         position: Position,
-        (opening, closing): (&str, &str),
+        kind: Collection,
         prepare: impl FnOnce(&Budget, &mut Output) -> PyResult<I>,
-        mut write_entry: impl FnMut(&mut Self, I::Item) -> PyResult<()>,
+        mut write_entry: impl FnMut(&mut Self, Layout, Position, I::Item) -> PyResult<()>,
     ) -> PyResult<()> {
         let slot = self.seen.slot(value);
         if let Some((_, site)) = slot {
@@ -275,8 +241,8 @@ impl<'py> Dumper<'py> {
 
         let mut entries = prepare(&self.nodes, &mut self.output)?;
         let first = entries.next();
-        let block = self.style == CollectionStyle::Block && first.is_some();
-        let block_indent = block.then_some(position.indent());
+        let layout = kind.layout(position, self.style, first.is_none());
+        let block_indent = layout.indent();
         position.start(&mut self.output, block_indent)?;
         let site = AnchorSite {
             offset: self.output.as_ref().len(),
@@ -284,23 +250,12 @@ impl<'py> Dumper<'py> {
         };
         *slot = Some((value.clone(), site));
 
-        if !block {
-            self.output.push_str(opening)?;
+        layout.open(&mut self.output)?;
+        for (index, entry) in first.into_iter().chain(entries).enumerate() {
+            let child = layout.entry(&mut self.output, index == 0)?;
+            write_entry(self, layout, child, entry)?;
         }
-        if let Some(first) = first {
-            write_entry(self, first)?;
-            for entry in entries {
-                match block_indent {
-                    Some(indent) => newline(&mut self.output, indent)?,
-                    None => self.output.push_str(", ")?,
-                }
-                write_entry(self, entry)?;
-            }
-        }
-        if !block {
-            self.output.push_str(closing)?;
-        }
-        Ok(())
+        layout.close(&mut self.output)
     }
 
     #[cold]
@@ -316,23 +271,23 @@ impl<'py> Dumper<'py> {
         value: &Bound<'py, PyAny>,
         items: impl Iterator<Item = impl AsRef<Py<PyAny>>>,
         position: Position,
+        depth: usize,
     ) -> PyResult<()> {
-        let child = Position::Inline(position.depth() + 1);
         self.collection(
             value,
             position,
-            ("[", "]"),
+            Collection::Sequence,
             |_, _| Ok(items),
-            |dumper, item| {
-                if dumper.style == CollectionStyle::Block {
-                    dumper.output.push_str("- ")?;
-                }
-                dumper.node(item.as_ref().bind(value.py()), child)
-            },
+            |dumper, _, child, item| dumper.node(item.as_ref().bind(value.py()), child, depth + 1),
         )
     }
 
-    fn mapping(&mut self, dict: &Bound<'py, PyDict>, position: Position) -> PyResult<()> {
+    fn mapping(
+        &mut self,
+        dict: &Bound<'py, PyDict>,
+        position: Position,
+        depth: usize,
+    ) -> PyResult<()> {
         let prepare = |nodes: &Budget, output: &mut Output| {
             // Take strong references under the dictionary lock before recursing.
             // Serializing a child can run Python finalizers that mutate the original dictionary.
@@ -351,11 +306,11 @@ impl<'py> Dumper<'py> {
         self.collection(
             dict.as_any(),
             position,
-            ("{", "}"),
+            Collection::Mapping,
             prepare,
-            |dumper, (key, value)| {
-                dumper.key(&key, position, &mut has_nan)?;
-                dumper.node(&value, Position::AfterKey(position.depth() + 1))
+            |dumper, layout, child, (key, value)| {
+                dumper.key(&key, layout, depth + 1, &mut has_nan)?;
+                dumper.node(&value, child, depth + 1)
             },
         )
     }
@@ -363,10 +318,11 @@ impl<'py> Dumper<'py> {
     fn key(
         &mut self,
         key: &Bound<'py, PyAny>,
-        position: Position,
+        layout: Layout,
+        depth: usize,
         has_nan: &mut bool,
     ) -> PyResult<()> {
-        self.enter(position.depth() + 1)?;
+        self.enter(depth)?;
         let start = self.output.as_ref().len();
         if !self.scalar(key, self.style == CollectionStyle::Block)? {
             return Err(PyTypeError::new_err(
@@ -379,10 +335,8 @@ impl<'py> Dumper<'py> {
             return Err(YAMLError::new_err("duplicate mapping key .nan"));
         }
 
-        if self.output.mark_explicit_key(start)? && self.style == CollectionStyle::Block {
-            newline(&mut self.output, position.indent())?;
-        }
-        self.output.push_str(":")
+        layout.mark_key(&mut self.output, start)?;
+        Ok(())
     }
 }
 
