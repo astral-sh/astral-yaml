@@ -56,32 +56,44 @@ fn format_after_edit() {
     insta::assert_snapshot!(doc.syntax().formatted_yaml().unwrap(), @r#"value: ["\x61", new]"#);
 }
 
-#[test_case::test_case("["; "syntax error")]
+// Even when parsing the input was permissive, a changed candidate must
+// parse strictly and survive verification before the next pass.
+fn reject_candidate(input: &str, candidate: &str) -> Error {
+    let options = ParseOptions {
+        allow_under_indented_flow_nodes: true,
+        ..ParseOptions::default()
+    };
+    let stream = astral_yaml::parse_with_options(input, options).unwrap();
+    stabilize(&stream, options, |_| Ok(replacement(candidate.to_owned()))).unwrap_err()
+}
+
 #[test_case::test_case("changed"; "different scalar")]
-#[test_case::test_case("original\r\n"; "non-LF")]
 #[test_case::test_case("--- original\n"; "different framing")]
 #[test_case::test_case("original # x\n"; "extra comment")]
-fn reject_unsafe_output(candidate: &str) {
-    let stream = astral_yaml::parse("original").unwrap();
-    assert!(
-        stabilize(&stream, ParseOptions::default(), |_| Ok(replacement(
-            candidate.to_owned()
-        )))
-        .is_err()
-    );
+fn reject_changed_content(candidate: &str) {
+    let error = reject_candidate("original", candidate);
+    assert_eq!(error.message, "formatting changed document content");
+}
+
+#[test]
+fn reject_non_lf_output() {
+    let error = reject_candidate("original", "original\r\n");
+    assert_eq!(error.message, "formatter introduced a non-LF line ending");
 }
 
 #[test]
 fn reject_moved_comment() {
-    let stream = astral_yaml::parse("a: 1 # note\nb: 2\n").unwrap();
-    let error = stabilize(&stream, ParseOptions::default(), |_| {
-        Ok(replacement("a: 1\nb: 2 # note\n".into()))
-    })
-    .unwrap_err();
+    let error = reject_candidate("a: 1 # note\nb: 2\n", "a: 1\nb: 2 # note\n");
     assert_eq!(
         error.message,
         "formatting changed comment ownership or placement"
     );
+}
+
+#[test]
+fn reject_under_indented_candidate() {
+    let error = reject_candidate("a: [\nb]\n", "a: [b\n]\n");
+    assert_eq!(error.message, "flow continuation must be indented");
 }
 
 #[test]
@@ -100,6 +112,8 @@ fn nonconverging_edits() {
 }
 
 #[test_case::test_case(" k: |+\n ", "k: |+\n "; "unterminated blank line")]
+#[test_case::test_case("- -    k: |-\n \t# hi\n", "- - k: |-\n \t# hi\n"; "unchanged comment column")]
+#[test_case::test_case("k:\n   -\n    k: |-\n     x\n\t # note\n", "k:\n  -\n    k: |-\n     x\n\t# note\n"; "comment follows shifted ancestor")]
 #[test_case::test_case("-  k: |-\n\t # hi\n", "- k: |-\n\t# hi\n"; "outdented tab after compact mapping")]
 #[test_case::test_case("k:\n a: |-\n  x\n\t# note\n", "k:\n  a: |-\n   x\n\t # note\n"; "aligned tab after mapping")]
 #[test_case::test_case("k: |+\n  data\n\t\n", "k: |+\n  data\n\t\n"; "tab terminates kept scalar")]

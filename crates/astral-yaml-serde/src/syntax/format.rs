@@ -68,11 +68,7 @@ impl super::DocumentSyntax {
 }
 
 fn format_lf<'a>(stream: &Stream<'a>, options: ParseOptions) -> Result<Formatted<'a>, Error> {
-    let strict = ParseOptions {
-        allow_under_indented_flow_nodes: false,
-        ..options
-    };
-    stabilize(stream, strict, |input| {
+    stabilize(stream, options, |input| {
         layout(input, options.max_input_bytes)
     })
 }
@@ -298,26 +294,36 @@ fn reindent(
     token: &Token<'_>,
     active: &[Block],
     patches: &mut Whitespace<'_, '_>,
+    padding: &mut String,
 ) -> Result<(), Error> {
+    let Some((_, lines)) = token.text.split_once('\n') else {
+        return Ok(());
+    };
+    // An outdented comment can move with an enclosing block even if the
+    // scalar's parent keeps its indentation.
+    if active.iter().all(|block| block.target == block.indent)
+        && !patches.repairs_flow(token.start, token.end())
+    {
+        return Ok(());
+    }
+
     let block = active.last().expect("enclosing block");
-    let mut lines = token.text.split_inclusive('\n');
-    let mut offset = token.start + lines.next().expect("first line").len();
-    let mut padding = String::new();
-    for line in lines {
+    let mut offset = token.end() - lines.len();
+    for line in lines.split_inclusive('\n') {
         // A protected tab prefix belongs to the following comment's line.
-        // Keep the tab before the content indent and move the comment with its owner.
-        if matches!(
-            token.kind,
-            Kind::Scalar(ScalarStyle::Literal | ScalarStyle::Folded)
-        ) && !line.ends_with('\n')
+        if !line.ends_with('\n')
+            && matches!(
+                token.kind,
+                Kind::Scalar(ScalarStyle::Literal | ScalarStyle::Folded)
+            )
             && patches.stream.source()[token.end()..].starts_with('#')
         {
             let indent = comment_indent(active, line.len());
-            if indent != line.len() || block.target != block.indent {
+            if indent != line.len() {
                 padding.clear();
                 padding.push('\t');
-                spaces(&mut padding, indent.saturating_sub(1));
-                patches.edit(span(offset, token.end()), &padding)?;
+                spaces(padding, indent.saturating_sub(1));
+                patches.edit(span(offset, token.end()), padding)?;
             }
             break;
         }
@@ -336,8 +342,8 @@ fn reindent(
             0
         };
         padding.clear();
-        spaces(&mut padding, indent);
-        patches.edit(span(offset, offset + line.len() - rest.len()), &padding)?;
+        spaces(padding, indent);
+        patches.edit(span(offset, offset + line.len() - rest.len()), padding)?;
         offset += line.len();
     }
     Ok(())
@@ -493,9 +499,8 @@ fn layout<'a>(stream: &Stream<'a>, bytes: usize) -> Result<Formatted<'a>, Error>
             Indicator(']' | '}') => depth -= 1,
             _ => {}
         }
-        if !active.is_empty() && matches!(token.kind, Kind::Scalar(_)) && token.text.contains('\n')
-        {
-            reindent(token, &active, &mut patches)?;
+        if !active.is_empty() && matches!(token.kind, Kind::Scalar(_)) {
+            reindent(token, &active, &mut patches, &mut gap_text)?;
         }
         previous = token.kind;
         end = token.end();
@@ -525,7 +530,7 @@ fn comment_text<'a>(comment: &astral_yaml::Comment<'a>) -> &'a str {
     comment.text.trim_end_matches([' ', '\t'])
 }
 
-fn equivalent(before: &Stream<'_>, after: &Stream<'_>) -> bool {
+fn same_content(before: &Stream<'_>, after: &Stream<'_>) -> bool {
     if before.nodes().len() != after.nodes().len()
         || before.documents().len() != after.documents().len()
         || before.document_end_markers().len() != after.document_end_markers().len()
@@ -576,6 +581,26 @@ fn equivalent(before: &Stream<'_>, after: &Stream<'_>) -> bool {
     })
 }
 
+fn verify(before: &Stream<'_>, after: &Stream<'_>) -> Result<(), Error> {
+    let error = |message| Error::new(message, before.span());
+    if after.source().contains('\r') {
+        return Err(error("formatter introduced a non-LF line ending"));
+    }
+    if !same_content(before, after) {
+        return Err(error("formatting changed document content"));
+    }
+    // Text was compared in source order, including comment-only streams.
+    let placement = |(id, c): (_, AttachedComment<'_>)| (id, c.placement);
+    for document in 0..before.documents().len() {
+        let old = attach(before, document)?.map(placement);
+        let new = attach(after, document)?.map(placement);
+        if !old.eq(new) {
+            return Err(error("formatting changed comment ownership or placement"));
+        }
+    }
+    Ok(())
+}
+
 // Every changed candidate must parse under the strict policy, preserve the
 // input's graph, and eventually stop producing edits.
 fn stabilize<'a>(
@@ -592,23 +617,13 @@ fn stabilize<'a>(
         }
         return Ok(formatted);
     };
+    let strict = ParseOptions {
+        allow_under_indented_flow_nodes: false,
+        ..options
+    };
     for _ in 0..MAX_PASSES {
-        if output.contains('\r') {
-            return Err(error("formatter introduced a non-LF line ending"));
-        }
-        let parsed = astral_yaml::parse_with_options(&output, options)?;
-        if !equivalent(stream, &parsed) {
-            return Err(error("formatting changed document content"));
-        }
-        for document in 0..stream.documents().len() {
-            // Text was compared in source order, including comment-only streams.
-            let placement = |(id, c): (_, AttachedComment<'_>)| (id, c.placement);
-            let before = attach(stream, document)?.map(placement);
-            let after = attach(&parsed, document)?.map(placement);
-            if !before.eq(after) {
-                return Err(error("formatting changed comment ownership or placement"));
-            }
-        }
+        let parsed = astral_yaml::parse_with_options(&output, strict)?;
+        verify(stream, &parsed)?;
         let Cow::Owned(next) = layout(&parsed)?.text else {
             return Ok(Formatted {
                 text: Cow::Owned(output),
