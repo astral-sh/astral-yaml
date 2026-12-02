@@ -1,61 +1,69 @@
 # Editing YAML
 
-Use `EditableYaml` to edit a YAML document without defining a Rust type for
-it. If your application already reads the document into a type `T`, use
-`Editable<T>` to check that the document still deserializes as `T` after each
-edit. Call `source()` on either editor to get the YAML to save.
+astral-yaml-serde provides a transactional YAML editing API.
 
-Enable the `editable` feature on `astral-yaml-serde`. The typed example also
-uses Serde's derive feature.
+You can enable it with the `editable` feature:
 
 ```toml
 [dependencies]
-astral-yaml-serde = { version = "0.0.4", features = ["editable"] }
+astral-yaml-serde = { version = "0.0.8", features = ["editable"] }
 serde = { version = "1", features = ["derive"] }
 ```
 
-## Change an existing field
+The editing API has two top-level interfaces:
 
-To change a service's image, parse the YAML and pass the field's path and new
-value to `set_at()`.
+- Use `EditableYaml` to edit a YAML document without defining a Rust type for it.
+
+- Use `Editable<T>` to edit a document that must deserialize as `T` after every edit.
+
+Both editors return the YAML text via `source()`. With `Editable<T>`,
+`value()` returns a reference to the deserialized `T`.
+
+## `EditableYaml`
+
+To update `image` in this service configuration, pass its path and the
+new value to `set_at()`.
+
+```yaml
+image: 'api:v1' # release
+ports: [80]
+```
 
 ```rust
 use astral_yaml_serde::EditableYaml;
 
 fn main() -> Result<(), astral_yaml_serde::Error> {
-    let source = "image: 'api:v1' # release\nports: [80]\n";
-    let mut service = EditableYaml::parse(source)?;
+    let yaml = "image: 'api:v1' # release\nports: [80]\n";
+    let mut service = EditableYaml::parse(yaml)?;
     service.set_at(["image"], "api:v2")?;
     print!("{}", service.source());
     Ok(())
 }
 ```
 
-The image keeps its quotes and comment.
+The image keeps its quotes and inline comment.
 
 ```yaml
 image: 'api:v2' # release
 ports: [80]
 ```
 
-Pass the Rust value you want the field to contain. For example,
+`set_at()` serializes the Rust value you give it. For example,
 `service.set_at(["ports"], [80, 443])?` writes a sequence. Passing
 `"[80, 443]"` writes a string.
 
-Each string in a path is one key. For example, `["service.db"]` selects a
-literal key containing a dot, while `["service", "db"]` selects `db` inside
-`service`. To mix keys and zero-based sequence indices, import
-`astral_yaml_serde::edit::edit_path` and use a path like
-`edit_path!["containers", 0, "image"]` for the first container's image.
-`set_at()` returns an error if the path is missing. To add a key, edit its
-parent mapping as in the next example. Both editors support the same methods.
+The path must already exist. To add a key, edit the parent mapping.
+Both editors support the same [paths and callbacks](#paths-and-callbacks).
 
-## Edit a typed configuration
+## `Editable<T>`
 
-Suppose you want to add a port and supply a retry count if one is missing.
-Define a type for the fields you use. The `edit()` callback starts at the
-document root, so `root.into_mapping()?` gives you access to the service's
-fields.
+`Editable<T>` deserializes the document as `T` when you load it and
+again before committing each edit. If the edited YAML fails to deserialize,
+`edit()` returns an error and discards all changes made by the callback.
+
+Use one `edit()` call to append port `443` and add `retries: 3` if it's
+missing. The callback receives a cursor at the document root.
+`root.into_mapping()?` lets you edit both fields of that mapping.
 
 ```rust
 use astral_yaml_serde::Editable;
@@ -69,12 +77,13 @@ struct Service {
 }
 
 fn main() -> Result<(), astral_yaml_serde::Error> {
-    let source = "image: 'api:v2' # release\nports: [80]\n";
-    let mut service = Editable::<Service>::parse(source)?;
+    let yaml = "image: 'api:v2' # release\nports: [80]\n";
+    let mut service = Editable::<Service>::parse(yaml)?;
+    assert_eq!(service.value().retries, 0);
+
     service.edit(|root| {
         let mut fields = root.into_mapping()?;
-        let mut ports = fields.field("ports")?.into_sequence()?;
-        ports.push(443)?;
+        fields.field("ports")?.into_sequence()?.push(443)?;
         fields.entry("retries")?.or_insert(3)?;
         Ok(())
     })?;
@@ -92,48 +101,70 @@ ports: [80, 443]
 retries: 3
 ```
 
-`#[serde(default)]` lets `Service` read a file with no `retries` field.
-`or_insert(3)` writes the default into the YAML only when the key is missing.
-To set the retry count even when one exists, use `fields.set("retries", 3)?`.
+`Service` omits `image`, but the YAML keeps it and its comment.
+The callback edits the fields of the original mapping. If you replace
+the entire mapping, include every field you want to keep.
 
-New string keys use plain style when their spelling and type are unambiguous.
-This applies both to individual fields and to mappings anywhere in a serialized
-value. For example, `"true"` needs quotes in either style, while `x,y` needs
-quotes only in a flow mapping.
+- On load, if `retries` is missing, `#[serde(default)]` sets the Rust
+  field to `0` without adding a key to the YAML.
+- During the edit, `or_insert(3)` adds `retries: 3` to the YAML if the
+  key is missing. Use `fields.set("retries", 3)?` to overwrite an existing value.
 
-The example edits individual fields, so the YAML keeps `image` even though
-`Service` omits it. If you replace a whole mapping, include every field you
-want to keep. `Editable<T>` requires `T` to implement `DeserializeOwned`.
-`Service` needs neither `Serialize` nor `Clone`.
+## Editing with either interface
 
-## Choose block or flow style
+### Paths and callbacks
 
-Editing a nonempty sequence or mapping preserves its style where possible.
-Replacing it with the same kind of collection preserves the outer style.
-New collections, including those nested in a replacement, follow their
-parent's final style. At the document root they default to block style.
-The editor can adjust indentation or use flow delimiters to keep comments
-attached to the same nodes.
+- Use `set_at()` to replace a value at an existing path.
+- Use `edit_at()` to start a callback at that path.
+- Use `edit()` to start a callback at the document root.
 
-Empty collections always use `[]` or `{}`. When you add the first entry,
-the editor chooses a style as it would for a new collection. For example,
-adding a port to `ports: []` in a block mapping produces a block sequence.
-Adding one to `ports: [80]` keeps the sequence inline.
+Inside a callback, `read()` sees changes made earlier in that callback.
 
-To override the default, call `set_collection_style()` on the cursor returned
-by the insertion.
+Each string in a path is a literal key. For example, `["service.db"]`
+selects a key containing a dot. `["service", "db"]` selects `db` inside
+`service`.
+
+To mix keys and zero-based sequence indices, import
+`astral_yaml_serde::edit::edit_path`. For example,
+`service.set_at(edit_path!["ports", 0], 8080)?` replaces the first port.
+
+If a mapping key is an alias to a string, use that string in the path.
+Editing the value preserves the alias key.
+
+For non-string keys, use `key_at()` or `value_at()` to select a mapping
+entry by index and `remove_at()` to delete it. Indices reflect earlier
+edits in the same callback.
+
+### Collection style and comments
+
+- Nonempty mappings and sequences keep their style when possible, even
+  if you replace them with a collection of the same kind.
+- New collections inherit their parent's style. At the root, they default
+  to block style.
+- Empty collections use `{}` or `[]`. When you add the first entry,
+  the same defaults apply as for a new collection.
+
+The editor quotes new string keys as needed. For example, `x,y` needs
+quotes only in a flow mapping, where commas separate entries. `true`
+needs quotes in either style to keep it a string.
+
+To override the style, call `set_collection_style()` on the collection's
+cursor. For a new field, `fields.set()` returns that cursor. For an empty
+collection, set the style in the same edit that adds the first entry.
+The edit fails if you request block style for a nonempty collection
+inside a flow collection.
+
+This edit puts each port on its own line and adds a comment above `ports`.
 
 ```rust
 use astral_yaml_serde::EditableYaml;
-use astral_yaml_serde::edit::CollectionStyle;
+use astral_yaml_serde::edit::{CollectionStyle, CommentPlacement};
 
 fn main() -> Result<(), astral_yaml_serde::Error> {
-    let mut service = EditableYaml::parse("ports: []\n")?;
-    service.edit(|root| {
-        let mut fields = root.into_mapping()?;
-        fields.ensure_sequence("ports")?.push(80)?;
-        fields.set("retries", [1, 2, 4])?
-            .set_collection_style(CollectionStyle::Flow)
+    let mut service = EditableYaml::parse("ports: [80, 443]\n")?;
+    service.edit_at(["ports"], |mut ports| {
+        ports.set_collection_style(CollectionStyle::Block)?;
+        ports.append_comment(" HTTP and HTTPS", CommentPlacement::Leading)
     })?;
     print!("{}", service.source());
     Ok(())
@@ -141,96 +172,62 @@ fn main() -> Result<(), astral_yaml_serde::Error> {
 ```
 
 ```yaml
+# HTTP and HTTPS
 ports:
   - 80
-retries: [1, 2, 4]
+  - 443
 ```
 
-You can also request a style before filling an empty collection in the same
-edit. If it stays empty, the YAML records no style preference for the next
-edit. A nonempty block collection cannot appear inside a flow collection.
-Requesting that combination fails the edit.
+Pass the text after `#`, including the leading space. To put a comment
+before existing comments, use `insert_comment()` with index `0`.
 
-An explicit scalar or collection style request survives replacement of the
-same kind of node during the edit. For example, requesting single quotes and
-then setting a string containing a NUL fails because the escape requires
-double quotes. Replacing a sequence with a mapping drops the sequence's
-style request.
+### Source preservation
 
-## Failed edits
+Even before the first edit, `source()` can differ from the input.
 
-`edit()` commits only if the callback succeeds and the resulting document
-deserializes as `T`. Here the callback adds a valid port, then sets the first
-port to `"http"`. The string cannot deserialize as a `u16`, so the editor
-discards both changes.
+- CR and CRLF line endings become LF.
+- If the input starts with a non-ASCII character, the editor adds a
+  UTF-8 byte order mark unless one is already present.
+- The editor escapes literal non-printable characters in quoted scalars.
 
-```rust
-use astral_yaml_serde::Editable;
+Editing a field can change spacing and scalar spelling in the surrounding
+mapping or sequence. The editor may also reindent the collection or switch
+it to flow style to keep comments attached to the same nodes. It copies
+the rest of the source verbatim.
 
-fn main() -> Result<(), astral_yaml_serde::Error> {
-    let source = "[80] # ports\n";
-    let mut ports = Editable::<Vec<u16>>::parse(source)?;
-    let result = ports.edit(|root| {
-        let mut items = root.into_sequence()?;
-        items.push(443)?;
-        items.item(0)?.set("http")?;
-        Ok(())
-    });
+### Aliases
 
-    assert_eq!(result.unwrap_err().path.as_deref(), Some("$[0]"));
-    assert_eq!(ports.source(), source);
-    assert_eq!(ports.value(), &[80]);
-    Ok(())
-}
+```yaml
+default_port: &port 80
+port: *port
 ```
 
-Inside a callback, `read()` sees earlier edits. You can handle a failed read
-or lookup and continue editing. A failed mutation prevents the commit even if
-you catch the error.
+Reading either field returns `80`. Edit `default_port` to change both values.
+Edit `port` to replace just the alias.
 
-Use `try_edit()` to return your own error type from the callback. It must
-implement `From<astral_yaml_serde::Error>`. The editor passes application
-errors through and returns a successful result only after committing.
+A path can select an alias but cannot descend into its target. An edit
+fails if a surviving alias would lose its anchor or refer to a different
+node. If deserialization fails at an alias, the error path identifies the
+alias and the byte span may point to its target.
 
-## Source preservation
+### Errors and limits
 
-Parsing converts CR and CRLF line endings to LF. If the first character is
-non-ASCII, the editor adds a UTF-8 byte order mark unless one is already present.
-Edits preserve text outside the regions they rewrite. Within those regions,
-spacing and scalar spelling can change.
+A failed mutation aborts the edit even if the callback catches the error.
+You can recover from a failed read or lookup and continue editing.
 
-To add a leading comment to a node that already has an inline comment, use
-`node.insert_comment(0, " explanation", CommentPlacement::Leading)?`. The
-existing inline comment stays on its line.
+If the callback returns an error, the editor discards its changes.
+Use `try_edit()` to return an application error type that implements
+`From<astral_yaml_serde::Error>`.
 
-If a quoted scalar contains a literal non-printable character, loading the
-document escapes it so the source can be emitted as YAML.
+Both editors check for duplicate keys and limit alias expansion.
+`parse_with_options()` configures the parser limits for loading and editing.
 
-The configuration example uses `update()` to increment a timeout, adds a
-comment, and switches a sequence to block style. Run it from the repository
-root. [Example source](../crates/astral-yaml-serde/examples/edit-config.rs)
+### Run the configuration example
+
+To see how to increment a timeout with `update()`, run the
+[configuration example](../crates/astral-yaml-serde/examples/edit-config.rs)
+from the repository root.
 
 ```sh
 cargo run -p astral-yaml-serde --features editable --example edit-config
 ```
-
-## Aliases and non-string keys
-
-A path stops when it selects an alias as a value.
-Given `default_port: &port 80` and `port: *port`,
-reading `port` returns `80`. Setting `port` to `443` replaces just the alias.
-To change the shared value, edit `default_port`. An edit fails if a surviving
-alias would lose its anchor or point to a different node. When deserialization
-fails at an alias, the error path identifies its use in the proposed document
-and the byte span can point to its target.
-
-Named mapping edits resolve alias keys that point to strings. Updating the value
-of such an entry preserves the alias key.
-
-If a mapping has non-string keys, use `key_at()` and `value_at()` to select
-its keys and values by index. Use `remove_at(index)` to delete the entry.
-Indices follow the current entry order, including earlier edits in the callback.
-
-Both Serde editors check for duplicate keys and limit alias expansion.
-`parse_with_options()` configures the separate parser limits for loading and
-editing.
