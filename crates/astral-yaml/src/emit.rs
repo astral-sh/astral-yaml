@@ -2,9 +2,11 @@
 
 mod flow;
 mod layout;
+mod policy;
 
 pub use flow::{FlowWrite, LimitedWriter};
 pub use layout::{Collection, Layout, Position, separate};
+pub use policy::{ListIndentation, QuotingStyle, SerializationPolicy};
 
 use std::fmt::{self, Write};
 
@@ -99,7 +101,7 @@ pub fn write_quoted(output: &mut impl Write, value: &str) -> fmt::Result {
     output.write_char('"')?;
     if value.len() >= 64 {
         quoted_long(output, value)?;
-    } else if short_needs_escape(value) {
+    } else if needs_scan::<b'"', b'\\'>(value) {
         write_escaped(output, value)?;
     } else {
         output.write_str(value)?;
@@ -108,35 +110,33 @@ pub fn write_quoted(output: &mut impl Write, value: &str) -> fmt::Result {
 }
 
 #[inline]
-fn short_needs_escape(value: &str) -> bool {
+fn needs_scan<const A: u8, const B: u8>(value: &str) -> bool {
     // Check eight bytes at a time without alignment requirements. The last
     // word overlaps its predecessor when the length is not a multiple of eight.
     let bytes = value.as_bytes();
     #[allow(clippy::needless_bitwise_bool)]
     if let Some(last) = bytes.last_chunk::<8>() {
+        let mut unusual = word_needs_scan::<A, B>(u64::from_ne_bytes(*last));
         let mut remaining = bytes;
-        let mut escaped = false;
-        while let Some((chunk, rest)) = remaining.split_first_chunk::<8>() {
-            escaped |= word_needs_escape(u64::from_ne_bytes(*chunk));
-            remaining = rest;
+        while remaining.len() > 8 {
+            let (first, tail) = remaining.split_first_chunk::<8>().expect("full word");
+            unusual |= word_needs_scan::<A, B>(u64::from_ne_bytes(*first));
+            remaining = tail;
         }
-        if !remaining.is_empty() {
-            escaped |= word_needs_escape(u64::from_ne_bytes(*last));
-        }
-        escaped
+        unusual
     } else if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
         let first = u32::from_ne_bytes(*first);
         let last = u32::from_ne_bytes(*last);
-        word_needs_escape(u64::from(first) | (u64::from(last) << 32))
+        word_needs_scan::<A, B>(u64::from(first) | (u64::from(last) << 32))
     } else {
-        value.bytes().fold(false, |escaped, byte| {
-            escaped | !(b' '..=b'~').contains(&byte) | (byte == b'"') | (byte == b'\\')
+        value.bytes().fold(false, |unusual, byte| {
+            unusual | !(b' '..=b'~').contains(&byte) | (byte == A) | (byte == B)
         })
     }
 }
 
 #[inline]
-fn word_needs_escape(word: u64) -> bool {
+fn word_needs_scan<const A: u8, const B: u8>(word: u64) -> bool {
     const ONES: u64 = 0x0101_0101_0101_0101;
     const HIGH_BITS: u64 = 0x8080_8080_8080_8080;
     const SPACES: u64 = 0x2020_2020_2020_2020;
@@ -146,14 +146,12 @@ fn word_needs_escape(word: u64) -> bool {
     // and printable ASCII causes neither.
     let non_printable = word | word.wrapping_add(ONES) | word.wrapping_sub(SPACES);
 
-    // XOR turns quotes and backslashes into zero bytes. The zero-byte test
-    // sets a high bit if either character occurs anywhere in the word.
-    let quotes = word ^ u64::from_ne_bytes([b'"'; 8]);
-    let slashes = word ^ u64::from_ne_bytes([b'\\'; 8]);
-    let escaped_quotes = quotes.wrapping_sub(ONES) & !quotes;
-    let escaped_slashes = slashes.wrapping_sub(ONES) & !slashes;
-
-    (non_printable | escaped_quotes | escaped_slashes) & HIGH_BITS != 0
+    // XOR turns either byte of interest into a zero byte.
+    let contains = |byte| {
+        let difference = word ^ u64::from_ne_bytes([byte; 8]);
+        difference.wrapping_sub(ONES) & !difference
+    };
+    (non_printable | contains(A) | contains(B)) & HIGH_BITS != 0
 }
 
 #[inline(never)]

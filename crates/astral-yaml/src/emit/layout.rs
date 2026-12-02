@@ -1,4 +1,4 @@
-use super::FlowWrite;
+use super::{FlowWrite, ListIndentation, SerializationPolicy};
 use crate::CollectionStyle;
 
 /// The location of a node relative to the preceding YAML syntax.
@@ -54,18 +54,22 @@ impl Collection {
     /// Select block indentation or inline delimiters. Empty collections are inline.
     #[must_use]
     #[inline]
-    pub fn layout(self, position: Position, style: CollectionStyle, empty: bool) -> Layout {
-        if empty || style == CollectionStyle::Flow {
+    pub fn layout(self, position: Position, policy: SerializationPolicy, empty: bool) -> Layout {
+        if empty || policy.collection_style == CollectionStyle::Flow {
             return Layout {
                 kind: self,
                 block: false,
                 column: 0,
             };
         }
+        let column = match (self, position, policy.list_indentation) {
+            (Self::Sequence, Position::AfterKey(indent), ListIndentation::MatchParent) => indent,
+            _ => position.indent(),
+        };
         Layout {
             kind: self,
             block: true,
-            column: position.indent(),
+            column,
         }
     }
 }
