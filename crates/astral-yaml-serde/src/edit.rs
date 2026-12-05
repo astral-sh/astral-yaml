@@ -20,7 +20,9 @@ use std::marker::PhantomData;
 mod tests;
 
 pub use crate::edit_path;
-pub use crate::syntax::{Comment, CommentPosition, DocumentSyntax, Node, NodeKind};
+pub use crate::syntax::{
+    Comment, CommentPosition, DocumentSyntax, Formatted, Node, NodeKind, format_stream,
+};
 pub use astral_yaml::comments::CommentPlacement;
 pub use astral_yaml::{CollectionStyle, ScalarStyle};
 

@@ -1523,6 +1523,7 @@ dependencies = [
  "clap",
  "ignore",
  "insta",
+ "similar 3.2.1",
  "tempfile",
 ]
 

@@ -4,10 +4,12 @@ mod collection;
 mod document_syntax;
 mod draft;
 mod emit;
+mod format;
 mod framing;
 mod layout;
 mod lines;
 mod node;
+mod patch;
 mod plan;
 mod scope;
 mod source;
@@ -20,6 +22,7 @@ mod view;
 
 pub(crate) use collection::{Collection, Mapping, Sequence};
 pub use document_syntax::DocumentSyntax;
+pub use format::{Formatted, format_stream};
 pub use node::{Comment, CommentPosition, Node, NodeKind};
 pub(crate) use transaction::{Editor, ValueRef};
 

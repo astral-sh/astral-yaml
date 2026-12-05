@@ -1,5 +1,4 @@
 use std::fs;
-use std::path::PathBuf;
 
 use serde_json::Value;
 
@@ -9,34 +8,12 @@ const CASES_WITH_NON_CORE_TAGS: &[&str] = &[
     "P76L", "UGM3", "Z67P", "Z9M4",
 ];
 
-fn corpus_paths() -> Vec<PathBuf> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/yaml-test-suite");
-    let mut directories = vec![root];
-    let mut inputs = Vec::new();
-
-    while let Some(directory) = directories.pop() {
-        for entry in fs::read_dir(directory).unwrap() {
-            let path = entry.unwrap().path();
-
-            if path.is_dir() {
-                directories.push(path);
-            } else if path.file_name().is_some_and(|name| name == "in.yaml") {
-                inputs.push(path);
-            }
-        }
-    }
-
-    inputs.sort();
-    assert_eq!(inputs.len(), 402);
-    inputs
-}
-
 #[test]
 fn yaml_test_suite_json_values() {
     let mut count = 0;
     let mut rejected = Vec::new();
 
-    for path in corpus_paths() {
+    for path in astral_yaml_dev::fixtures::suite_inputs() {
         let directory = path.parent().unwrap();
         let json_path = directory.join("in.json");
 
@@ -88,7 +65,7 @@ fn yaml_test_suite_values_round_trip() {
 
     let mut duplicate_keys = Vec::new();
 
-    for path in corpus_paths() {
+    for path in astral_yaml_dev::fixtures::suite_inputs() {
         let directory = path.parent().unwrap();
         if directory.join("error").exists() {
             continue;

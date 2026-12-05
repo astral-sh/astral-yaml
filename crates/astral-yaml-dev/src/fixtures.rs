@@ -1,4 +1,4 @@
-//! Pinned real-world inputs shared by parser and construction tests.
+//! YAML corpora shared by parser, construction, and editing tests.
 
 use std::fs;
 use std::path::PathBuf;
@@ -30,7 +30,50 @@ impl Fixture {
 
 #[must_use]
 pub fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/real-world")
+    directory("real-world")
+}
+
+fn directory(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures")
+        .join(name)
+}
+
+/// Find YAML files in a fixture directory. Pass "." to include every corpus.
+///
+/// # Panics
+/// Panics if a directory cannot be read.
+#[must_use]
+pub fn yaml_files(corpus: &str) -> Vec<PathBuf> {
+    let mut directories = vec![directory(corpus)];
+    let mut files = Vec::new();
+    while let Some(dir) = directories.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                directories.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|ext| ext == "yaml" || ext == "yml")
+            {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// Inputs from the pinned YAML test suite.
+///
+/// # Panics
+/// Panics if the checkout is incomplete.
+#[must_use]
+pub fn suite_inputs() -> Vec<PathBuf> {
+    let mut files = yaml_files("yaml-test-suite");
+    files.retain(|path| path.file_name().is_some_and(|name| name == "in.yaml"));
+    assert_eq!(files.len(), 402);
+    files
 }
 
 /// Loads the checked-in corpus manifest.
