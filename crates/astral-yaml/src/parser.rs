@@ -48,6 +48,7 @@ pub struct ParseOptions {
     pub max_depth: usize,
 
     /// Maximum number of nodes, comments, directives, BOMs, and end markers in a stream.
+    /// Relaxed parsing also counts each recorded under-indented flow continuation.
     pub max_nodes: usize,
 
     /// Maximum UTF-8 input length in bytes. The same limit applies separately to the
@@ -111,6 +112,7 @@ pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Stream<
         ),
         documents: Vec::new(),
         comments: Vec::new(),
+        under_indented: Vec::new(),
         anchors: HashMap::new(),
         tags: HashMap::new(),
         tag_bytes: Budget::new(options.max_input_bytes),
@@ -134,6 +136,7 @@ struct Parser<'source> {
     nodes: Vec<Node<'source>>,
     documents: Vec<Document<'source>>,
     comments: Vec<Comment<'source>>,
+    under_indented: Vec<usize>,
     anchors: HashMap<&'source str, NodeId>,
     tags: HashMap<&'source str, &'source str>,
     tag_bytes: Budget,
@@ -298,14 +301,19 @@ impl<'source> Parser<'source> {
             return Err(self.error("document marker inside flow collection"));
         }
 
-        if crossed_line
-            && !self.options.allow_under_indented_flow_nodes
-            && self.byte().is_some()
-            && signed(self.leading_spaces()) <= parent
-        {
-            return Err(self.error("flow continuation must be indented"));
+        if crossed_line && self.byte().is_some() && signed(self.leading_spaces()) <= parent {
+            self.under_indented("flow continuation must be indented")?;
         }
 
+        Ok(())
+    }
+
+    fn under_indented(&mut self, message: &'static str) -> Result<()> {
+        if !self.options.allow_under_indented_flow_nodes {
+            return Err(self.error(message));
+        }
+        self.reserve_element()?;
+        self.under_indented.push(self.pos);
         Ok(())
     }
 
@@ -522,6 +530,7 @@ impl<'source> Parser<'source> {
             nodes: self.nodes,
             documents: self.documents,
             comments: self.comments,
+            under_indented: self.under_indented,
             byte_order_marks: self.byte_order_marks,
             document_end_markers: self.document_end_markers,
         })
@@ -1583,7 +1592,7 @@ impl<'source> Parser<'source> {
                 Some(b'\r' | b'\n') => {
                     let save = self.pos;
                     let saved_line_start = self.line_start;
-                    let breaks = self.scalar_breaks(parent);
+                    let breaks = self.scalar_breaks(parent, None)?;
 
                     if self.document_boundary()
                         || self.byte() == Some(b'#')
@@ -1650,49 +1659,42 @@ impl<'source> Parser<'source> {
         }))
     }
 
-    /// Consume folded or escaped breaks, leaving a tab in the indentation for
-    /// the caller to treat as the end of a plain scalar or an invalid quoted line.
-    fn scalar_breaks(&mut self, parent: isize) -> usize {
+    /// Consume folded or escaped breaks. Only quoted continuations may
+    /// recover from insufficient indentation, including a tab on an empty line.
+    fn scalar_breaks(&mut self, parent: isize, quote: Option<u8>) -> Result<usize> {
         let mut breaks = 0;
         while self.newline() {
             breaks += 1;
             while self.byte() == Some(b' ') {
                 self.pos += 1;
             }
-            if self.byte() == Some(b'\t') {
-                if signed(self.column()) <= parent {
+            if signed(self.column()) <= parent && !matches!(self.byte(), None | Some(b'\r' | b'\n'))
+            {
+                if quote.is_some() {
+                    self.under_indented("invalid continuation of quoted scalar")?;
+                } else if self.byte() == Some(b'\t') {
                     break;
                 }
+            }
+            if self.byte() == Some(b'\t') {
                 self.spaces();
             }
         }
-        breaks
-    }
-
-    fn quoted_continuation(&self, parent: isize, quote: u8) -> Result<()> {
-        // A BOM inside a quoted scalar is content, not a document boundary.
-        if self.byte().is_none()
-            || self.marker("---")
-            || self.marker("...")
-            || signed(self.column()) <= parent
+        if breaks > 0
+            && let Some(quote) = quote
         {
-            return Err(self.error("invalid continuation of quoted scalar"));
+            // A BOM is legal inside a quoted scalar.
+            if self.byte().is_none() || self.marker("---") || self.marker("...") {
+                return Err(self.error("invalid continuation of quoted scalar"));
+            }
+            if quote == b'"' && matches!(self.rest().as_bytes(), [b'\\', b'\r' | b'\n', ..]) {
+                return Err(self.error("expected content before another escaped line break"));
+            }
         }
-
-        if quote == b'"' && matches!(self.rest().as_bytes(), [b'\\', b'\r' | b'\n', ..]) {
-            return Err(self.error("expected content before another escaped line break"));
-        }
-
-        Ok(())
+        Ok(breaks)
     }
 
     fn quoted(&mut self, parent: isize) -> Result<NodeKind<'source>> {
-        // A parent of -1 allows continuation at any column.
-        let parent = if self.options.allow_under_indented_flow_nodes {
-            -1
-        } else {
-            parent
-        };
         let start = self.pos;
         let quote = self.byte().unwrap_or(b'"');
         self.pos += 1;
@@ -1740,9 +1742,8 @@ impl<'source> Parser<'source> {
                     let text = output.get_or_insert_with(String::new);
                     text.push_str(&self.source[segment..self.pos]);
                     self.pos += 1;
-                    let breaks = self.scalar_breaks(parent);
+                    let breaks = self.scalar_breaks(parent, Some(quote))?;
                     if breaks > 0 {
-                        self.quoted_continuation(parent, quote)?;
                         text.extend(std::iter::repeat_n('\n', breaks - 1));
                     } else {
                         text.push(self.escape()?);
@@ -1753,8 +1754,7 @@ impl<'source> Parser<'source> {
                 Some(b'\r' | b'\n') => {
                     let text = output.get_or_insert_with(String::new);
                     text.push_str(self.source[segment..self.pos].trim_end_matches([' ', '\t']));
-                    let breaks = self.scalar_breaks(parent);
-                    self.quoted_continuation(parent, quote)?;
+                    let breaks = self.scalar_breaks(parent, Some(quote))?;
 
                     if breaks == 1 {
                         text.push(' ');

@@ -239,6 +239,7 @@ pub struct Stream<'source> {
     pub(crate) nodes: Vec<Node<'source>>,
     pub(crate) documents: Vec<Document<'source>>,
     pub(crate) comments: Vec<Comment<'source>>,
+    pub(crate) under_indented: Vec<usize>,
     pub(crate) byte_order_marks: Vec<Span>,
     pub(crate) document_end_markers: Vec<Span>,
 }
@@ -248,6 +249,14 @@ impl<'source> Stream<'source> {
     #[must_use]
     pub fn source(&self) -> &'source str {
         self.source
+    }
+
+    /// Byte offsets of under-indented flow continuations, in source order.
+    /// Strict parsing rejects these. Relaxed parsing records the first
+    /// offending byte on each line, including tabs in quoted indentation.
+    #[must_use]
+    pub fn under_indented_flow_offsets(&self) -> &[usize] {
+        &self.under_indented
     }
 
     /// Build a reusable map for spans from this stream.

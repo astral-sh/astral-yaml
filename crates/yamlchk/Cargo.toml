@@ -1,0 +1,21 @@
+[package]
+name = "yamlchk"
+description = "Check YAML 1.2 files"
+repository = "https://github.com/astral-sh/astral-yaml"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+annotate-snippets.workspace = true
+astral-yaml.workspace = true
+clap.workspace = true
+ignore.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

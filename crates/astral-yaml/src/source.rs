@@ -1,6 +1,38 @@
 use crate::{Error, Location, ParseOptions, Position, SourceMap, Span, Stream};
 use std::borrow::Cow;
 
+/// YAML text with LF line endings.
+#[derive(Debug)]
+pub struct Normalized<'a> {
+    /// Borrowed when the source already uses LF.
+    pub text: Cow<'a, str>,
+    /// The first replaced break, at its byte offset in both versions.
+    pub first_cr: Option<usize>,
+}
+
+/// Normalize YAML physical line breaks to LF. LF-only text is borrowed.
+///
+/// Parse the returned text to obtain spans relative to the normalized input.
+#[must_use]
+pub fn normalize_line_endings(source: &str) -> Normalized<'_> {
+    let Some((first, rest)) = source.split_once('\r') else {
+        return Normalized {
+            text: Cow::Borrowed(source),
+            first_cr: None,
+        };
+    };
+    let mut normalized = String::with_capacity(source.len());
+    normalized.push_str(first);
+    for segment in rest.split('\r') {
+        normalized.push('\n');
+        normalized.push_str(segment.strip_prefix('\n').unwrap_or(segment));
+    }
+    Normalized {
+        text: Cow::Owned(normalized),
+        first_cr: Some(first.len()),
+    }
+}
+
 /// An encoding recognized by YAML 1.2's byte-pattern detection rules.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Encoding {

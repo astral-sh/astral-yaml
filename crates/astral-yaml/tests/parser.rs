@@ -355,7 +355,7 @@ fn prefix_boms_and_multiple_restricted_quoted_characters() {
 // https://yaml.org/spec/1.2.2/#823-block-nodes
 #[test]
 fn under_indented_quoted_scalars_require_an_opt_in() {
-    let source = "with:\n  json: '{\n    \"key\": \"npm-remote\"\n  }'\n";
+    let source = "with:\n  json: '{\r\n    \"key\": \"npm-remote\"\r  }'\n";
     let error = parse(source).unwrap_err();
     insta::assert_snapshot!(diagnostic_snapshot(source, error), @r#"
       |
@@ -430,6 +430,44 @@ fn opted_in_flow_continuations_still_check_other_syntax(source: &str, expected: 
 #[test_case("key: |\n  first\nsecond\n"; "block scalar")]
 fn opt_in_only_relaxes_quoted_and_collection_continuation_indentation(source: &str) {
     assert!(parse_with_relaxed_flow_indentation(source).is_err());
+}
+
+#[test]
+fn relaxed_parse_records_each_offending_continuation() {
+    let text = "key: [\n'x\n\t\ny',\n z\n]\n";
+    let stream = parse_with_relaxed_flow_indentation(text).unwrap();
+    let map = stream.source_map();
+    let lines: Vec<_> = stream
+        .under_indented_flow_offsets()
+        .iter()
+        .map(|&at| map.position(at).unwrap().line)
+        .collect();
+    assert_eq!(lines, [2, 3, 4, 6]);
+    assert_eq!(
+        parse(text).unwrap_err().location.span.start(),
+        stream.under_indented_flow_offsets()[0]
+    );
+}
+
+#[test]
+fn under_indented_continuations_share_the_element_budget() {
+    let text = "- 'a\n\t\nb'\n";
+    let mut options = ParseOptions {
+        max_nodes: 2, // The sequence and its quoted scalar.
+        ..ParseOptions::default()
+    };
+    let error = parse_with_options(text, options).unwrap_err();
+    assert_eq!(error.message, "invalid continuation of quoted scalar");
+
+    // The tab on the otherwise empty line uses the one remaining element.
+    options.allow_under_indented_flow_nodes = true;
+    options.max_nodes = 3;
+    let error = parse_with_options(text, options).unwrap_err();
+    assert_eq!(error.message, "syntax element limit exceeded");
+    assert_eq!(error.location.span.slice(text), Some("b"));
+
+    options.max_nodes = 4;
+    assert!(parse_with_options(text, options).is_ok());
 }
 
 fn parse_with_relaxed_flow_indentation(source: &str) -> Result<Stream<'_>, Error> {

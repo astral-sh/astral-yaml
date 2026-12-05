@@ -22,8 +22,9 @@ The parser defaults to:
 
 - 64 MiB of UTF-8 input and a separate 64 MiB budget for expanded shorthand tags.
 - 64 levels of collection nesting.
-- 1,000,000 syntax elements: nodes, comments, directives, BOMs, and document end
-  markers.
+- 1,000,000 syntax elements, including nodes, comments, directives, BOMs, and
+  document end markers. Relaxed parsing also counts each recorded under-indented
+  flow continuation.
 
 Users may configure higher limits, subject to astral-yaml's upper limits.
 See the documentation for more information on those limits and how to

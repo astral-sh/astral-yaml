@@ -1,4 +1,5 @@
 use crate::{Encoding, Position, Span};
+use std::ops::Range;
 use std::sync::OnceLock;
 
 const CHECKPOINT_BYTES: usize = 1024;
@@ -56,6 +57,47 @@ impl<'source> SourceMap<'source> {
         })
     }
 
+    /// Select source lines for displaying a diagnostic, with up to
+    /// `before` and `after` lines around the span's endpoints.
+    ///
+    /// For a point at EOF, the excerpt omits trailing spaces, tabs, and line breaks.
+    /// Use [`Self::range`] for exact source text and coordinates.
+    ///
+    /// Returns `None` for spans outside the source or inside a UTF-8 character.
+    #[must_use]
+    pub fn excerpt(
+        &self,
+        span: Span,
+        before: usize,
+        after: usize,
+    ) -> Option<SourceExcerpt<'source>> {
+        span.slice(self.text)?;
+        let mut text = self.text;
+        let eof = span.is_empty() && span.start() == text.len();
+        let highlight = if eof {
+            text = text.trim_end_matches([' ', '\t', '\r', '\n']);
+            text.len()..text.len()
+        } else {
+            // Both positions within and just after CRLF denote the next column one.
+            let boundary =
+                |i| i + usize::from(text[..i].ends_with('\r') && text[i..].starts_with('\n'));
+            boundary(span.start())..boundary(span.end())
+        };
+
+        let start = line_breaks(&text[..highlight.start])
+            .rev()
+            .nth(before)
+            .unwrap_or(0);
+        let tail = &text[highlight.end..];
+        let end = highlight.end + line_breaks(tail).nth(after).unwrap_or(tail.len());
+        Some(SourceExcerpt {
+            text: &text[start..end],
+            first_line: self.position_at_boundary(start).line,
+            highlight: highlight.start - start..highlight.end - start,
+            eof,
+        })
+    }
+
     fn position_at_boundary(&self, offset: usize) -> Position {
         // Early positions need no index, even in a large source.
         if offset < CHECKPOINT_BYTES {
@@ -87,6 +129,26 @@ impl<'source> SourceMap<'source> {
         let after_cr = self.text.as_bytes()[..start].last() == Some(&b'\r');
         position.advance(&self.text[start..end], after_cr)
     }
+}
+
+// Byte offsets immediately after LF, CRLF, or bare CR.
+fn line_breaks(text: &str) -> impl DoubleEndedIterator<Item = usize> + '_ {
+    text.match_indices(['\r', '\n'])
+        .filter(|&(i, _)| !text[i..].starts_with("\r\n"))
+        .map(|(i, _)| i + 1)
+}
+
+/// Source lines and a highlight for displaying a diagnostic.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SourceExcerpt<'a> {
+    /// The selected lines in their original spelling.
+    pub text: &'a str,
+    /// One-based source line number of the first displayed line.
+    pub first_line: usize,
+    /// UTF-8 byte range relative to the display text.
+    pub highlight: Range<usize>,
+    /// Whether the original span was a point at the end of the input.
+    pub eof: bool,
 }
 
 /// A span resolved against the exact UTF-8 text it describes.
@@ -140,6 +202,49 @@ impl<'source> SourceRange<'source> {
 mod tests {
     use super::CHECKPOINT_BYTES;
     use crate::parse;
+
+    #[test]
+    fn excerpts_use_source_lines_and_relative_byte_offsets() {
+        let text = "zero\r\none\rtwo\né\r\nfour\nfive\n";
+        let map = super::SourceMap::new(text);
+        let offset = text.find('é').unwrap();
+        let span = crate::Span::new(offset, offset + 2).unwrap();
+        let excerpt = map.excerpt(span, 2, 1).unwrap();
+        insta::assert_debug_snapshot!(excerpt, @r#"
+        SourceExcerpt {
+            text: "one\rtwo\né\r\nfour\n",
+            first_line: 2,
+            highlight: 8..10,
+            eof: false,
+        }
+        "#);
+        assert!(
+            map.excerpt(crate::Span::new(offset, offset + 1).unwrap(), 0, 0)
+                .is_none()
+        );
+
+        let between = text.find('\n').unwrap();
+        let point = crate::Span::new(between, between).unwrap();
+        let excerpt = map.excerpt(point, 0, 0).unwrap();
+        assert_eq!(excerpt.first_line, map.position(between).unwrap().line);
+        assert_eq!(excerpt.highlight, 0..0);
+    }
+
+    #[test]
+    fn eof_excerpt_omits_trailing_blank_lines() {
+        let text = "items: [\r\n  é,\n\n  ";
+        let map = super::SourceMap::new(text);
+        let eof = crate::Span::new(text.len(), text.len()).unwrap();
+        insta::assert_debug_snapshot!(map.excerpt(eof, 1, 0).unwrap(), @r#"
+        SourceExcerpt {
+            text: "items: [\r\n  é,",
+            first_line: 1,
+            highlight: 15..15,
+            eof: true,
+        }
+        "#);
+        assert_eq!(map.range(eof).unwrap().positions().0.line, 4);
+    }
 
     #[test]
     fn checkpoints_preserve_utf8_boundaries_and_crlf() {
