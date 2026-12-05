@@ -1,6 +1,6 @@
 mod support;
 
-use astral_yaml::Source;
+use astral_yaml::{Encoding, Source};
 use astral_yaml_dev::{diagnostic_snapshot, span_snapshot};
 use astral_yaml_serde::{Spanned, from_document, from_str, from_stream, to_string};
 use serde::{Deserialize, Serialize, de};
@@ -420,18 +420,15 @@ fn document_offsets_and_encoded_sources_use_the_core_span_convention() {
       | ^^^^^ document 2
     ");
 
-    let bytes: Vec<u8> = "\u{feff}name: 'é🌍'"
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect();
+    let bytes = Encoding::Utf16Le.encode("\u{feff}name: 'é🌍'");
     let source = Source::from_bytes(&bytes).unwrap();
     let stream = source.parse().unwrap();
     let values: BTreeMap<String, Spanned<&str>> = from_stream(&stream).unwrap();
     let span = values["name"].span;
     assert_eq!(span.slice(source.text()), Some("'é🌍'"));
     let original = source.original_span(span).unwrap();
-    let expected: Vec<u8> = "'é🌍'".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    assert_eq!(original.slice_bytes(&bytes), Some(expected.as_slice()));
+    let expected = Encoding::Utf16Le.encode("'é🌍'");
+    assert_eq!(original.slice_bytes(&bytes), Some(expected.as_ref()));
     insta::assert_snapshot!(span_snapshot(source.text(), [("name (decoded UTF-16)", span)]), @"
       |
     1 | ﻿name: 'é🌍'

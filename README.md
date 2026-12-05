@@ -9,6 +9,7 @@ See each crate (or Python package) for its APIs:
 - [astral-yaml](./crates/astral-yaml/README.md): parsing, syntax, source spans, and comments
 - [astral-yaml-serde](./crates/astral-yaml-serde/README.md): serialization and deserialization
 - [astral-yaml-python](./crates/astral-yaml-python/README.md): Python bindings
+- [yamlchk](./crates/yamlchk/README.md) checks and formats YAML files
 
 See each or the following as well:
 

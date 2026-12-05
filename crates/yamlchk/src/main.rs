@@ -1,5 +1,6 @@
 mod diagnostic;
 mod rules;
+mod write;
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
@@ -12,12 +13,14 @@ use astral_yaml::{ParseOptions, Source};
 use clap::Parser;
 use diagnostic::{OutputFormat, report};
 use ignore::WalkBuilder;
-use rules::{Format, LineEndings, Rule};
 
 /// Check YAML 1.2 files.
 #[derive(Parser)]
 #[command(version)]
 struct Args {
+    /// Apply verified formatting edits in place.
+    #[arg(long)]
+    fix: bool,
     /// Maximum number of Unicode characters per line.
     #[arg(long, default_value = "88")]
     line_length: NonZeroUsize,
@@ -82,10 +85,11 @@ fn read_limited(reader: impl Read, limit: usize) -> io::Result<Vec<u8>> {
 }
 
 fn check(path: &Path, args: &Args) -> io::Result<bool> {
-    let bytes = read_limited(
-        fs::File::open(path)?,
-        ParseOptions::default().max_input_bytes,
-    )?;
+    let options = ParseOptions {
+        allow_under_indented_flow_nodes: true,
+        ..ParseOptions::default()
+    };
+    let bytes = read_limited(fs::File::open(path)?, options.max_input_bytes)?;
     let source = match Source::from_bytes(&bytes) {
         Ok(source) => source,
         Err(error) => {
@@ -94,12 +98,7 @@ fn check(path: &Path, args: &Args) -> io::Result<bool> {
         }
     };
     let limit = args.line_length.get();
-    let mut findings = Vec::new();
     let normalized = astral_yaml::normalize_line_endings(source.text());
-    let options = ParseOptions {
-        allow_under_indented_flow_nodes: true,
-        ..ParseOptions::default()
-    };
     let stream = match astral_yaml::parse_with_options(&normalized.text, options) {
         Ok(parsed) => parsed,
         Err(error) => {
@@ -108,21 +107,33 @@ fn check(path: &Path, args: &Args) -> io::Result<bool> {
             return Ok(true);
         }
     };
-    let formatted = astral_yaml_serde::edit::format_stream(&stream, limit);
-    if let Some(first) = normalized.first_cr {
-        LineEndings.check(first, &mut findings);
+    let diagnose = |input: &astral_yaml::Stream<'_>, first_cr, first_edit| {
+        let findings = rules::lint(input, limit, first_cr, first_edit);
+        report(path, input.source(), args.output_format, findings)
+    };
+
+    let layout = match astral_yaml_serde::edit::format_stream(&stream, limit) {
+        Ok(layout) => layout,
+        Err(error) => {
+            diagnose(&stream, normalized.first_cr, None)?;
+            return Err(io::Error::other(error));
+        }
+    };
+    let changed = layout.text != stream.source();
+    if args.fix && (changed || normalized.first_cr.is_some()) {
+        // A line-ending fix alone leaves all normalized offsets intact.
+        let fixed = if changed {
+            astral_yaml::parse(&layout.text).map_err(io::Error::other)?
+        } else {
+            stream
+        };
+        write::replace(path, &source, fixed.source())?;
+        return diagnose(&fixed, None, None);
     }
-    if let Ok(layout) = &formatted
-        && let Some(first) = layout.first_layout_edit
-    {
-        Format.check(first, &mut findings);
-    }
-    rules::lint(&stream, limit, &mut findings);
-    let failed = report(path, stream.source(), args.output_format, findings)?;
-    let candidate = formatted.map_err(io::Error::other)?.text;
-    if candidate != stream.source() {
+    let failed = diagnose(&stream, normalized.first_cr, layout.first_layout_edit)?;
+    if changed {
         let name = path.to_string_lossy();
-        let diff = similar::TextDiff::from_lines(stream.source(), candidate.as_ref());
+        let diff = similar::TextDiff::from_lines(normalized.text.as_ref(), layout.text.as_ref());
         write!(io::stdout(), "{}", diff.unified_diff().header(&name, &name))?;
     }
     Ok(failed)

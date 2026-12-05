@@ -49,6 +49,23 @@ pub enum Encoding {
 }
 
 impl Encoding {
+    /// Encode the supplied text, borrowing its bytes for UTF-8.
+    ///
+    /// To include a byte order mark, start the text with U+FEFF.
+    #[must_use]
+    pub fn encode(self, text: &str) -> Cow<'_, [u8]> {
+        let utf16 = text.encode_utf16();
+        let utf32 = text.chars().map(u32::from);
+        let bytes = match self {
+            Self::Utf8 => return Cow::Borrowed(text.as_bytes()),
+            Self::Utf16Be => utf16.flat_map(u16::to_be_bytes).collect(),
+            Self::Utf16Le => utf16.flat_map(u16::to_le_bytes).collect(),
+            Self::Utf32Be => utf32.flat_map(u32::to_be_bytes).collect(),
+            Self::Utf32Le => utf32.flat_map(u32::to_le_bytes).collect(),
+        };
+        Cow::Owned(bytes)
+    }
+
     fn detect(bytes: &[u8]) -> Self {
         match bytes {
             [0, 0, 0xfe, 0xff, ..] | [0, 0, 0, _, ..] => Self::Utf32Be,

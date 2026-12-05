@@ -10,7 +10,7 @@ pub(super) struct Finding {
     pub(super) message: Cow<'static, str>,
 }
 
-pub(super) trait Rule<Input> {
+trait Rule<Input> {
     const ID: &'static str;
     const SLUG: &'static str;
     const LEVEL: Level<'static> = Level::ERROR;
@@ -28,7 +28,7 @@ pub(super) trait Rule<Input> {
     }
 }
 
-pub(super) struct LineEndings;
+struct LineEndings;
 
 impl Rule<usize> for LineEndings {
     const ID: &'static str = "YC001";
@@ -133,7 +133,7 @@ impl Rule<&Stream<'_>> for MappingKeys {
     }
 }
 
-pub(super) struct Format;
+struct Format;
 
 impl Rule<Span> for Format {
     const ID: &'static str = "YC007";
@@ -144,10 +144,23 @@ impl Rule<Span> for Format {
     }
 }
 
-pub(super) fn lint(stream: &Stream<'_>, limit: usize, findings: &mut Vec<Finding>) {
-    FlowIndentation.check(stream, findings);
-    LineLength(limit).check(stream.source(), findings);
-    Compatibility.check(stream, findings);
-    UnusedAnchor.check(stream, findings);
-    MappingKeys.check(stream, findings);
+pub(super) fn lint(
+    stream: &Stream<'_>,
+    limit: usize,
+    first_cr: Option<usize>,
+    first_edit: Option<Span>,
+) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    if let Some(first) = first_cr {
+        LineEndings.check(first, &mut findings);
+    }
+    FlowIndentation.check(stream, &mut findings);
+    Compatibility.check(stream, &mut findings);
+    UnusedAnchor.check(stream, &mut findings);
+    LineLength(limit).check(stream.source(), &mut findings);
+    MappingKeys.check(stream, &mut findings);
+    if let Some(first) = first_edit {
+        Format.check(first, &mut findings);
+    }
+    findings
 }

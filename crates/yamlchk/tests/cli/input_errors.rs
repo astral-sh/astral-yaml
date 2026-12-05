@@ -41,3 +41,29 @@ fn invalid_utf8() {
     let fixture = Fixture::input([0xff]);
     insta::assert_snapshot!(fixture.run(&["input"], 1), @"input: invalid UTF-8 at bytes 0..1 (line 1, column 1)");
 }
+
+#[test]
+fn fix_preserves_crlf_on_parse_failure() {
+    let fixture = Fixture::input("[\r\n");
+    insta::assert_snapshot!(fixture.run(&["--fix", "input"], 1), @"input:2:1: unterminated flow sequence");
+    assert_eq!(fixture.bytes("input"), b"[\r\n");
+}
+
+#[test_case::test_case("key: [\r\na,\n}\n"; "malformed collection")]
+#[test_case::test_case("key: [first\nsecond]\n"; "plain scalar continuation")]
+fn syntax_errors_prevent_fixes(input: &str) {
+    let fixture = Fixture::input(input);
+    let error = fixture.run(&["--fix", "input"], 1);
+    assert!(!error.contains("YC"));
+    assert_eq!(fixture.text("input"), input);
+}
+
+#[test]
+fn parse_failure_does_not_prevent_fixes_in_other_files() {
+    let fixture = Fixture::new();
+    fixture.write("good.yml", "key: [ a,b ]");
+    fixture.write("bad.yaml", "[");
+    fixture.run(&["--fix", "."], 1);
+    assert_eq!(fixture.text("bad.yaml"), "[");
+    assert_eq!(fixture.text("good.yml"), "key: [a, b]\n");
+}
