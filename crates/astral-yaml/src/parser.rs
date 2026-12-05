@@ -369,13 +369,11 @@ impl<'source> Parser<'source> {
 
     #[inline]
     fn marker(&self, marker: &str) -> bool {
-        self.rest().starts_with(marker)
-            && self.column() == 0
-            && self
-                .source
-                .as_bytes()
-                .get(self.pos + marker.len())
-                .is_none_or(|b| is_space(*b))
+        marker_prefix(self.rest(), marker) && self.column() == 0
+    }
+
+    fn valid_implicit_key(&self, start: usize) -> bool {
+        self.line_start <= start && !exceeds_implicit_key_limit(&self.source[start..self.pos])
     }
 
     fn boundary(&self) -> bool {
@@ -1069,10 +1067,7 @@ impl<'source> Parser<'source> {
                 let key = self.inline(CollectionStyle::Block, signed(indent), depth + 1)?;
                 self.spaces();
 
-                let key_source = &self.source[before..self.pos];
-                if (key_source.len() > 1024 && key_source.chars().count() > 1024)
-                    || self.line_start > before
-                {
+                if !self.valid_implicit_key(before) {
                     return Err(self
                         .error("an implicit key must fit on one line of at most 1024 characters"));
                 }
@@ -1448,10 +1443,7 @@ impl<'source> Parser<'source> {
             self.flow_space(parent)?;
             if self.byte() == Some(b':') || explicit {
                 self.check_depth(self.deepest_node + 1)?;
-                if !explicit
-                    && (self.source[start..self.pos].contains(['\r', '\n'])
-                        || self.source[start..self.pos].chars().count() > 1024)
-                {
+                if !explicit && !self.valid_implicit_key(start) {
                     return Err(self.error("invalid implicit flow pair key"));
                 }
 
@@ -1951,6 +1943,29 @@ impl<'source> Parser<'source> {
 #[inline]
 pub(crate) fn plain_start(first: u8, followed_by_separator: bool) -> bool {
     !(b"@`|>!&*%{}[],\"'".contains(&first) || (b"-?:".contains(&first) && followed_by_separator))
+}
+
+/// Maximum number of source characters in a single-line implicit key.
+pub const IMPLICIT_KEY_LIMIT: usize = 1024;
+
+pub(crate) fn exceeds_implicit_key_limit(spelling: &str) -> bool {
+    spelling.len() > IMPLICIT_KEY_LIMIT && spelling.chars().count() > IMPLICIT_KEY_LIMIT
+}
+
+#[inline]
+fn marker_prefix(text: &str, marker: &str) -> bool {
+    text.starts_with(marker)
+        && text
+            .as_bytes()
+            .get(marker.len())
+            .copied()
+            .is_none_or(is_space)
+}
+
+/// Whether the spelling introduces a YAML document boundary at column zero.
+#[must_use]
+pub fn starts_document_marker(text: &str) -> bool {
+    marker_prefix(text, "---") || marker_prefix(text, "...")
 }
 
 pub(crate) fn is_space(b: u8) -> bool {

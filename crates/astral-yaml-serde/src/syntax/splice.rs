@@ -95,10 +95,9 @@ impl<'source> Boundary<'source> {
         end_marker: Option<Span>,
     ) -> Self {
         let erased = (erase_root && !body.is_empty()).then(|| {
-            let prefix = &source[body.start() - line.column(body.start())..body.start()];
-            if prefix.bytes().all(|byte| matches!(byte, b' ' | b'\t')) {
+            if line.own_line(body.start()) {
                 RootLine::Standalone {
-                    start: body.start() - prefix.len(),
+                    start: body.start() - line.column(body.start()),
                 }
             } else {
                 RootLine::Shared

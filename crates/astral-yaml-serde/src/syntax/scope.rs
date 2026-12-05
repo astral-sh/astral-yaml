@@ -10,13 +10,46 @@ use super::splice::Start;
 use super::view::Syntax;
 use super::{Comment, CommentPosition, Node, NodeKind};
 use astral_yaml::comments::CommentPlacement;
-use astral_yaml::{CollectionStyle, NodeId, ScalarStyle, Span};
+use astral_yaml::{CollectionStyle, NodeId, ScalarStyle, Span, Stream};
 
 #[derive(Clone, Copy, Debug)]
 enum KeySeparator {
     Missing,
     Separated,
     Adjacent,
+}
+
+/// Constraints imposed by the original mapping indicators on a replacement key.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct KeySyntax {
+    separator: KeySeparator,
+    length_limited: bool,
+}
+
+pub(super) fn key_syntax(stream: &Stream<'_>) -> Vec<Option<KeySyntax>> {
+    let mut keys = Vec::new();
+    for node in stream.nodes() {
+        let astral_yaml::NodeKind::Mapping { entries, .. } = &node.kind else {
+            continue;
+        };
+        if !entries.is_empty() && keys.is_empty() {
+            keys.resize(stream.nodes().len(), None);
+        }
+        let braced = node.has_flow_delimiters();
+        for entry in entries {
+            let value = stream.nodes()[entry.value.index()].span;
+            let separator = match entry.colon(stream) {
+                None => KeySeparator::Missing,
+                Some(at) if !value.is_empty() && value.start() == at + 1 => KeySeparator::Adjacent,
+                Some(_) => KeySeparator::Separated,
+            };
+            keys[entry.key.index()] = Some(KeySyntax {
+                separator,
+                length_limited: !braced && !entry.is_explicit_key(stream),
+            });
+        }
+    }
+    keys
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -34,8 +67,7 @@ enum Role {
     },
     Key {
         mapping: NodeId,
-        separator: KeySeparator,
-        length_limited: bool,
+        syntax: KeySyntax,
     },
     Value {
         mapping: NodeId,
@@ -207,22 +239,14 @@ impl<'plan> Scopes<'plan> {
                     );
                 }
                 NodeKind::Mapping { entries, .. } => {
-                    let mut entry_start = original.contents[id.index()].start();
                     for &(key, value) in entries {
-                        // Only an implicit block or compact-pair key starts at the
-                        // next token. Other keys follow a brace, comma, or '?'.
-                        let length_limited =
-                            astral_yaml::comments::skip_trivia(&original.text, entry_start)
-                                == original.nodes[key.index()].span.start();
-                        entry_start = original.nodes[value.index()].span.end();
-                        let separator = key_separator(original, key);
-                        let header = value_header(original, id, value, separator, lines);
+                        let syntax = original.keys[key.index()].expect("parsed mapping key");
+                        let header = value_header(original, id, value, syntax.separator, lines);
                         pending.push((
                             key,
                             Role::Key {
                                 mapping: id,
-                                separator,
-                                length_limited,
+                                syntax,
                             },
                             enclosing,
                             flow,
@@ -328,20 +352,21 @@ impl<'plan> Scopes<'plan> {
             return false;
         }
         match slot.role {
-            Role::Key {
-                separator,
-                length_limited,
-                ..
-            } => {
+            Role::Key { syntax, .. } => {
                 // Block keys and compact flow-pair keys count the separation
                 // before ':' toward their 1024-character limit.
-                let padding = length_limited.then(|| {
+                let padding = syntax.length_limited.then(|| {
                     let suffix = &self.original.text[old.span.end()..];
                     suffix.len() - suffix.trim_start_matches([' ', '\t']).len()
                 });
                 let form = emit::key_form(new, slot.flow, padding);
+                if form == KeyForm::NeedsAdjacentColon
+                    && !self.original.text[old.span.end()..].starts_with(':')
+                {
+                    return false;
+                }
                 form != KeyForm::Explicit
-                    && match separator {
+                    && match syntax.separator {
                         KeySeparator::Missing => !emit::omitted(new),
                         KeySeparator::Separated => true,
                         KeySeparator::Adjacent => form == KeyForm::Quoted,
@@ -393,25 +418,12 @@ impl<'plan> Scopes<'plan> {
         }
         let indent = self.indent(id, line, start);
         Start::Node(match slot.role {
-            Role::Key { length_limited, .. } if length_limited || slot.flow => {
+            Role::Key { syntax, .. } if syntax.length_limited || slot.flow => {
                 Context::key(indent, slot.flow)
             }
             Role::Document => Context::value(indent, slot.flow, 0),
             _ => Context::value(indent, slot.flow, indent),
         })
-    }
-}
-
-fn key_separator(original: &Source, key: NodeId) -> KeySeparator {
-    let at =
-        astral_yaml::comments::skip_trivia(&original.text, original.nodes[key.index()].span.end());
-    let Some(suffix) = original.text[at..].strip_prefix(':') else {
-        return KeySeparator::Missing;
-    };
-    if suffix.starts_with(|c: char| !c.is_ascii_whitespace() && !matches!(c, ',' | ']' | '}')) {
-        KeySeparator::Adjacent
-    } else {
-        KeySeparator::Separated
     }
 }
 

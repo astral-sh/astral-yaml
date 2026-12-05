@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::ops::ControlFlow::{self, Break, Continue};
 use std::ops::Range;
 
+const DEFAULT_WORK_LIMIT: usize = 1_000_000;
 const WORK_LIMIT_EXCEEDED: &str = "deserialization resource limit exceeded";
 
 /// A comment's placement relative to the node that owns it.
@@ -46,7 +47,7 @@ impl<'source> CommentIndex<'source> {
     /// # Errors
     /// Returns an error if `document` is out of bounds or the work limit is exceeded.
     pub fn new(stream: &Stream<'source>, document: usize) -> Result<Self, Error> {
-        Self::with_work_budget(stream, document, &Budget::new(1_000_000))
+        Self::with_work_budget(stream, document, &Budget::new(DEFAULT_WORK_LIMIT))
     }
 
     /// Build a comment index using the remaining work allowance in a cell.
@@ -76,9 +77,80 @@ impl<'source> CommentIndex<'source> {
         document: usize,
         budget: &Budget,
     ) -> Result<Self, Error> {
-        Self::build(stream, document, budget).map_err(|error| error.with_source(stream.source()))
+        let attached = Attachments::build(stream, document, budget)
+            .map_err(|error| error.with_source(stream.source()))?;
+        Ok(Self::index(attached))
     }
 
+    fn index(Attachments { nodes, mut owned }: Attachments<'source>) -> Self {
+        if owned.is_empty() {
+            return Self::default();
+        }
+        owned.sort_by_key(|&(owner, _)| owner);
+
+        // Preorder makes each subtree a contiguous interval. Store comments by owner
+        // here. A wrapper sorts its subtree's comments into source order.
+        let mut offsets = Vec::with_capacity(nodes.len() + 1);
+        // Nodes without direct comments start at the next owner's offset.
+        for (offset, &(owner, _)) in owned.iter().enumerate() {
+            offsets.resize(owner + 1, offset);
+        }
+        offsets.resize(nodes.len() + 1, owned.len());
+        let ranges = nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| (node.id, offsets[index]..offsets[node.end]))
+            .filter(|(_, range)| !range.is_empty())
+            .collect();
+
+        let owners = owned.iter().map(|(owner, _)| nodes[*owner].id).collect();
+
+        Self {
+            ranges,
+            owners,
+            comments: owned.into_iter().map(|(_, comment)| comment).collect(),
+        }
+    }
+
+    /// Return comments owned by `id` and its descendants, grouped by owner.
+    /// This grouping does not preserve source order across different owners.
+    #[must_use]
+    pub fn subtree(&self, id: NodeId) -> &[AttachedComment<'source>] {
+        self.ranges
+            .get(&id)
+            .map_or(&[], |range| &self.comments[range.clone()])
+    }
+
+    /// Iterate over comments and their owning node IDs, visiting each comment once.
+    pub fn direct(&self) -> impl Iterator<Item = (NodeId, &AttachedComment<'source>)> {
+        self.owners.iter().copied().zip(&self.comments)
+    }
+}
+
+/// Assign comments to their direct owners in source order.
+/// Use [`CommentIndex`] to look up all comments in a subtree.
+///
+/// # Errors
+/// Returns an error if the document is out of bounds or the work limit is exceeded.
+pub fn attach<'source>(
+    stream: &Stream<'source>,
+    document: usize,
+) -> Result<impl Iterator<Item = (NodeId, AttachedComment<'source>)> + use<'source>, Error> {
+    let Attachments { nodes, owned } =
+        Attachments::build(stream, document, &Budget::new(DEFAULT_WORK_LIMIT))
+            .map_err(|error| error.with_source(stream.source()))?;
+    Ok(owned
+        .into_iter()
+        .map(move |(owner, comment)| (nodes[owner].id, comment)))
+}
+
+#[derive(Default)]
+struct Attachments<'source> {
+    nodes: Vec<Node>,
+    owned: Vec<(usize, AttachedComment<'source>)>,
+}
+
+impl<'source> Attachments<'source> {
     fn build(stream: &Stream<'source>, document: usize, budget: &Budget) -> Result<Self, Error> {
         let doc = stream
             .documents()
@@ -125,7 +197,7 @@ impl<'source> CommentIndex<'source> {
         marker_lines.extend(ends.iter().map(|span| tree.lines.line(span.start())));
         marker_lines.sort_unstable();
 
-        let mut owned: Vec<_> = comments
+        let owned = comments
             .iter()
             .map(|comment| {
                 let (owner, placement) = tree.owner(comment, doc, &marker_lines)?;
@@ -139,57 +211,10 @@ impl<'source> CommentIndex<'source> {
                 ))
             })
             .collect::<Result<_, Error>>()?;
-        owned.sort_by_key(|(owner, comment)| (*owner, comment.comment.span.start()));
-
-        // Preorder makes each subtree a contiguous interval. Store comments by owner
-        // here. A wrapper sorts its subtree's comments into source order.
-        let mut offsets = Vec::with_capacity(tree.nodes.len() + 1);
-        let mut comment_index = 0;
-
-        for node_index in 0..tree.nodes.len() {
-            offsets.push(comment_index);
-
-            while owned
-                .get(comment_index)
-                .is_some_and(|(owner, _)| *owner == node_index)
-            {
-                comment_index += 1;
-            }
-        }
-
-        offsets.push(comment_index);
-        let ranges = tree
-            .nodes
-            .iter()
-            .enumerate()
-            .map(|(index, node)| (node.id, offsets[index]..offsets[node.end]))
-            .filter(|(_, range)| !range.is_empty())
-            .collect();
-
-        let owners = owned
-            .iter()
-            .map(|(owner, _)| tree.nodes[*owner].id)
-            .collect();
-
         Ok(Self {
-            ranges,
-            owners,
-            comments: owned.into_iter().map(|(_, comment)| comment).collect(),
+            nodes: tree.nodes,
+            owned,
         })
-    }
-
-    /// Return comments owned by `id` and its descendants, grouped by owner.
-    /// This grouping does not preserve source order across different owners.
-    #[must_use]
-    pub fn subtree(&self, id: NodeId) -> &[AttachedComment<'source>] {
-        self.ranges
-            .get(&id)
-            .map_or(&[], |range| &self.comments[range.clone()])
-    }
-
-    /// Iterate over comments and their owning node IDs, visiting each comment once.
-    pub fn direct(&self) -> impl Iterator<Item = (NodeId, &AttachedComment<'source>)> {
-        self.owners.iter().copied().zip(&self.comments)
     }
 }
 
@@ -249,17 +274,6 @@ impl Tree<'_, '_> {
         });
 
         let source = self.source;
-        let collection_start = || {
-            let properties_end = node
-                .anchor
-                .iter()
-                .chain(node.tag.iter())
-                .map(|property| property.span.end())
-                .max()
-                .unwrap_or(node.span.start());
-            skip_trivia(source, properties_end)
-        };
-
         let collection = match &node.kind {
             NodeKind::Mapping { entries, style } => {
                 // Reserve the parent's slots before appending any child slots.
@@ -277,17 +291,11 @@ impl Tree<'_, '_> {
                         *value_span = Span { start: at, end: at };
                     }
                     let end = entry.span.end().max(value_span.end());
-                    // Nested explicit keys can end at the same byte. Each entry
-                    // owns only the separation up to its own value indicator.
-                    let entry_source = &source[..entry.span.end()];
-                    let separator = skip_trivia(entry_source, self.nodes[key].span.end());
-                    let colon = (entry_source.as_bytes().get(separator) == Some(&b':'))
-                        .then_some(separator);
                     self.slots[slots.start + offset] = Slot {
                         start: entry.span.start(),
                         end,
                         key: Some(key),
-                        colon,
+                        colon: entry.colon(stream),
                         value,
                     };
                 }
@@ -299,13 +307,13 @@ impl Tree<'_, '_> {
                 }
 
                 Some(Collection {
-                    start: collection_start(),
+                    start: node.content_span(source).start(),
                     flow: *style == CollectionStyle::Flow,
                     slots,
                 })
             }
             NodeKind::Sequence { items, style } => {
-                let start = collection_start();
+                let start = node.content_span(source).start();
                 let slots = self.reserve_slots(items.len(), 1, node.span)?;
                 let mut previous_end = start;
 
@@ -488,6 +496,17 @@ pub fn skip_trivia(source: &str, mut at: usize) -> usize {
     at
 }
 
+/// Horizontal separation before the first token or comment on a line.
+/// The range starts after any byte order marks and includes spaces and tabs.
+#[must_use]
+pub fn line_prefix(line: &str) -> Span {
+    let text = line.trim_start_matches('\u{feff}');
+    Span {
+        start: line.len() - text.len(),
+        end: line.len() - text.trim_start_matches([' ', '\t']).len(),
+    }
+}
+
 struct Line {
     start: usize,
     column: usize,
@@ -516,15 +535,11 @@ impl Lines {
             budget.charge_at(1, Span { start, end: start }, WORK_LIMIT_EXCEEDED)?;
             let end = start
                 + memchr::memchr2(b'\r', b'\n', &bytes[start..]).unwrap_or(bytes.len() - start);
-            let column_start = end - source[start..end].trim_start_matches('\u{feff}').len();
-            let content = column_start
-                + bytes[column_start..end]
-                    .iter()
-                    .take_while(|b| matches!(b, b' ' | b'\t'))
-                    .count();
+            let prefix = line_prefix(&source[start..end]);
+            let content = start + prefix.end();
             result.lines.push(Line {
                 start,
-                column: column_start,
+                column: start + prefix.start(),
                 content,
                 blanks,
             });

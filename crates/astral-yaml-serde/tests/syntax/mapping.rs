@@ -5,6 +5,36 @@ use crate::syntax::DocumentSyntax;
 use astral_yaml::{CollectionStyle, ParseOptions, ScalarStyle};
 use astral_yaml_dev::indoc;
 
+// https://yaml.org/spec/1.2.2/#733-plain-style
+// https://yaml.org/spec/1.2.2/#912-document-markers
+#[test_case("'---' : v", "---: v"; "document start")]
+#[test_case("'...'\t: v", "...: v"; "document end")]
+#[test_case("'a:' : v", "a:: v"; "trailing colon")]
+#[test_case("'-' : v", "-: v"; "sequence indicator")]
+#[test_case("'?' : v", "?: v"; "key indicator")]
+#[test_case("{'a:' : v}", "{a:: v}"; "padded flow key")]
+#[test_case("{'a:':v}", "{a:: v}"; "adjacent flow value")]
+#[test_case("{'a:'}", "{a:: }"; "omitted flow value")]
+#[test_case("['a:' : v]", "[{a:: v}]"; "compact pair")]
+#[test_case("'ordinary'  : v", "ordinary  : v"; "keep harmless padding")]
+fn plain_key_with_retained_separator(source: &str, expected: &str) {
+    let mut document = DocumentSyntax::parse(source).unwrap();
+    document
+        .edit(|root| {
+            let mapping = if source.starts_with('[') {
+                root.item(0)?
+            } else {
+                root
+            };
+            mapping
+                .into_mapping()?
+                .key_at(0)?
+                .set_scalar_style(ScalarStyle::Plain)
+        })
+        .unwrap();
+    assert_eq!(document.source(), expected);
+}
+
 #[test_case("", "[]")]
 #[test_case("  ", r#"["new"]"#)]
 fn bom_preserves_indentless_sequence_columns(indent: &str, replacement: &str) {

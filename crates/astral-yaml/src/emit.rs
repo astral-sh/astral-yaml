@@ -4,6 +4,9 @@ mod flow;
 mod layout;
 mod policy;
 
+use crate::parser::exceeds_implicit_key_limit;
+pub use crate::parser::{IMPLICIT_KEY_LIMIT, starts_document_marker};
+pub use crate::source::requires_bom;
 pub use flow::{FlowWrite, LimitedWriter};
 pub use layout::{Collection, Layout, Position, separate};
 pub use policy::{ListIndentation, QuotingStyle, SerializationPolicy};
@@ -63,9 +66,8 @@ pub fn plain_block_string_key(value: &str) -> bool {
     {
         return false;
     }
-    if (value.starts_with("---") || value.starts_with("..."))
-        && bytes.get(3).copied().is_some_and(is_space)
-    {
+    // A bare "---" or "..." here is followed by the mapping separator.
+    if bytes.len() > 3 && starts_document_marker(value) {
         return false;
     }
     // An explicit key ends at a line break instead of the mapping separator.
@@ -78,12 +80,6 @@ pub fn plain_block_string_key(value: &str) -> bool {
         && !bytes.windows(2).any(|pair| {
             (pair[0] == b':' && is_space(pair[1])) || (is_space(pair[0]) && pair[1] == b'#')
         })
-}
-
-const IMPLICIT_KEY_LIMIT: usize = 1024;
-
-fn exceeds_implicit_key_limit(spelling: &str) -> bool {
-    spelling.len() > IMPLICIT_KEY_LIMIT && spelling.chars().count() > IMPLICIT_KEY_LIMIT
 }
 
 /// Write a double-quoted scalar, escaping characters that cannot appear literally.
