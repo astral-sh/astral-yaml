@@ -1,19 +1,91 @@
 use super::*;
 
+fn relaxed_options() -> ParseOptions {
+    ParseOptions {
+        allow_under_indented_flow_nodes: true,
+        ..ParseOptions::default()
+    }
+}
+
 #[test]
 fn layout_preserves_scalar_content() {
     let input = "root:  \n    -   key:   [ a,'b,c' ] # note  \n        text: |-\n          keep  ";
-    let output = format_stream(&astral_yaml::parse(input).unwrap())
+    let output = format_stream(&astral_yaml::parse(input).unwrap(), 88)
         .unwrap()
         .text;
     insta::assert_debug_snapshot!(output, @r#""root:\n  - key: [a, 'b,c'] # note\n    text: |-\n      keep  \n""#);
 }
 
 #[test]
+fn wrap_nested_collections() {
+    let stream = astral_yaml::parse("key: [abc, {a: 1,b: 2}, # note\n  def]\n").unwrap();
+    insta::assert_snapshot!(format_stream(&stream, 15).unwrap().text, @"
+        key: [
+            abc,
+            {
+              a: 1,
+              b: 2
+            }, # note
+            def
+          ]
+        ");
+}
+
+#[test_case::test_case("[[abc, def], # abc\nx]\n", 13; "comma and comment")]
+#[test_case::test_case("{[abc, def]: value}\n", 13; "scalar value")]
+#[test_case::test_case("{[abc, def]: [a, b]}\n", 14; "opening delimiter")]
+#[test_case::test_case("{[abc, def]: []}\n", 15; "empty collection")]
+#[test_case::test_case("{[abc, def]: 'abc\ndef'}\n", 16; "multiline value")]
+fn wrap_accounts_for_the_rest_of_the_line(input: &str, limit: usize) {
+    let stream = astral_yaml::parse(input).unwrap();
+    let output = format_stream(&stream, limit).unwrap().text;
+    assert!(
+        output.lines().all(|line| line.chars().count() <= limit),
+        "{output}"
+    );
+}
+
+#[test]
+fn multiline_value_counts_only_through_first_break() {
+    let stream = astral_yaml::parse("{[abc, def]: 'abc\n  def'}\n").unwrap();
+    insta::assert_snapshot!(format_stream(&stream, 18).unwrap().text, @"
+        {
+          [abc, def]: 'abc
+          def'
+        }
+        ");
+}
+
+#[test]
+fn width_boundary() {
+    let stream = astral_yaml::parse("[é,\n  b]\n").unwrap();
+    insta::assert_snapshot!(format_stream(&stream, 6).unwrap().text, @"[é, b]");
+    insta::assert_snapshot!(format_stream(&stream, 5).unwrap().text, @"
+        [
+          é,
+          b
+        ]
+        ");
+}
+
+#[test]
+fn wrap_uses_the_edited_column() {
+    let stream = astral_yaml::parse("é:    &k [a,b]\n").unwrap();
+    // The prefix crosses an edited gap and an untouched anchor.
+    insta::assert_snapshot!(layout(&stream, 64, 12).unwrap().text, @"é: &k [a, b]");
+    insta::assert_snapshot!(layout(&stream, 64, 11).unwrap().text, @"
+    é: &k [
+        a,
+        b
+      ]
+    ");
+}
+
+#[test]
 fn long_implicit_key() {
     let input = format!("[{},b]: value\n", "a".repeat(1020));
     assert_eq!(
-        format_stream(&astral_yaml::parse(&input).unwrap())
+        format_stream(&astral_yaml::parse(&input).unwrap(), 88)
             .unwrap()
             .text,
         input
@@ -21,17 +93,19 @@ fn long_implicit_key() {
 }
 
 #[test]
-fn implicit_key() {
-    let stream = astral_yaml::parse("[a,b]: value\n").unwrap();
-    insta::assert_snapshot!(format_stream(&stream).unwrap().text, @"[a, b]: value");
+fn implicit_key_stays_flat_while_its_value_wraps() {
+    let stream = astral_yaml::parse("[a,b]: [c,d]\n").unwrap();
+    insta::assert_snapshot!(format_stream(&stream, 5).unwrap().text, @"
+    [a, b]: [
+        c,
+        d
+      ]
+    ");
 }
 
 #[test]
 fn corpus() {
-    let options = ParseOptions {
-        allow_under_indented_flow_nodes: true,
-        ..Default::default()
-    };
+    let options = relaxed_options();
 
     for path in astral_yaml_dev::fixtures::yaml_files(".") {
         let bytes = std::fs::read(&path).unwrap();
@@ -40,12 +114,17 @@ fn corpus() {
             continue;
         };
         let name = path.to_string_lossy();
-        let output = format_stream(&stream).expect(&name).text;
-        let parsed = astral_yaml::parse(&output).unwrap();
-        assert!(
-            matches!(format_stream(&parsed).unwrap().text, Cow::Borrowed(_)),
-            "{name}"
-        );
+        for limit in [12, 88] {
+            let output = format_stream(&stream, limit).expect(&name).text;
+            let parsed = astral_yaml::parse(&output).unwrap();
+            assert!(
+                matches!(
+                    format_stream(&parsed, limit).unwrap().text,
+                    Cow::Borrowed(_)
+                ),
+                "{name}"
+            );
+        }
     }
 }
 
@@ -53,16 +132,13 @@ fn corpus() {
 fn format_after_edit() {
     let mut doc = crate::EditableYaml::parse("value:  [\"\\x61\",old]\n").unwrap();
     doc.set_at(crate::edit_path!["value", 1], "new").unwrap();
-    insta::assert_snapshot!(doc.syntax().formatted_yaml().unwrap(), @r#"value: ["\x61", new]"#);
+    insta::assert_snapshot!(doc.syntax().formatted_yaml(88).unwrap(), @r#"value: ["\x61", new]"#);
 }
 
 // Even when parsing the input was permissive, a changed candidate must
 // parse strictly and survive verification before the next pass.
 fn reject_candidate(input: &str, candidate: &str) -> Error {
-    let options = ParseOptions {
-        allow_under_indented_flow_nodes: true,
-        ..ParseOptions::default()
-    };
+    let options = relaxed_options();
     let stream = astral_yaml::parse_with_options(input, options).unwrap();
     stabilize(&stream, options, |_| Ok(replacement(candidate.to_owned()))).unwrap_err()
 }
@@ -134,7 +210,7 @@ fn nonconverging_edits() {
 #[test_case::test_case("  a: |2\n    content\n   # c\n", "a: |2\n  content\n # c\n"; "trailing comment")]
 fn preserves_syntax(input: &str, expected: &str) {
     assert_eq!(
-        format_stream(&astral_yaml::parse(input).unwrap())
+        format_stream(&astral_yaml::parse(input).unwrap(), 88)
             .unwrap()
             .text,
         expected
@@ -147,7 +223,7 @@ fn count_unicode_characters_in_keys() {
     let input = format!("[{key},b]: c\n");
     let stream = astral_yaml::parse(&input).unwrap();
     assert_eq!(
-        format_stream(&stream).unwrap().text,
+        format_stream(&stream, 88).unwrap().text,
         format!("[{key}, b]: c\n")
     );
 }
@@ -161,9 +237,49 @@ fn document_limits(input: &str) {
     };
     let document = crate::syntax::DocumentSyntax::parse_with_options(input, options).unwrap();
     assert_eq!(
-        document.formatted_yaml().unwrap_err().message,
+        document.formatted_yaml(88).unwrap_err().message,
         "emitted YAML exceeds input byte limit"
     );
+}
+
+#[test]
+fn quoted_continuation_uses_the_innermost_flow_indent() {
+    let stream = astral_yaml::parse_with_options("k: {v: ['a\nb']}\n", relaxed_options()).unwrap();
+    insta::assert_snapshot!(format_stream(&stream, 88).unwrap().text, @"
+    k: {
+        v: [
+          'a
+            b'
+        ]
+      }
+    ");
+}
+
+#[test]
+fn flow_comment_remains_detached() {
+    let stream = astral_yaml::parse("items: [\n  # note\n\n  a, b]\n").unwrap();
+    insta::assert_snapshot!(format_stream(&stream, 20).unwrap().text, @"
+    items: [
+        # note
+
+        a,
+        b
+      ]
+    ");
+}
+
+// https://yaml.org/spec/1.2.2/#742-flow-mappings
+#[test]
+fn flow_mapping_keys_can_wrap() {
+    let stream = astral_yaml::parse("{[abc,def]: value}\n").unwrap();
+    insta::assert_snapshot!(format_stream(&stream, 10).unwrap().text, @"
+    {
+      [
+        abc,
+        def
+      ]: value
+    }
+    ");
 }
 
 fn replacement(output: String) -> Formatted<'static> {
@@ -175,14 +291,7 @@ fn replacement(output: String) -> Formatted<'static> {
 
 #[test]
 fn unchanged_relaxed_source_is_not_a_successful_fix() {
-    let stream = astral_yaml::parse_with_options(
-        "a: [\nb]\n",
-        ParseOptions {
-            allow_under_indented_flow_nodes: true,
-            ..ParseOptions::default()
-        },
-    )
-    .unwrap();
+    let stream = astral_yaml::parse_with_options("a: [\nb]\n", relaxed_options()).unwrap();
     let error = stabilize(&stream, ParseOptions::default(), |input| {
         Ok(Formatted {
             text: Cow::Borrowed(input.source()),

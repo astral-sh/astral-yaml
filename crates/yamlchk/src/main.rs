@@ -108,7 +108,7 @@ fn check(path: &Path, args: &Args) -> io::Result<bool> {
             return Ok(true);
         }
     };
-    let formatted = astral_yaml_serde::edit::format_stream(&stream);
+    let formatted = astral_yaml_serde::edit::format_stream(&stream, limit);
     if let Some(first) = normalized.first_cr {
         LineEndings.check(first, &mut findings);
     }

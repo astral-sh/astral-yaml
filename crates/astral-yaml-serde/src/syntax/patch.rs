@@ -21,6 +21,17 @@ impl<'a> Patches<'a> {
         }
     }
 
+    /// Column at a source offset after the last edit. The current line can
+    /// straddle the assembled output and the source we have yet to copy.
+    pub(super) fn column(&self, at: usize) -> usize {
+        self.source[self.end..at]
+            .chars()
+            .rev()
+            .chain(self.output.as_ref().chars().rev())
+            .take_while(|&ch| ch != '\n')
+            .count()
+    }
+
     /// Copy the untouched prefix and replace the next range. Ranges must be
     /// disjoint, in source order, and on UTF-8 boundaries.
     pub(super) fn replace(&mut self, span: Span, text: &str) -> Result<(), &'static str> {
