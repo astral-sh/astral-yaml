@@ -1519,6 +1519,7 @@ version = "0.0.8"
 dependencies = [
  "annotate-snippets",
  "astral-yaml",
+ "astral-yaml-serde",
  "clap",
  "ignore",
  "insta",

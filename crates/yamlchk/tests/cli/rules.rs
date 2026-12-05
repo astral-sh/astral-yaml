@@ -84,3 +84,29 @@ fn findings() {
 fn clean_file() {
     assert_eq!(Fixture::input("ok\n").run(&["input"], 0), "");
 }
+
+#[test]
+fn duplicate_keys() {
+    let fixture = Fixture::input("{1: a, 01: b, '1': c}\n---\nx: a\nx: b\n");
+    insta::assert_snapshot!(fixture.run(&["--output-format", "pretty", "input"], 1), @"
+    error[YC006]: duplicate mapping key (mapping-keys)
+     --> input:1:8
+      |
+    1 | {1: a, 01: b, '1': c}
+      |        ^^
+    2 | ---
+    3 | x: a
+      |
+    error[YC006]: duplicate mapping key (mapping-keys)
+     --> input:4:1
+      |
+    2 | ---
+    3 | x: a
+    4 | x: b
+      | ^
+    ");
+    insta::assert_snapshot!(fixture.run(&["input"], 1), @"
+    input:1:8: YC006 duplicate mapping key (mapping-keys)
+    input:4:1: YC006 duplicate mapping key (mapping-keys)
+    ");
+}

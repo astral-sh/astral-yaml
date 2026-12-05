@@ -113,9 +113,30 @@ impl Rule<&str> for LineLength {
     }
 }
 
+struct MappingKeys;
+
+impl Rule<&Stream<'_>> for MappingKeys {
+    const ID: &'static str = "YC006";
+    const SLUG: &'static str = "mapping-keys";
+
+    fn check(self, stream: &Stream<'_>, findings: &mut Vec<Finding>) {
+        let scan = astral_yaml_serde::mapping_key_errors(stream);
+        for error in scan.findings {
+            findings.push(Self::finding(error.span, error.message));
+        }
+        if let Some(error) = scan.incomplete {
+            findings.push(Self::finding(
+                error.span,
+                format!("{} before all keys were checked", error.message),
+            ));
+        }
+    }
+}
+
 pub(super) fn lint(stream: &Stream<'_>, limit: usize, findings: &mut Vec<Finding>) {
     FlowIndentation.check(stream, findings);
     LineLength(limit).check(stream.source(), findings);
     Compatibility.check(stream, findings);
     UnusedAnchor.check(stream, findings);
+    MappingKeys.check(stream, findings);
 }
