@@ -110,6 +110,24 @@ fn duplicate_key_diagnostics_retain_the_normalized_input() {
     assert_eq!(range.text(), "key");
 }
 
+// https://yaml.org/spec/1.2.2/#911-document-prefix
+#[test]
+fn duplicate_key_diagnostics_retain_the_candidate_before_restoring_stream_marks() {
+    let source = "{a: 12, b: 34}\n\u{feff}# post\n";
+    let mut document = Editable::<Unvisited>::parse(source).unwrap();
+    let error = document
+        .edit(|mut root| {
+            root.set_collection_style(astral_yaml::CollectionStyle::Block)?;
+            root.into_mapping()?.key_at(1)?.set("a")
+        })
+        .unwrap_err();
+    let range = error.source_range().unwrap();
+    assert_eq!(range.source(), "a: 12\na: 34\n# post\n");
+    assert_eq!(range.text(), "a");
+    insta::assert_snapshot!(error, @"duplicate mapping key at bytes 6..7 (line 2, column 1)");
+    assert_eq!(document.source(), source);
+}
+
 // https://yaml.org/spec/1.2.2/#333-recognized-and-valid-tags
 #[test_case("outer: {a: x, !!int bad: y}"; "key")]
 #[test_case("outer: {a: !!int bad}"; "value")]

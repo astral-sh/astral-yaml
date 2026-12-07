@@ -198,7 +198,7 @@ impl Plan<'_> {
         RootComments::plan(self.original, self.candidate, region, layout)
     }
 
-    pub(super) fn render(self, syntax: &Layout) -> Result<String, Error> {
+    pub(super) fn render(self, syntax: &Layout) -> Result<String, crate::Error> {
         let layout = RootLayout::new(self.original, self.candidate, syntax);
         let regions = self.rewrite_regions(&layout, syntax)?;
         let root_region = regions
@@ -254,6 +254,7 @@ impl Plan<'_> {
             self.original,
             patches,
             self.original.nodes[self.original.root.index()].span,
+            |error, output| crate::Error::from(error).retain_source(output),
         )
     }
 }

@@ -19,7 +19,8 @@ fn patches_crossing_marks_need_a_document_boundary(
         crate::syntax::DocumentSyntax::parse("# prefix\n\u{feff}old\n\u{feff}# suffix\n").unwrap();
     let source = &document.source;
     let span = crate::syntax::span(0, source.text.len());
-    super::apply(source, vec![(span, replacement.into())], span).map_err(|error| error.message)
+    let patches = vec![(span, replacement.into())];
+    super::apply(source, patches, span, |error, _| error).map_err(|error| error.message)
 }
 
 #[test_case("abc"; "retained mark")]
@@ -35,7 +36,8 @@ fn patch_limits_include_framing_after_the_replacement(replacement: &str) {
     )
     .unwrap();
     let span = crate::syntax::span(0, text.len());
-    let error = super::apply(&document.source, vec![(span, replacement.into())], span).unwrap_err();
+    let patches = vec![(span, replacement.into())];
+    let error = super::apply(&document.source, patches, span, |error, _| error).unwrap_err();
     assert_eq!(error.message, "emitted YAML exceeds input byte limit");
 }
 

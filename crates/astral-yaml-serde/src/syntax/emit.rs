@@ -3,6 +3,7 @@ use super::view::Syntax;
 use super::{Comment, CommentPosition, DocumentSyntax, NodeKind};
 use astral_yaml::comments::CommentPlacement;
 use astral_yaml::emit::TagStyle;
+use astral_yaml::schema::{self, ScalarType};
 use astral_yaml::{Budget, CollectionStyle, Error, NodeId, ParseOptions, ScalarStyle, Span};
 use std::borrow::Cow;
 
@@ -1095,9 +1096,12 @@ fn scalar(
     // Check the generated scalar in its actual flow/block context. This also
     // handles plain-scalar punctuation, folding, and explicit indentation.
     let candidate = match style {
-        // Empty scalar text is observable through Serde string visitors and
-        // application tags, even when the core schema resolves it as null.
-        ScalarStyle::Plain if value.is_empty() => return Some(String::new()),
+        // Core null, boolean and numeric spellings are already safe plain tokens.
+        // Probing them as untagged keys can impose numeric limits on text that
+        // has a different type in the document, such as `!!str 1e9999`.
+        ScalarStyle::Plain if schema::classify(value) != ScalarType::String => {
+            return Some(value.to_owned());
+        }
         ScalarStyle::Plain => flow_scalar(value, indent, limit)?,
         ScalarStyle::SingleQuoted if !value.chars().any(crate::ser::requires_double_quotes) => {
             format!(
@@ -1303,7 +1307,6 @@ pub(super) fn same_scalar_type(
     after: ScalarStyle,
 ) -> bool {
     use ScalarStyle::Plain;
-    use astral_yaml::schema::{self, ScalarType};
 
     tag.is_some()
         || (before == Plain) == (after == Plain)
