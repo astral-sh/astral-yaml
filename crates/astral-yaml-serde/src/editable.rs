@@ -10,8 +10,8 @@ use serde::de::DeserializeOwned;
 /// A YAML document you can edit without defining a Rust type for the whole document.
 ///
 /// Read and write selected values using Rust types.
-/// Parsing and edits still check the document using Serde's YAML rules, including
-/// duplicate-key checks and alias limits. For application tags, use [`Editable<T>`]
+/// Parsing and edits check for duplicate YAML keys and enforce Serde's numeric
+/// and alias limits. For application tags, use [`Editable<T>`]
 /// with an appropriate type.
 ///
 /// ```
@@ -85,7 +85,7 @@ impl<T: DeserializeOwned> Editable<T> {
     /// does not contain exactly one document, cannot be deserialized as `T`, or
     /// exceeds a resource limit.
     pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Self, Error> {
-        let syntax = DocumentSyntax::parse_with_options(source, options)?.escape_non_printable()?;
+        let syntax = DocumentSyntax::load(source, options)?.escape_non_printable()?;
         Self::from_syntax(syntax)
     }
 
@@ -135,7 +135,7 @@ impl<T: DeserializeOwned> Editable<T> {
     ) -> Result<R, E> {
         let mut editor = Editor::new(&self.syntax);
         let result = edit::transaction(&mut editor, edit)?;
-        let syntax = editor.finish().map_err(Error::from)?;
+        let syntax = editor.finish()?;
         *self = Self::from_syntax(syntax)?;
         Ok(result)
     }

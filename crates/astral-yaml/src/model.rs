@@ -170,7 +170,7 @@ pub enum NodeKind<'source> {
     },
     /// Key-value pairs in source order.
     Mapping {
-        /// Entries as parsed, including repeated keys.
+        /// Entries in source order, with unique keys.
         entries: Vec<Entry>,
         /// The enclosing mapping's presentation.
         style: CollectionStyle,

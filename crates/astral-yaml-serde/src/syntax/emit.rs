@@ -1154,16 +1154,14 @@ fn scalar(
     Some(if matches { candidate } else { quoted(value) })
 }
 
-/// Reparse rendered YAML and require the intended content, alias targets, styles, and comments.
-pub(super) fn parse_rendered<Location: Copy>(
+/// Require the intended content, alias targets, styles, and comments after reparsing.
+pub(super) fn check_rendered<Location: Copy>(
     expected: Syntax<'_, Location>,
-    output: &str,
-    options: ParseOptions,
+    parsed: DocumentSyntax,
     span: Span,
     requested_styles: &[NodeId],
 ) -> Result<DocumentSyntax, Error> {
     let error = |message| Error::new(message, span);
-    let parsed = DocumentSyntax::parse_with_options(output, options)?;
     let matched = correspondence(expected, &parsed)
         .ok_or_else(|| error("emission changed YAML content or alias identity"))?;
 

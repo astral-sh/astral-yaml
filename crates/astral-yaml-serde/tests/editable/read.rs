@@ -160,3 +160,18 @@ fn reads_bound_alias_expansion_in_an_existing_document() {
         })
         .unwrap();
 }
+
+#[test]
+fn a_pending_duplicate_can_be_read_as_an_error_and_repaired() {
+    let mut document = Editable::<Value>::parse("{a: 1, b: 2}").unwrap();
+    document
+        .edit(|root| {
+            let mut fields = root.into_mapping()?;
+            fields.key_at(1)?.set("a")?;
+            let error = fields.read::<Value>().unwrap_err();
+            assert_eq!(error.message, "duplicate mapping key");
+            fields.key_at(1)?.set("c")
+        })
+        .unwrap();
+    assert_eq!(document.value()["c"], 2);
+}

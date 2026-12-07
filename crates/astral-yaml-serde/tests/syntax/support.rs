@@ -67,7 +67,7 @@ impl DocumentSyntax {
     ) -> Result<R, E> {
         let mut editor = Editor::new(self);
         let result = edit(&mut editor)?;
-        *self = editor.finish()?;
+        *self = editor.finish_rewriting([], Self::parse_with_options)?;
         Ok(result)
     }
 }

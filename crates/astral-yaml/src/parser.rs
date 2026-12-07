@@ -48,10 +48,12 @@ pub struct ParseOptions {
     pub max_depth: usize,
 
     /// Maximum number of nodes, comments, directives, BOMs, and end markers in a stream.
+    /// Also bounds the number of child visits when comparing collection keys.
     pub max_nodes: usize,
 
     /// Maximum UTF-8 input length in bytes. The same limit applies separately to the
-    /// total length of expanded shorthand tags in the stream.
+    /// total length of expanded shorthand tags in the stream and to work
+    /// comparing large numeric keys and expanded tags.
     pub max_input_bytes: usize,
 
     /// Allow continuation lines of flow sequences, flow mappings, and single-
@@ -78,8 +80,10 @@ impl Default for ParseOptions {
 
 /// Parses a UTF-8 YAML stream with the default resource limits.
 ///
+/// Mapping keys must be unique under the [YAML core schema](https://yaml.org/spec/1.2.2/#103-core-schema).
+///
 /// # Errors
-/// Returns a located error for invalid syntax or an exceeded resource limit.
+/// Returns a located error for invalid syntax, duplicate keys, or an exceeded resource limit.
 pub fn parse(source: &str) -> Result<Stream<'_>> {
     parse_with_options(source, ParseOptions::default())
 }
@@ -87,7 +91,7 @@ pub fn parse(source: &str) -> Result<Stream<'_>> {
 /// Parses a UTF-8 YAML stream with the given parser options.
 ///
 /// # Errors
-/// Returns a located error for invalid syntax, invalid options, or an exceeded limit.
+/// Returns a located error for invalid syntax, duplicate keys, invalid options, or an exceeded limit.
 pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Stream<'_>> {
     let input_error = |message| Error::new(message, Span::default()).with_source(source);
     if !(1..=128).contains(&options.max_depth) {
@@ -516,6 +520,7 @@ impl<'source> Parser<'source> {
         }
 
         self.validate_characters()?;
+        crate::keys::check(&self.nodes, self.options)?;
 
         Ok(Stream {
             source: self.source,

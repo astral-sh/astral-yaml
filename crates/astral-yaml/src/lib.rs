@@ -1,7 +1,8 @@
 //! A YAML 1.2 parser that retains source spans and comments.
 //!
 //! Parsed streams use an arena so aliases do not expand or create recursively
-//! owned values. Scalar resolution is separate from syntax parsing.
+//! owned values. Parsing uses the core schema to compare mapping keys
+//! and preserves scalar text and style for callers.
 //! Use `astral-yaml-serde` for source-preserving editing.
 //!
 //! The node span in this example includes the scalar's
@@ -34,6 +35,7 @@ mod budget;
 pub mod comments;
 pub mod emit;
 mod error;
+mod keys;
 mod location;
 mod model;
 mod parser;

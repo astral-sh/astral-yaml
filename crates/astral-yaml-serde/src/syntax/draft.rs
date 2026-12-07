@@ -676,10 +676,13 @@ impl Candidate {
 
     /// Reparse the rendered YAML and check it against the intended edit.
     pub(super) fn commit(&self, output: &str) -> Result<DocumentSyntax, Error> {
-        emit::parse_rendered(
+        self.check_rendered(DocumentSyntax::parse_with_options(output, self.options)?)
+    }
+
+    pub(super) fn check_rendered(&self, parsed: DocumentSyntax) -> Result<DocumentSyntax, Error> {
+        emit::check_rendered(
             self.into(),
-            output,
-            self.options,
+            parsed,
             self.diagnostic_span,
             &self.requested_styles,
         )

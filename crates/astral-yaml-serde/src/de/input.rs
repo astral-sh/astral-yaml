@@ -9,6 +9,10 @@ use std::borrow::Cow;
 /// document can then be deserialized directly from its syntax tree, even when
 /// support for deserializing pending edits is enabled.
 pub(super) trait Input<'de> {
+    /// Parsed streams have unique YAML keys. Edits can introduce duplicates
+    /// before a transaction commits and the parser sees its output.
+    const UNIQUE_KEYS: bool;
+
     type Node<'input>: Node<'input, 'de, Entry = Self::Entry>
     where
         Self: 'input,
@@ -43,6 +47,8 @@ impl<'input, 'de> Parsed<'input, 'de> {
 }
 
 impl<'de> Input<'de> for Parsed<'_, 'de> {
+    const UNIQUE_KEYS: bool = true;
+
     type Node<'input>
         = &'input astral_yaml::Node<'de>
     where
@@ -87,6 +93,8 @@ impl<'input, 'de: 'input> Node<'input, 'de> for &'input astral_yaml::Node<'de> {
 
 #[cfg(feature = "editable")]
 impl<'de> Input<'de> for crate::syntax::ValueRef<'de> {
+    const UNIQUE_KEYS: bool = false;
+
     type Node<'input>
         = &'de crate::syntax::Node<Option<Span>>
     where

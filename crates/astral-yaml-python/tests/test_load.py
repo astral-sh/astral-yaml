@@ -35,6 +35,23 @@ def test_loads_rejects_duplicate_nan_keys() -> None:
     )
 
 
+def test_loads_rejects_duplicate_keys_before_dict_construction() -> None:
+    assert _loads_error("{[1]: a, [1]: b}".encode("utf-16-le")) == snapshot(
+        "duplicate mapping key at bytes 18..24 (line 1, column 10)"
+    )
+
+
+def test_loads_rejects_keys_that_round_to_the_same_float() -> None:
+    assert _loads_error("{1.0: a, 1.0000000000000001: b}") == snapshot(
+        "duplicate mapping key at bytes 9..27 (line 1, column 10)"
+    )
+
+
+def test_loads_distinguishes_large_integer_keys() -> None:
+    first = 2**256
+    assert yaml.loads(f"{first}: a\n{first + 1}: b") == {first: "a", first + 1: "b"}
+
+
 def test_loads_rejects_sequence_key() -> None:
     assert _loads_error("{[1]: a}") == snapshot(
         "collection keys cannot be used in a Python dict at bytes 1..4 (line 1, column 2)"

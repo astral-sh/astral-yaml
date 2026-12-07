@@ -247,7 +247,6 @@ impl<'py> Loader<'py, '_> {
     fn mapping(&mut self, id: NodeId, entries: &[Entry]) -> PyResult<Bound<'py, PyAny>> {
         let dict = PyDict::new(self.py);
         self.remember(id, dict.as_any());
-        let mut seen_nan = false;
         let mut hashes = BTreeMap::new();
         let mut numeric_keys = 0;
 
@@ -282,10 +281,8 @@ impl<'py> Loader<'py, '_> {
                 .try_charge(work)
                 .ok_or_else(|| self.error("numeric mapping key work limit exceeded", span))?;
 
-            // Python considers distinct NaN objects unequal. YAML has one NaN key.
-            let duplicate_nan = key.cast::<PyFloat>().is_ok_and(|n| n.value().is_nan())
-                && std::mem::replace(&mut seen_nan, true);
-            if duplicate_nan || dict.contains(&key)? {
+            // Distinct YAML keys can compare equal in Python, e.g. True and 1.
+            if dict.contains(&key)? {
                 return Err(self.error("duplicate mapping key", span));
             }
             dict.set_item(key, self.value(entry.value)?)?;

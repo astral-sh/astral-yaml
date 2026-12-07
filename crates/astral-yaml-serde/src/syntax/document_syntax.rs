@@ -23,6 +23,18 @@ impl DocumentSyntax {
         Self::parse_with_options(source, ParseOptions::default())
     }
 
+    /// Retain the normalized input for diagnostics when loading an editable document.
+    pub(crate) fn load(source: &str, options: ParseOptions) -> Result<Self, crate::Error> {
+        Self::parse_with_options(source, options).map_err(|error| {
+            let error = crate::Error::from(error);
+            if source.len() > options.max_input_bytes {
+                error
+            } else {
+                error.retain_source(normalized_source(source).into_owned())
+            }
+        })
+    }
+
     /// Parse one document with LF line endings. Spans refer to the normalized source.
     pub(crate) fn parse_with_options(source: &str, options: ParseOptions) -> Result<Self, Error> {
         // Let the parser reject oversized input before allocating a normalized copy.
@@ -99,7 +111,7 @@ impl DocumentSyntax {
                         .contains(crate::ser::non_printable))
                 .then(|| NodeId::from_index(i))
             });
-        super::Editor::new(&self).finish_rewriting(scalars)
+        super::Editor::new(&self).finish_rewriting(scalars, Self::parse_with_options)
     }
 
     /// Return a copy of the YAML source.
@@ -127,7 +139,8 @@ impl DocumentSyntax {
         let region = splice::region(&self.source, self.source.root, OuterComments::Exclude);
         let locate = |error: Error| error.with_source(self.source());
         let output = splice::normalize(self, region).map_err(locate)?;
-        emit::parse_rendered(self.into(), &output, self.source.options, region, &[])
+        let parsed = Self::parse_with_options(&output, self.source.options).map_err(locate)?;
+        emit::check_rendered(self.into(), parsed, region, &[])
             .map(Self::into_yaml)
             .map_err(locate)
     }

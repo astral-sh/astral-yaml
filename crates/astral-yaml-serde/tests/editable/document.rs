@@ -2,7 +2,7 @@ use test_case::test_case;
 
 use astral_yaml::ParseOptions;
 use astral_yaml_dev::{edit_diff, indoc, span_snapshot};
-use astral_yaml_serde::{Editable, Error, Spanned, Tagged};
+use astral_yaml_serde::{Editable, Error, ErrorKind, Spanned, Tagged};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -84,9 +84,29 @@ fn duplicate_keys_abort_edits_even_when_the_field_handles_the_error() {
     let error = document
         .edit(|root| root.field("options")?.into_mapping()?.key_at(1)?.set("a"))
         .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Syntax);
+    assert_eq!(
+        error.source_range().unwrap().source(),
+        "options: {a: 1, a: 2}\n"
+    );
     insta::assert_snapshot!(error, @"duplicate mapping key at bytes 16..17 (line 1, column 17)");
     assert_eq!(document.source(), source);
     assert_eq!(document.value().options.0.as_ref().unwrap()["b"], 2);
+}
+
+#[test]
+fn duplicate_key_diagnostics_retain_the_normalized_input() {
+    let error = Editable::<Unvisited>::parse("key: 1\r\nkey: 2\r\n").unwrap_err();
+    let range = error.source_range().unwrap();
+    assert_eq!(range.source(), "key: 1\nkey: 2\n");
+    assert_eq!(range.text(), "key");
+}
+
+#[test]
+fn unvisited_mappings_still_check_for_float_rounding() {
+    let error = Editable::<Unvisited>::parse("outer: {1.0: x, 1.0000000000000001: y}").unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Serde);
+    assert_eq!(error.message, "duplicate mapping key");
 }
 
 #[test_case("[&a [*a], { *a : 0, *a : 1 }]", false; "aliases of the same recursive key")]

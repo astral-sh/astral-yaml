@@ -11,6 +11,21 @@ scalars `yes`, `no`, `on`, `off`, and timestamps such as `2001-01-01` resolve as
 YAML 1.2 does not include [merge keys](https://yaml.org/type/merge.html), so
 `<<` is an ordinary string key.
 
+### Duplicate mapping keys
+
+The parser rejects duplicate keys in every mapping. The error points to the
+second occurrence. YAML compares keys by [tag and content](https://yaml.org/spec/1.2.2/#3213-node-comparison).
+For example, `1`, `01`, and `0x1` are the same integer key, while `"1"` is a
+string key. The parser compares integers and decimal floats without rounding
+them to a native numeric type.
+
+Scalar keys with application tags compare by tag and decoded text.
+For example, `!Port 80` and `!Port 080` are distinct keys.
+
+Sequence order matters, but mapping order does not. An alias compares as
+its target. In recursive keys, aliases back to enclosing collections compare
+equal only if they refer to the same collection.
+
 ## Directives and warnings
 
 Call `stream.warnings()` after parsing to locate unknown directives and declarations of a

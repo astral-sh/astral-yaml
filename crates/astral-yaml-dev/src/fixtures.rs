@@ -9,7 +9,6 @@ use serde::Deserialize;
 pub struct Fixture {
     pub file: String,
     pub valid_yaml_1_2: Option<bool>,
-    pub serde_error: Option<String>,
 }
 
 impl Fixture {

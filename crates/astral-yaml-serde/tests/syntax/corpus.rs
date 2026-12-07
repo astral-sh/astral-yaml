@@ -223,8 +223,9 @@ fn corpus_normalization_and_composed_edits_preserve_the_expected_graph() {
         let mut selected = vec![0, positions.len() / 2, positions.len() - 1];
         selected.sort_unstable();
         selected.dedup();
+        // Two selected scalars can be keys in the same mapping.
         for &index in &selected {
-            expected[positions[index]].content = Content::Scalar("edited".to_owned());
+            expected[positions[index]].content = Content::Scalar(format!("edited-{index}"));
             expected[positions[index]].tag = None;
         }
         document
@@ -236,7 +237,8 @@ fn corpus_normalization_and_composed_edits_preserve_the_expected_graph() {
                     })
                     .collect();
                 for index in selected {
-                    editor.replace_preserving_style(scalars[index], "\"edited\"")?;
+                    let replacement = format!("\"edited-{index}\"");
+                    editor.replace_preserving_style(scalars[index], replacement.as_str())?;
                 }
                 Ok(())
             })

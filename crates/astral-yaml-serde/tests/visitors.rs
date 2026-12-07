@@ -375,7 +375,7 @@ impl<'de> Deserialize<'de> for ProtocolMap {
     => with |result| insta::assert_snapshot!(Result::unwrap_err(result), @"
       |
     1 | {a: 1, a: 2}
-      |        ^ $.key_at(1): duplicate mapping key
+      |        ^ duplicate mapping key
     ");
     "duplicate key"
 )]

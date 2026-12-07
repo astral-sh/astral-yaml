@@ -189,8 +189,8 @@ impl<'budget, I> Context<'budget, I> {
     }
 }
 
-/// An application visitor can skip a mapping or recover from a duplicate-key error.
-/// Check each mapping in the editable document independently of that visitor.
+/// An application visitor can skip a mapping or recover from a numeric conversion
+/// error. Check numeric keys in the editable document independently of that visitor.
 #[cfg(feature = "editable")]
 pub(crate) fn check_document_keys(stream: &Stream<'_>) -> Result<()> {
     let budget = Budget::new(DEFAULT_WORK_LIMIT);
@@ -201,7 +201,7 @@ pub(crate) fn check_document_keys(stream: &Stream<'_>) -> Result<()> {
         {
             context
                 .deserializer(NodeId::from_index(index))
-                .check_mapping_keys(entries, Some(node.span))
+                .check_mapping_keys(entries)
                 .map_err(|mut error| {
                     error.path = None;
                     error.with_source(stream.source())
@@ -516,8 +516,10 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
     }
 
     fn key(self, ancestors: &mut Vec<NodeId>) -> Result<Key<'input>> {
-        let node = self.raw_node()?;
+        self.key_node(self.raw_node()?, ancestors)
+    }
 
+    fn key_node(self, node: I::Node<'input>, ancestors: &mut Vec<NodeId>) -> Result<Key<'input>> {
         if let Some(tag) = node
             .tag()
             .filter(|tag| self.tag_state != TagState::ConsumedApplication && !is_core_tag(tag))
@@ -618,67 +620,37 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         }
     }
 
-    fn check_mapping_keys(self, entries: &[I::Entry], span: Option<Span>) -> Result<()> {
-        // Avoid constructing canonical keys for small string-key mappings.
-        // Other key types fall back to check_general_keys.
-        if entries.len() > 8 {
-            return self.check_general_keys(entries, span);
-        }
-
-        let mut strings = [""; 8];
-
-        for (index, (key, _)) in entries.iter().map(Entry::ids).enumerate() {
-            let de = self.child(key);
-            let node = de.raw_node()?;
-            if !matches!(node.kind(), NodeKind::Scalar(_)) {
-                return self.check_general_keys(entries, span);
-            }
-
-            if node.tag().is_some_and(|tag| !is_core_tag(tag)) {
-                return self.check_general_keys(entries, span);
-            }
-
-            let (scalar, kind) = de.scalar_value(node)?;
-            if kind != ScalarType::String {
-                return self.check_general_keys(entries, span);
-            }
-
-            let key = scalar.value();
-            if strings[..index].contains(&key) {
-                let error = Error::at("duplicate mapping key", node.span());
-                return Err(error.in_path(format_args!(".key_at({index})")));
-            }
-
-            strings[index] = key;
-        }
-
-        Ok(())
-    }
-
-    fn check_general_keys(self, entries: &[I::Entry], span: Option<Span>) -> Result<()> {
-        // Keep up to eight canonical keys on the stack. Use a hash set beyond
-        // that threshold to avoid quadratic duplicate checks.
-        let mut small_keys = [const { Key::Null }; 8];
-        let mut large_keys =
-            (entries.len() > small_keys.len()).then(|| HashSet::with_capacity(entries.len()));
-
+    fn check_mapping_keys(self, entries: &[I::Entry]) -> Result<()> {
+        let mut keys = HashSet::new();
         let mut ancestors = Vec::new();
         for (index, (id, _)) in entries.iter().map(Entry::ids).enumerate() {
-            let key = self
-                .child(id)
-                .key(&mut ancestors)
-                .map_err(|error| error.in_path(format_args!(".key_at({index})")))?;
-            let unique = if let Some(keys) = &mut large_keys {
-                keys.insert(key)
-            } else {
-                let duplicate = small_keys[..index].contains(&key);
-                small_keys[index] = key;
-                !duplicate
-            };
+            let de = self.child(id);
+            let node = de.raw_node()?;
+            // Untagged strings, booleans and nulls need no conversion here.
+            if I::UNIQUE_KEYS
+                && let NodeKind::Scalar(scalar) = node.kind()
+                && node.tag().is_none()
+                && (scalar.style() != ScalarStyle::Plain
+                    || !matches!(
+                        schema::classify(scalar.value()),
+                        ScalarType::Int | ScalarType::Float
+                    ))
+            {
+                continue;
+            }
 
-            if !unique {
-                let span = self.context.input.node(id).map_or(span, Node::span);
-                let error = Error::at("duplicate mapping key", span);
+            let key = de
+                .key_node(node, &mut ancestors)
+                .map_err(|error| error.in_path(format_args!(".key_at({index})")))?;
+
+            // Integer conversion can fail, but only rounding to f64 can make
+            // distinct YAML keys equal. Draft keys still need a full comparison.
+            if I::UNIQUE_KEYS && !key.contains_float() {
+                continue;
+            }
+
+            if !keys.insert(key) {
+                let error = Error::at("duplicate mapping key", node.span());
                 return Err(error.in_path(format_args!(".key_at({index})")));
             }
         }
@@ -698,7 +670,7 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
 
         self.check_core_tag(node, CoreType::Mapping)?;
 
-        self.check_mapping_keys(entries, node.span())?;
+        self.check_mapping_keys(entries)?;
 
         let mut access = Mapping {
             de: self,
@@ -846,6 +818,22 @@ enum Key<'input> {
 }
 
 impl Key<'_> {
+    fn contains_float(&self) -> bool {
+        match self {
+            Self::Float(_) => true,
+            Self::Sequence(items) => items.iter().any(Self::contains_float),
+            Self::Mapping(entries) => entries
+                .iter()
+                .any(|(key, value)| key.contains_float() || value.contains_float()),
+            Self::Tagged(_, value) => value.contains_float(),
+            Self::Null
+            | Self::Bool(_)
+            | Self::String(_)
+            | Self::Integer(..)
+            | Self::Reference(_) => false,
+        }
+    }
+
     fn write_identity(&self, output: &mut String) {
         use std::fmt::Write;
 
@@ -1461,13 +1449,13 @@ mod tests {
     fn tagged_aliases_charge_the_key_byte_budget(bytes: usize, accepted: bool) {
         let source = "[&a !shared x, {? [*a, 1]: null, ? [*a, 2]: null}]";
         let stream = astral_yaml::parse(source).unwrap();
-        let (id, entries, span) = stream
+        let (id, entries) = stream
             .nodes()
             .iter()
             .enumerate()
             .find_map(|(index, node)| match &node.kind {
                 astral_yaml::NodeKind::Mapping { entries, .. } => {
-                    Some((astral_yaml::NodeId::from_index(index), entries, node.span))
+                    Some((astral_yaml::NodeId::from_index(index), entries))
                 }
                 _ => None,
             })
@@ -1478,9 +1466,7 @@ mod tests {
             ..Context::new(super::Parsed::new(&stream, 0), &budget)
         };
 
-        let result = context
-            .deserializer(id)
-            .check_mapping_keys(entries, Some(span));
+        let result = context.deserializer(id).check_mapping_keys(entries);
         if accepted {
             result.unwrap();
             assert_eq!(context.scalar_budget.remaining(), 0);
