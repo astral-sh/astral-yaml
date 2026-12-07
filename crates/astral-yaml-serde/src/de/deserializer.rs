@@ -621,7 +621,7 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
     }
 
     fn check_mapping_keys(self, entries: &[I::Entry]) -> Result<()> {
-        let mut keys = HashSet::new();
+        let mut keys = None;
         let mut ancestors = Vec::new();
         for (index, (id, _)) in entries.iter().map(Entry::ids).enumerate() {
             let de = self.child(id);
@@ -649,7 +649,7 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
                 continue;
             }
 
-            if !keys.insert(key) {
+            if !keys.get_or_insert_with(HashSet::new).insert(key) {
                 let error = Error::at("duplicate mapping key", node.span());
                 return Err(error.in_path(format_args!(".key_at({index})")));
             }

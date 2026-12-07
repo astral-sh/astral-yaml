@@ -26,9 +26,11 @@ pub(crate) fn check_deferred(
         work: Budget::new(options.max_input_bytes),
     };
     for id in mappings {
-        if let NodeKind::Mapping { entries, .. } = &nodes[id.index()].kind {
-            keys.check_mapping(entries)?;
-        }
+        let entries = nodes[id.index()]
+            .kind
+            .mapping_entries()
+            .expect("only mappings have deferred keys");
+        keys.check_mapping(entries)?;
     }
     Ok(())
 }

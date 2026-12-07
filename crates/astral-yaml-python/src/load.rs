@@ -281,8 +281,8 @@ impl<'py> Loader<'py, '_> {
                 .try_charge(work)
                 .ok_or_else(|| self.error("numeric mapping key work limit exceeded", span))?;
 
-            // Distinct YAML keys can compare equal in Python, e.g. True and 1.
-            if dict.contains(&key)? {
+            // Only numbers can collide after conversion to Python, e.g. True and 1.
+            if is_numeric && dict.contains(&key)? {
                 return Err(self.error("duplicate mapping key", span));
             }
             dict.set_item(key, self.value(entry.value)?)?;

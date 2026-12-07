@@ -1349,7 +1349,7 @@ impl<'source> Parser<'source> {
     }
 
     fn finish_node(&mut self, id: NodeId, kind: NodeKind<'source>) -> Result<NodeId> {
-        if let NodeKind::Mapping { entries, .. } = &kind {
+        if let Some(entries) = kind.mapping_entries() {
             self.check_mapping(id, entries)?;
         }
         let node = &mut self.nodes[id.0];

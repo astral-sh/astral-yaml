@@ -184,6 +184,15 @@ pub enum NodeKind<'source> {
     },
 }
 
+impl NodeKind<'_> {
+    pub(crate) fn mapping_entries(&self) -> Option<&[Entry]> {
+        match self {
+            Self::Mapping { entries, .. } => Some(entries),
+            _ => None,
+        }
+    }
+}
+
 /// A syntax node, including any anchor and tag properties.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node<'source> {
