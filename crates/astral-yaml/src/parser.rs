@@ -380,16 +380,8 @@ impl<'source> Parser<'source> {
 
     fn empty(&mut self, offset: usize) -> Result<NodeId> {
         self.reserve_element()?;
-        let id = NodeId(self.nodes.len());
         let scalar = Scalar::empty(offset);
-
-        self.nodes.push(Node {
-            span: scalar.span,
-            anchor: None,
-            tag: None,
-            kind: NodeKind::Scalar(scalar),
-        });
-        Ok(id)
+        Ok(self.push_node(scalar.span, NodeKind::Scalar(scalar)))
     }
 
     fn check_depth(&mut self, depth: usize) -> Result<()> {
@@ -1061,13 +1053,10 @@ impl<'source> Parser<'source> {
             } else if self.indicator(b':') {
                 self.empty(self.pos)?
             } else {
-                let before = self.pos;
-                let key = self.inline(CollectionStyle::Block, signed(indent), depth + 1)?;
-                self.spaces();
-
-                let key_source = &self.source[before..self.pos];
+                let key = self.implicit_block_key(indent, depth + 1)?;
+                let key_source = &self.source[start..self.pos];
                 if (key_source.len() > 1024 && key_source.chars().count() > 1024)
-                    || self.line_start > before
+                    || self.line_start > start
                 {
                     return Err(self
                         .error("an implicit key must fit on one line of at most 1024 characters"));
@@ -1116,6 +1105,35 @@ impl<'source> Parser<'source> {
         };
 
         Ok(id)
+    }
+
+    #[inline]
+    fn implicit_block_key(&mut self, indent: usize, depth: usize) -> Result<NodeId> {
+        // Lookahead has already scanned a plain key up to the colon. Keep the
+        // separation before the colon out of the scalar's span and value.
+        let start = self.pos;
+        if plain_start(
+            self.source.as_bytes()[start],
+            self.next_byte().is_none_or(is_space),
+        ) && let Some((end, colon)) = self.plain_lookahead()
+        {
+            self.check_depth(depth)?;
+            self.reserve_element()?;
+            self.pos = colon;
+            let span = Span { start, end };
+            return Ok(self.push_node(
+                span,
+                NodeKind::Scalar(Scalar {
+                    value: Cow::Borrowed(&self.source[start..end]),
+                    style: ScalarStyle::Plain,
+                    span,
+                }),
+            ));
+        }
+
+        let key = self.inline(CollectionStyle::Block, signed(indent), depth)?;
+        self.spaces();
+        Ok(key)
     }
 
     #[inline]
@@ -1289,23 +1307,31 @@ impl<'source> Parser<'source> {
             self.reserve_element()?;
             let start = self.pos;
             let kind = self.inline_kind(context, parent, depth, start)?;
-            let id = NodeId(self.nodes.len());
-            self.nodes.push(Node {
-                span: Span {
+            return Ok(self.push_node(
+                Span {
                     start,
                     end: self.pos,
                 },
-                anchor: None,
-                tag: None,
                 kind,
-            });
-            return Ok(id);
+            ));
         }
 
         let id = self.empty(self.pos)?;
         let property_end = self.properties(id, context, parent)?;
         let kind = self.inline_kind(context, parent, depth, property_end)?;
         self.finish_node(id, kind)
+    }
+
+    #[inline]
+    fn push_node(&mut self, span: Span, kind: NodeKind<'source>) -> NodeId {
+        let id = NodeId(self.nodes.len());
+        self.nodes.push(Node {
+            span,
+            anchor: None,
+            tag: None,
+            kind,
+        });
+        id
     }
 
     fn finish_node(&mut self, id: NodeId, kind: NodeKind<'source>) -> Result<NodeId> {
@@ -1530,24 +1556,21 @@ impl<'source> Parser<'source> {
     }
 
     // Mapping lookahead already scanned the first line of a plain scalar,
-    // whether it found a key separator or an ordinary value. Advance to its
-    // delimiter and return the end of the content, excluding trailing spaces.
-    fn reuse_plain_lookahead(&mut self) -> usize {
+    // whether it found a key separator or an ordinary value. Return the end
+    // of the content and the delimiter after any trailing spaces.
+    fn plain_lookahead(&self) -> Option<(usize, usize)> {
         let start = self.pos;
-        let Some(scanned_end) = self
+        let scanned_end = self
             .colon_cache
             .get()
             .filter(|cached| cached.start == start)
-            .and_then(|cached| cached.plain_end)
-        else {
-            return start;
-        };
+            .and_then(|cached| cached.plain_end)?;
 
-        self.pos = scanned_end;
-        start
-            + self.source[start..scanned_end]
-                .trim_end_matches([' ', '\t'])
-                .len()
+        let mut end = scanned_end;
+        while end > start && matches!(self.source.as_bytes()[end - 1], b' ' | b'\t') {
+            end -= 1;
+        }
+        Some((end, scanned_end))
     }
 
     fn plain(
@@ -1570,16 +1593,11 @@ impl<'source> Parser<'source> {
         let mut value: Option<String> = None;
         let mut segment = start;
 
-        if context == CollectionStyle::Block {
-            end = self.reuse_plain_lookahead();
-            if self.pos > start && self.byte() == Some(b':') {
-                self.pos = end;
-                return Ok(NodeKind::Scalar(Scalar {
-                    value: Cow::Borrowed(&self.source[start..end]),
-                    style: ScalarStyle::Plain,
-                    span: Span { start, end },
-                }));
-            }
+        if context == CollectionStyle::Block
+            && let Some((content_end, delimiter)) = self.plain_lookahead()
+        {
+            end = content_end;
+            self.pos = delimiter;
         }
 
         loop {

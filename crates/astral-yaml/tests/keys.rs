@@ -9,6 +9,7 @@ use test_case::test_case;
 #[test_case("{name: foo, name: bar}", "name")]
 #[test_case("name: foo\n'name': bar", "'name'")]
 #[test_case(r#"{name: foo, "na\x6de": bar}"#, r#""na\x6de""#)]
+#[test_case("'café': foo\ncafé \t: bar", "café")]
 #[test_case("outer: {1: a, 01: b}", "01")]
 #[test_case("{0xB: a, 11: b}", "11")]
 #[test_case("{0o13: a, +11: b}", "+11")]
