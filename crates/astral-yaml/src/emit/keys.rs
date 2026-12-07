@@ -1,6 +1,5 @@
 //! Check mapping keys as a serializer writes them to an output buffer.
 
-use std::num::NonZeroU64;
 use std::ops::Range;
 
 use crate::keys::{DUPLICATE, check_emitted};
@@ -18,14 +17,13 @@ pub struct Keys {
 pub struct Scope {
     start: usize,
     available: u64,
-    mixed: bool,
 }
 
 #[derive(Debug)]
 struct Key {
     range: Range<usize>,
-    // Only untagged strings have a signature. Other keys need schema resolution.
-    signature: Option<NonZeroU64>,
+    // Zero marks a key that needs schema resolution. String spellings are nonempty.
+    signature: u64,
 }
 
 impl Key {
@@ -35,12 +33,12 @@ impl Key {
 }
 
 impl Keys {
+    #[inline]
     #[must_use]
     pub fn scope(&self) -> Scope {
         Scope {
             start: self.entries.len(),
             available: u64::MAX,
-            mixed: false,
         }
     }
 
@@ -49,21 +47,20 @@ impl Keys {
         let signature = if string {
             let bytes = &output.as_bytes()[range.clone()];
             let prefix = bytes.first_chunk().copied().map_or(0, u32::from_ne_bytes);
-            let signature =
-                NonZeroU64::new(u64::from(prefix) ^ bytes.len() as u64).unwrap_or(NonZeroU64::MIN);
+            let signature = (u64::from(prefix) << 32) | bytes.len() as u64;
 
             // If each string clears a different bit, they must be distinct.
             // A collision clears the mask to request exact comparison at finish.
-            let bit = 1 << (signature.get().wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58);
+            let bit = 1 << (signature.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58);
             scope.available = if scope.available & bit == 0 {
                 0
             } else {
                 scope.available & !bit
             };
-            Some(signature)
+            signature
         } else {
-            scope.mixed = true;
-            None
+            scope.available = 0;
+            0
         };
         if self.entries.capacity() == 0 {
             self.entries.reserve(32);
@@ -73,8 +70,8 @@ impl Keys {
 
     #[inline]
     pub fn finish(&mut self, output: &str, scope: Scope) -> Result<(), &'static str> {
-        let result = if scope.mixed || scope.available == 0 {
-            Self::check(&mut self.entries[scope.start..], output, scope.mixed)
+        let result = if scope.available == 0 {
+            Self::check(&mut self.entries[scope.start..], output)
         } else {
             Ok(())
         };
@@ -84,12 +81,12 @@ impl Keys {
 
     #[cold]
     #[inline(never)]
-    fn check(entries: &mut [Key], output: &str, mixed: bool) -> Result<(), &'static str> {
-        if mixed {
+    fn check(entries: &mut [Key], output: &str) -> Result<(), &'static str> {
+        if entries.iter().any(|key| key.signature == 0) {
             return check_emitted(
                 entries
                     .iter()
-                    .map(|key| (key.signature.is_some(), &output[key.range.clone()])),
+                    .map(|key| (key.signature != 0, &output[key.range.clone()])),
             );
         }
 
