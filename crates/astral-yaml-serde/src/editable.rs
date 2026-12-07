@@ -10,9 +10,8 @@ use serde::de::DeserializeOwned;
 /// A YAML document you can edit without defining a Rust type for the whole document.
 ///
 /// Read and write selected values using Rust types.
-/// Parsing and edits check for duplicate YAML keys and enforce Serde's numeric
-/// and alias limits. For application tags, use [`Editable<T>`]
-/// with an appropriate type.
+/// Parsing and edits check for duplicate YAML keys and limit alias expansion.
+/// For application tags, use [`Editable<T>`] with an appropriate type.
 ///
 /// ```
 /// use astral_yaml_serde::edit::edit_path;

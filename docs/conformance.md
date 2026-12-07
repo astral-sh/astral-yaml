@@ -13,11 +13,20 @@ YAML 1.2 does not include [merge keys](https://yaml.org/type/merge.html), so
 
 ### Duplicate mapping keys
 
-The parser rejects duplicate keys in every mapping. The error points to the
-second occurrence. YAML compares keys by [tag and content](https://yaml.org/spec/1.2.2/#3213-node-comparison).
-For example, `1`, `01`, and `0x1` are the same integer key, while `"1"` is a
-string key. The parser compares integers and decimal floats without rounding
-them to a native numeric type.
+The parser compares keys by [tag and content](https://yaml.org/spec/1.2.2/#3213-node-comparison)
+and reports a duplicate at the second occurrence. For example, `1`, `01`, and
+`0x1` are the same integer key. The float `1.0` and the string `"1"` are
+distinct from that integer and from each other.
+
+The parser compares integer keys by sign and magnitude and rejects magnitudes
+above `u128::MAX`. It compares floating-point keys as `f64` and rejects finite
+numbers that overflow that type. For example, `1.0` and `1.0000000000000001`
+round to the same key. Positive and negative zero compare equal within each
+numeric type. All spellings of NaN compare equal.
+
+These limits apply even to the only key in a mapping and to numbers anywhere
+inside a collection used as a key. For other values, the parser preserves
+the scalar text and leaves numeric limits to the application.
 
 Scalar keys with application tags compare by tag and decoded text.
 For example, `!Port 80` and `!Port 080` are distinct keys.

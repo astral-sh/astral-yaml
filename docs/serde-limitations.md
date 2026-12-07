@@ -91,17 +91,13 @@ such as `Text { value: Option<String> }` to write a tagged mapping.
 
 ## Duplicate mapping keys
 
-The parser rejects [duplicate YAML keys](conformance.md#duplicate-mapping-keys)
-before deserialization. For example, `1` and `01` are both the integer `1`.
-These errors have kind `ErrorKind::Syntax` and point to the second key.
+The parser rejects [duplicate and out-of-range keys](conformance.md#duplicate-mapping-keys)
+before deserialization. Both errors have kind `ErrorKind::Syntax`. For
+example, `1.0` and `1.0000000000000001` round to the same `f64`, so the
+parser reports a duplicate at the second key.
 
-astral-yaml-serde also requires integer key magnitudes to fit in a `u128`
-and compares floating-point keys as `f64`. For example, `1.0` and
-`1.0000000000000001` are distinct YAML keys that round to the same `f64`.
-The deserializer rejects that pair with `ErrorKind::Serde`.
-
-The following mapping passes both checks because one key is an integer
-and the other is a string.
+The following mapping passes the parser's check because one key is an
+integer and the other is a string.
 
 ```yaml
 1: first

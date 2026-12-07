@@ -861,36 +861,22 @@ fn serialized_mapping_keys_are_scoped_to_each_mapping(width: usize) {
     roundtrip(&Value::Sequence(vec![parent.clone(), parent]));
 }
 
-#[test_case("{1.0: a, 1.0000000000000001: b}"; "scalar")]
-#[test_case("{&a 1.0: a, 1.0000000000000001: b}"; "anchored scalar")]
-#[test_case("{[1.0]: a, [1.0000000000000001]: b}"; "sequence")]
-#[test_case("{{x: 1.0}: a, {x: 1.0000000000000001}: b}"; "mapping value")]
-#[test_case("{{1.0: x}: a, {1.0000000000000001: x}: b}"; "mapping key")]
-#[test_case("{{1.0: a, 1.0000000000000001: b}: x}"; "collision inside a mapping key")]
-#[test_case("{!tag [1.0]: a, !tag [1.0000000000000001]: b}"; "tagged collection")]
-#[test_case("[&key 1.0, {*key : a, 1.0000000000000001: b}]"; "alias")]
-fn distinct_yaml_keys_can_round_to_the_same_float(source: &str) {
-    let stream = astral_yaml::parse(source).unwrap();
-    let error = from_stream::<Value>(&stream).unwrap_err();
-    assert_eq!(error.kind, ErrorKind::Serde);
-    assert_eq!(error.message, "duplicate mapping key");
-    assert_eq!(from_stream::<de::IgnoredAny>(&stream).unwrap_err(), error);
-}
-
 #[test_case("{340282366920938463463374607431768211456: a}", "integer key out of range"; "integer")]
 #[test_case("{[1e10000]: a}", "float out of range"; "float in sequence")]
 #[test_case("{{k: 1e10000}: x}", "float out of range"; "float in nested mapping value")]
 #[test_case("{{1e10000: v}: x}", "float out of range"; "float in nested mapping key")]
 fn numeric_key_limits_apply_to_ignored_mappings(source: &str, message: &str) {
-    let stream = astral_yaml::parse(source).unwrap();
-    let error = from_stream::<de::IgnoredAny>(&stream).unwrap_err();
-    assert_eq!(error.kind, ErrorKind::Serde);
+    let error = from_str::<de::IgnoredAny>(source).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Syntax);
     assert_eq!(error.message, message);
 }
 
 // https://yaml.org/spec/1.2.2/#3213-node-comparison
 #[test_case("{name: foo, name: bar}"; "string")]
 #[test_case("{1: a, 01: b}"; "integer")]
+#[test_case("{1.0: a, 1.0000000000000001: b}"; "rounded float")]
+#[test_case("{!tag [1.0]: a, !tag [1.0000000000000001]: b}"; "tagged collection")]
+#[test_case("[&key 1.0, {*key : a, 1.0000000000000001: b}]"; "alias")]
 #[test_case("{nested: {[a]: 1, [a]: 2}}"; "nested sequence keys")]
 fn duplicate_yaml_keys_are_syntax_errors(source: &str) {
     let error = from_str::<Value>(source).unwrap_err();
@@ -930,7 +916,7 @@ fn a_rounded_key_collision_identifies_the_second_key() {
     insta::assert_snapshot!(diagnostic_snapshot(source, error), @"
       |
     1 | {1.0: a, 1.0000000000000001: b}
-      |          ^^^^^^^^^^^^^^^^^^ $.key_at(1): duplicate mapping key
+      |          ^^^^^^^^^^^^^^^^^^ duplicate mapping key
     ");
 }
 

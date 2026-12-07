@@ -18,7 +18,10 @@ use test_case::test_case;
 #[test_case("{null: a, ~: b}", "~")]
 #[test_case(": a\n: b", "")]
 #[test_case("{1.0: a, 1e0: b}", "1e0")]
+#[test_case("{1.0: a, 1.0000000000000001: b}", "1.0000000000000001")]
+#[test_case("{1e-99999: a, 0.0: b}", "0.0")]
 #[test_case("{.nan: a, .NaN: b}", ".NaN")]
+#[test_case("{.Inf: a, +.INF: b}", "+.INF")]
 #[test_case("{0.0: a, -0.0: b}", "-0.0")]
 #[test_case("{1.0: a, !!float '1': b}", "!!float '1'")]
 #[test_case("{1: a, !!int '01': b}", "!!int '01'")]
@@ -26,6 +29,7 @@ use test_case::test_case;
 #[test_case("{! true: a, 'true': b}", "'true'")]
 #[test_case("{!Port 080: one, !Port '080': two}", "!Port '080'")]
 #[test_case("{[0xB, -0]: a, [11, +0]: b}", "[11, +0]")]
+#[test_case("{[1.0]: a, [1.0000000000000001]: b}", "[1.0000000000000001]")]
 #[test_case("{{0xB: 0o13}: a, {11: 11}: b}", "{11: 11}")]
 #[test_case("{{a: 1, b: 2}: x, {b: 2, a: 1}: y}", "{b: 2, a: 1}")]
 #[test_case("{[a]: 1, !!seq [a]: 2}", "!!seq [a]")]
@@ -51,10 +55,9 @@ use test_case::test_case;
 #[test_case("{first: 0, [a]: 1, [a]: 2}", "[a]")]
 #[test_case("--- {a: 0}\n--- {b: 1, b: 2}", "b")]
 #[test_case(
-    "{0x100000000000000000000000000000000: a, 340282366920938463463374607431768211456: b}",
-    "340282366920938463463374607431768211456"
+    "{0xffffffffffffffffffffffffffffffff: a, +340282366920938463463374607431768211455: b}",
+    "+340282366920938463463374607431768211455"
 )]
-#[test_case("{1e99999: a, 10e99998: b}", "10e99998")]
 fn rejects_repeated_key(source: &str, repeated: &str) {
     let error = parse(source).unwrap_err();
     assert_eq!(error.message, "duplicate mapping key");
@@ -69,11 +72,42 @@ fn rejects_repeated_key(source: &str, repeated: &str) {
 #[test_case("{? &a [*a] : 0, ? &b [*b] : 1}")]
 #[test_case("[{a: 1, b: 2}, {a: 1, b: 2}]\n--- {a: 1, b: 2}")]
 #[test_case(
-    "{340282366920938463463374607431768211456: a, 340282366920938463463374607431768211457: b}"
+    "{340282366920938463463374607431768211455: a, -340282366920938463463374607431768211455: b}"
 )]
-#[test_case("{1.0: a, 1.0000000000000001: b, 1e-99999: c, 0.0: d}")]
+#[test_case("{9007199254740992: a, 9007199254740993: b}")]
+#[test_case("{-.inf: a, .inf: b, 1.0: c, 1.0000000000000002: d}")]
 fn accepts_distinct_keys(source: &str) {
     parse(source).unwrap();
+}
+
+const ABOVE_U128: &str = "340282366920938463463374607431768211456";
+
+#[test_case("", ABOVE_U128, ": value", "integer key out of range"; "block key")]
+#[test_case(
+    "{", "-340282366920938463463374607431768211456", ": value}",
+    "integer key out of range"; "negative magnitude"
+)]
+#[test_case(
+    "{", "0x100000000000000000000000000000000", ": value}",
+    "integer key out of range"; "hexadecimal magnitude"
+)]
+#[test_case("[", "1e9999", ": value]", "float out of range"; "compact flow pair")]
+#[test_case("{[", ABOVE_U128, "]: value}", "integer key out of range"; "sequence item")]
+#[test_case("{{x: ", "1e9999", "}: value}", "float out of range"; "mapping value in a key")]
+#[test_case("[&n ", ABOVE_U128, ", {*n : value}]", "integer key out of range"; "alias target")]
+#[test_case("{!!float ", "'1e9999'", ": value}", "float out of range"; "tagged scalar")]
+fn numeric_key_limits_point_to_the_scalar(prefix: &str, scalar: &str, suffix: &str, message: &str) {
+    let source = format!("{prefix}{scalar}{suffix}");
+    let error = parse(&source).unwrap_err();
+    assert_eq!(error.message, message);
+    assert_eq!(error.location.span.slice(&source), Some(scalar));
+}
+
+#[test]
+fn numeric_limits_apply_only_to_numbers_in_keys() {
+    let source =
+        format!("integer: {ABOVE_U128}\nfloat: 1e9999\n!!str {ABOVE_U128}: x\n!Port 1e9999: y");
+    parse(&source).unwrap();
 }
 
 #[test]

@@ -1,12 +1,9 @@
 //! Mapping key equality under the [YAML core schema](https://yaml.org/spec/1.2.2/#3213-node-comparison).
 
-mod number;
-
 use std::collections::{HashMap, HashSet};
 
 use crate::schema::{self, CoreType, ScalarType};
 use crate::{Budget, Entry, Error, Node, NodeId, NodeKind, ParseOptions, Scalar, ScalarStyle};
-use number::Number;
 
 const DUPLICATE: &str = "duplicate mapping key";
 const WORK_LIMIT: &str = "mapping key work limit exceeded";
@@ -74,7 +71,8 @@ enum Key<'a> {
     Null,
     Bool(bool),
     String(&'a str),
-    Number(Number<'a>),
+    Integer(bool, u128),
+    Float(u64),
     Tagged(&'a str, &'a str),
     Sequence(Option<&'a str>, Vec<usize>),
     Mapping(Option<&'a str>, Vec<[usize; 2]>),
@@ -182,7 +180,7 @@ impl<'a> Keys<'a> {
                 }
             }
             NodeKind::Scalar(scalar) => {
-                let key = self.scalar(node, scalar)?;
+                let key = Self::scalar(node, scalar)?;
                 let identity = self.intern(key);
                 self.visited.insert(id, Visit::Complete(identity));
                 self.children.push(identity);
@@ -249,7 +247,7 @@ impl<'a> Keys<'a> {
         }
     }
 
-    fn scalar(&self, node: &'a Node<'_>, scalar: &'a Scalar<'_>) -> Result<Key<'a>, Error> {
+    fn scalar(node: &'a Node<'_>, scalar: &'a Scalar<'_>) -> Result<Key<'a>, Error> {
         let text = scalar.value.as_ref();
         let kind = match node.tag.as_ref().map(|tag| tag.value.as_ref()) {
             None if scalar.style == ScalarStyle::Plain => schema::classify(text),
@@ -264,8 +262,25 @@ impl<'a> Keys<'a> {
             ScalarType::Null => Key::Null,
             ScalarType::Bool => Key::Bool(text.eq_ignore_ascii_case("true")),
             ScalarType::String => Key::String(text),
-            ScalarType::Int => Key::Number(Number::integer(text, &self.work, node.span)?),
-            ScalarType::Float => Key::Number(Number::float(text)),
+            ScalarType::Int => {
+                let (digits, radix) = schema::radix_digits(text).unwrap_or((text, 10));
+                let magnitude = u128::from_str_radix(digits.trim_start_matches(['+', '-']), radix)
+                    .map_err(|_| Error::new("integer key out of range", scalar.span))?;
+                Key::Integer(text.starts_with('-') && magnitude != 0, magnitude)
+            }
+            ScalarType::Float => {
+                // special_float gives all NaN spellings the same bit pattern.
+                let value = if let Some(value) = schema::special_float(text) {
+                    value
+                } else {
+                    let value: f64 = text.parse().expect("classified decimal float");
+                    if !value.is_finite() {
+                        return Err(Error::new("float out of range", scalar.span));
+                    }
+                    value
+                };
+                Key::Float(if value == 0.0 { 0 } else { value.to_bits() })
+            }
         })
     }
 }

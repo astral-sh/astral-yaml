@@ -189,8 +189,8 @@ impl<'budget, I> Context<'budget, I> {
     }
 }
 
-/// An application visitor can skip a mapping or recover from a numeric conversion
-/// error. Check numeric keys in the editable document independently of that visitor.
+/// An application visitor can skip a mapping or recover from an error.
+/// Check key tags and alias expansion independently of that visitor.
 #[cfg(feature = "editable")]
 pub(crate) fn check_document_keys(stream: &Stream<'_>) -> Result<()> {
     let budget = Budget::new(DEFAULT_WORK_LIMIT);
@@ -602,7 +602,7 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
                     .collect::<Result<Vec<_>>>()?;
                 ancestors.pop();
                 pairs.sort();
-                if pairs.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+                if !I::UNIQUE_KEYS && pairs.windows(2).any(|pair| pair[0].0 == pair[1].0) {
                     return Err(Error::at("duplicate mapping key", node.span()));
                 }
 
@@ -621,20 +621,14 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
     }
 
     fn check_mapping_keys(self, entries: &[I::Entry]) -> Result<()> {
-        let mut keys = None;
+        let mut draft_keys = (!I::UNIQUE_KEYS).then(HashSet::new);
         let mut ancestors = Vec::new();
         for (index, (id, _)) in entries.iter().map(Entry::ids).enumerate() {
             let de = self.child(id);
             let node = de.raw_node()?;
-            // Untagged strings, booleans and nulls need no conversion here.
-            if I::UNIQUE_KEYS
-                && let NodeKind::Scalar(scalar) = node.kind()
-                && node.tag().is_none()
-                && (scalar.style() != ScalarStyle::Plain
-                    || !matches!(
-                        schema::classify(scalar.value()),
-                        ScalarType::Int | ScalarType::Float
-                    ))
+            // The parser already checked key equality and numeric limits. Tags
+            // and aliases still need Serde's type and expansion checks.
+            if I::UNIQUE_KEYS && node.tag().is_none() && matches!(node.kind(), NodeKind::Scalar(_))
             {
                 continue;
             }
@@ -643,13 +637,9 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
                 .key_node(node, &mut ancestors)
                 .map_err(|error| error.in_path(format_args!(".key_at({index})")))?;
 
-            // Integer conversion can fail, but only rounding to f64 can make
-            // distinct YAML keys equal. Draft keys still need a full comparison.
-            if I::UNIQUE_KEYS && !key.contains_float() {
-                continue;
-            }
-
-            if !keys.get_or_insert_with(HashSet::new).insert(key) {
+            if let Some(keys) = &mut draft_keys
+                && !keys.insert(key)
+            {
                 let error = Error::at("duplicate mapping key", node.span());
                 return Err(error.in_path(format_args!(".key_at({index})")));
             }
@@ -818,22 +808,6 @@ enum Key<'input> {
 }
 
 impl Key<'_> {
-    fn contains_float(&self) -> bool {
-        match self {
-            Self::Float(_) => true,
-            Self::Sequence(items) => items.iter().any(Self::contains_float),
-            Self::Mapping(entries) => entries
-                .iter()
-                .any(|(key, value)| key.contains_float() || value.contains_float()),
-            Self::Tagged(_, value) => value.contains_float(),
-            Self::Null
-            | Self::Bool(_)
-            | Self::String(_)
-            | Self::Integer(..)
-            | Self::Reference(_) => false,
-        }
-    }
-
     fn write_identity(&self, output: &mut String) {
         use std::fmt::Write;
 

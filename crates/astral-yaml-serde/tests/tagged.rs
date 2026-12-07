@@ -628,3 +628,19 @@ fn tag_serialization_validates_the_private_protocol() {
     };
     assert_eq!(to_string(&record).unwrap(), "- \"!Text\"\n- \"!Text\"\n");
 }
+
+#[test_case(
+    "int",
+    "340282366920938463463374607431768211456",
+    "integer key out of range"
+)]
+#[test_case("float", "1e10000", "float out of range")]
+fn serialization_checks_numeric_limits_on_tagged_keys(tag: &str, value: &str, message: &str) {
+    let key = Tagged {
+        tag: format!("tag:yaml.org,2002:{tag}"),
+        value,
+    };
+    let error = to_string(&BTreeMap::from([(key, 1)])).unwrap_err();
+    assert_eq!(error.kind, astral_yaml_serde::ErrorKind::Serde);
+    assert_eq!(error.message, message);
+}

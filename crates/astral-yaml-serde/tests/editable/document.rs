@@ -110,11 +110,15 @@ fn duplicate_key_diagnostics_retain_the_normalized_input() {
     assert_eq!(range.text(), "key");
 }
 
-#[test]
-fn unvisited_mappings_still_check_for_float_rounding() {
-    let error = Editable::<Unvisited>::parse("outer: {1.0: x, 1.0000000000000001: y}").unwrap_err();
+// https://yaml.org/spec/1.2.2/#333-recognized-and-valid-tags
+#[test_case("outer: {a: x, !!int bad: y}"; "scalar key")]
+#[test_case("outer: {a: x, {k: !!int bad}: y}"; "value inside a mapping key")]
+#[test_case("outer: {a: x, {!!int bad: v}: y}"; "key inside a mapping key")]
+#[test_case("[&k !!int bad, {a: x, *k : y}]"; "alias key")]
+fn unvisited_mappings_still_check_explicit_key_tags(source: &str) {
+    let error = Editable::<Unvisited>::parse(source).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Serde);
-    assert_eq!(error.message, "duplicate mapping key");
+    assert_eq!(error.message, "scalar does not match its tag");
 }
 
 #[test_case("[&a [*a], { *a : 0, *a : 1 }]", false; "aliases of the same recursive key")]
@@ -123,6 +127,7 @@ fn unvisited_mappings_still_check_for_float_rounding() {
 #[test_case("{? {{x: 0, x: 1}: ok}: a, other: b}", false; "invalid key within a mapping key")]
 #[test_case("{? {ok: {x: 0, x: 1}}: a, other: b}", false; "invalid value within a mapping key")]
 #[test_case("outer: {1: a, 01: b}", false; "unvisited equivalent integer keys")]
+#[test_case("outer: {1.0: x, 1.0000000000000001: y}", false; "unvisited rounded float keys")]
 fn unvisited_mappings_compare_yaml_keys(source: &str, unique: bool) {
     // Keys compare by tag and content. Equality of distinct cyclic nodes is implementation-defined.
     // https://yaml.org/spec/1.2.2/#3213-node-comparison
@@ -130,6 +135,7 @@ fn unvisited_mappings_compare_yaml_keys(source: &str, unique: bool) {
         Ok(_) => assert!(unique),
         Err(error) => {
             assert!(!unique);
+            assert_eq!(error.kind, ErrorKind::Syntax);
             assert_eq!(error.message, "duplicate mapping key");
         }
     }

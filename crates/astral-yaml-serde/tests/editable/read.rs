@@ -175,3 +175,18 @@ fn a_pending_duplicate_can_be_read_as_an_error_and_repaired() {
         .unwrap();
     assert_eq!(document.value()["c"], 2);
 }
+
+// https://yaml.org/spec/1.2.2/#3213-node-comparison
+#[test]
+fn a_pending_duplicate_inside_a_mapping_key_is_rejected() {
+    let mut document = Editable::<YamlValue>::parse("{{a: 1, b: 2}: value}").unwrap();
+    document
+        .edit(|root| {
+            let mut fields = root.into_mapping()?;
+            fields.key_at(0)?.into_mapping()?.key_at(1)?.set("a")?;
+            let error = fields.read::<YamlValue>().unwrap_err();
+            assert_eq!(error.message, "duplicate mapping key");
+            fields.key_at(0)?.into_mapping()?.key_at(1)?.set("b")
+        })
+        .unwrap();
+}

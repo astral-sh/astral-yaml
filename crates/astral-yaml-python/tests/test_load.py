@@ -47,9 +47,10 @@ def test_loads_rejects_keys_that_round_to_the_same_float() -> None:
     )
 
 
-def test_loads_distinguishes_large_integer_keys() -> None:
-    first = 2**256
-    assert yaml.loads(f"{first}: a\n{first + 1}: b") == {first: "a", first + 1: "b"}
+def test_loads_rejects_oversized_integer_key() -> None:
+    assert _loads_error(f"{2**128}: a") == snapshot(
+        "integer key out of range at bytes 0..39 (line 1, column 1)"
+    )
 
 
 def test_loads_rejects_sequence_key() -> None:

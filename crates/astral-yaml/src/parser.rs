@@ -52,8 +52,8 @@ pub struct ParseOptions {
     pub max_nodes: usize,
 
     /// Maximum UTF-8 input length in bytes. The same limit applies separately to the
-    /// total length of expanded shorthand tags in the stream and to work
-    /// comparing large numeric keys and expanded tags.
+    /// total length of expanded shorthand tags in the stream and to tag
+    /// bytes visited when comparing collection keys.
     pub max_input_bytes: usize,
 
     /// Allow continuation lines of flow sequences, flow mappings, and single-
@@ -81,6 +81,7 @@ impl Default for ParseOptions {
 /// Parses a UTF-8 YAML stream with the default resource limits.
 ///
 /// Mapping keys must be unique under the [YAML core schema](https://yaml.org/spec/1.2.2/#103-core-schema).
+/// In keys, integer magnitudes must fit in a `u128` and floats are compared as `f64`.
 ///
 /// # Errors
 /// Returns a located error for invalid syntax, duplicate keys, or an exceeded resource limit.
@@ -1115,7 +1116,7 @@ impl<'source> Parser<'source> {
     fn check_mapping(&mut self, id: NodeId, entries: &[Entry]) -> Result<()> {
         // String keys can be compared now. Aliases in other keys may refer
         // to an enclosing collection that is still being parsed.
-        if entries.len() > 1 && !crate::keys::check_strings(&self.nodes, entries)? {
+        if !crate::keys::check_strings(&self.nodes, entries)? {
             self.deferred_keys.push(id);
         }
         Ok(())
@@ -1498,6 +1499,7 @@ impl<'source> Parser<'source> {
 
                 let entry = self.flow_pair(start, key, b']', parent, depth + 2)?;
                 let pair = self.empty(start)?;
+                self.check_mapping(pair, std::slice::from_ref(&entry))?;
                 self.nodes[pair.0].span.end = entry.span.end;
                 self.nodes[pair.0].kind = NodeKind::Mapping {
                     entries: vec![entry],
