@@ -3,7 +3,7 @@ use std::str::FromStr;
 use crate::Error;
 use crate::edit::{self, Cursor, PathSegment};
 use crate::syntax::{DocumentSyntax, Editor};
-use astral_yaml::ParseOptions;
+use astral_yaml::{ParseOptions, Stream};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -85,19 +85,30 @@ impl<T: DeserializeOwned> Editable<T> {
     /// does not contain exactly one document, cannot be deserialized as `T`, or
     /// exceeds a resource limit.
     pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Self, Error> {
-        let syntax = DocumentSyntax::load(source, options)?.escape_non_printable()?;
-        Self::from_syntax(syntax)
+        let (syntax, value) = DocumentSyntax::load_with(source, options, |stream| {
+            // Escaping changes source spans. In that case, deserialize the rewritten text.
+            (!stream.source().contains(crate::ser::non_printable)).then(|| Self::read(stream))
+        })?;
+        match value {
+            Some(value) => Self::with_value(syntax, value),
+            None => Self::from_syntax(syntax.escape_non_printable()?),
+        }
+    }
+
+    fn read(stream: &Stream<'_>) -> Result<T, Error> {
+        let value = crate::from_stream(stream)?;
+        crate::de::check_document_keys(stream)?;
+        Ok(value)
     }
 
     fn from_syntax(syntax: DocumentSyntax) -> Result<Self, Error> {
         let value = astral_yaml::parse_with_options(syntax.source(), syntax.options())
             .map_err(Error::from)
-            .and_then(|stream| {
-                let value = crate::from_stream(&stream)?;
-                crate::de::check_document_keys(&stream)?;
-                Ok(value)
-            });
+            .and_then(|stream| Self::read(&stream));
+        Self::with_value(syntax, value)
+    }
 
+    fn with_value(syntax: DocumentSyntax, value: Result<T, Error>) -> Result<Self, Error> {
         match value {
             Ok(value) => Ok(Self { value, syntax }),
             Err(error) => Err(error.retain_source(syntax.into_yaml())),

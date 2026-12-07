@@ -10,6 +10,14 @@ struct Config {
     timeout: Spanned<u8>,
 }
 
+// https://yaml.org/spec/1.2.2/#51-character-set
+#[test]
+fn typed_spans_follow_escapes_inserted_when_loading() {
+    let document = Editable::<Config>::parse("label: 'a\u{80}b'\ntimeout: 30\n").unwrap();
+    let timeout = &document.value().timeout;
+    assert_eq!(timeout.span.slice(document.source()), Some("30"));
+}
+
 #[test]
 fn typed_edits_preserve_unknown_fields_and_refresh_metadata() {
     let source = indoc! {r"

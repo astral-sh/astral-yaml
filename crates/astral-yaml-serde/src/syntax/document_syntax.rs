@@ -2,7 +2,7 @@ use super::source::{self, Source};
 use super::splice::{self, OuterComments};
 use super::{Comment, CommentPosition, Node, emit};
 use astral_yaml::comments::CommentIndex;
-use astral_yaml::{Error, NodeId, ParseOptions, SourceMap};
+use astral_yaml::{Error, NodeId, ParseOptions, SourceMap, Stream};
 use std::borrow::Cow;
 
 /// An owned YAML document, including its source and comments.
@@ -23,9 +23,17 @@ impl DocumentSyntax {
         Self::parse_with_options(source, ParseOptions::default())
     }
 
-    /// Retain the normalized input for diagnostics when loading an editable document.
     pub(crate) fn load(source: &str, options: ParseOptions) -> Result<Self, crate::Error> {
-        Self::parse_with_options(source, options).map_err(|error| {
+        Self::load_with(source, options, |_| ()).map(|(syntax, ())| syntax)
+    }
+
+    /// Retain the normalized input for diagnostics when loading an editable document.
+    pub(crate) fn load_with<T>(
+        source: &str,
+        options: ParseOptions,
+        read: impl FnOnce(&Stream<'_>) -> T,
+    ) -> Result<(Self, T), crate::Error> {
+        Self::parse_with(source, options, read).map_err(|error| {
             let error = crate::Error::from(error);
             if source.len() > options.max_input_bytes {
                 error
@@ -37,6 +45,14 @@ impl DocumentSyntax {
 
     /// Parse one document with LF line endings. Spans refer to the normalized source.
     pub(crate) fn parse_with_options(source: &str, options: ParseOptions) -> Result<Self, Error> {
+        Self::parse_with(source, options, |_| ()).map(|(syntax, ())| syntax)
+    }
+
+    fn parse_with<T>(
+        source: &str,
+        options: ParseOptions,
+        read: impl FnOnce(&Stream<'_>) -> T,
+    ) -> Result<(Self, T), Error> {
         // Let the parser reject oversized input before allocating a normalized copy.
         let source = if source.len() > options.max_input_bytes {
             Cow::Borrowed(source)
@@ -57,6 +73,8 @@ impl DocumentSyntax {
         let mut after = after.iter().copied();
         let end_marker = after.next();
         let extra_end_markers = after.collect();
+        // Deserialize before moving the parsed nodes into the owned syntax tree.
+        let value = read(&stream);
         let mut nodes: Vec<_> = stream
             .into_nodes()
             .into_iter()
@@ -76,7 +94,7 @@ impl DocumentSyntax {
                 span: attached.comment.span,
             });
         }
-        Ok(Self {
+        let syntax = Self {
             source: Source {
                 nodes,
                 contents,
@@ -89,16 +107,13 @@ impl DocumentSyntax {
                 extra_end_markers,
                 text: source.into_owned(),
             },
-        })
+        };
+        Ok((syntax, value))
     }
 
     /// JSON-compatible quoted input can contain characters that a YAML writer
     /// must escape. Rewrite just those scalars before retaining the source.
     pub(crate) fn escape_non_printable(self) -> Result<Self, Error> {
-        if !self.source.text.contains(crate::ser::non_printable) {
-            return Ok(self);
-        }
-
         let scalars = self
             .source
             .nodes
