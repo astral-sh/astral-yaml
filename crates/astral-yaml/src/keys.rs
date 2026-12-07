@@ -11,9 +11,11 @@ use number::Number;
 const DUPLICATE: &str = "duplicate mapping key";
 const WORK_LIMIT: &str = "mapping key work limit exceeded";
 
-pub(crate) fn check(nodes: &[Node<'_>], options: ParseOptions) -> Result<(), Error> {
-    // Aliases can refer to an enclosing collection, so compare keys only once
-    // all the collections in the arena are complete.
+pub(crate) fn check_deferred(
+    nodes: &[Node<'_>],
+    mappings: &[NodeId],
+    options: ParseOptions,
+) -> Result<(), Error> {
     let mut keys = Keys {
         nodes,
         identities: HashMap::new(),
@@ -23,11 +25,8 @@ pub(crate) fn check(nodes: &[Node<'_>], options: ParseOptions) -> Result<(), Err
         visits: Budget::new(options.max_nodes),
         work: Budget::new(options.max_input_bytes),
     };
-    for node in nodes {
-        if let NodeKind::Mapping { entries, .. } = &node.kind
-            && entries.len() > 1
-            && !check_strings(nodes, entries)?
-        {
+    for id in mappings {
+        if let NodeKind::Mapping { entries, .. } = &nodes[id.index()].kind {
             keys.check_mapping(entries)?;
         }
     }
@@ -36,8 +35,8 @@ pub(crate) fn check(nodes: &[Node<'_>], options: ParseOptions) -> Result<(), Err
 
 /// Return false if a key needs general node comparison. Most mappings have
 /// just a few string keys and need no allocation.
-fn check_strings(nodes: &[Node<'_>], entries: &[Entry]) -> Result<bool, Error> {
-    let mut small = [""; 8];
+pub(crate) fn check_strings(nodes: &[Node<'_>], entries: &[Entry]) -> Result<bool, Error> {
+    let mut small = [""; 16];
     let mut large = (entries.len() > small.len()).then(|| HashSet::with_capacity(entries.len()));
 
     for (index, entry) in entries.iter().enumerate() {

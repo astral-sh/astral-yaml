@@ -92,8 +92,8 @@ fn expanded_tags_in_aliased_keys() {
     ");
 }
 
-#[test_case(7)]
-#[test_case(8)]
+#[test_case(15)]
+#[test_case(16)]
 #[test_case(64)]
 fn mapping_size_does_not_change_key_comparison(count: usize) {
     let mut source = String::new();

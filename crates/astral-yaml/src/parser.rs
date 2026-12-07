@@ -121,6 +121,7 @@ pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Stream<
         byte_order_marks: Vec::new(),
         document_end_markers: Vec::new(),
         elements: Budget::new(options.max_nodes),
+        deferred_keys: Vec::new(),
         deepest_node: 0,
         line_start: 0,
         lf_window: Cell::new(Span::default()),
@@ -144,6 +145,7 @@ struct Parser<'source> {
     byte_order_marks: Vec<Span>,
     document_end_markers: Vec<Span>,
     elements: Budget,
+    deferred_keys: Vec<NodeId>,
     deepest_node: usize,
     line_start: usize,
     lf_window: Cell<Span>,
@@ -322,7 +324,7 @@ impl<'source> Parser<'source> {
     }
 
     fn check_block_indentation(&self) -> Result<()> {
-        if self.source[self.line_start..self.pos].contains('\t') {
+        if self.source.as_bytes()[self.line_start..self.pos].contains(&b'\t') {
             return Err(self.error("tab in block indentation"));
         }
         Ok(())
@@ -512,7 +514,9 @@ impl<'source> Parser<'source> {
         }
 
         self.validate_characters()?;
-        crate::keys::check(&self.nodes, self.options)?;
+        if !self.deferred_keys.is_empty() {
+            crate::keys::check_deferred(&self.nodes, &self.deferred_keys, self.options)?;
+        }
 
         Ok(Stream {
             source: self.source,
@@ -707,14 +711,14 @@ impl<'source> Parser<'source> {
 
         let start = self.pos;
         let indent = self.column();
-        let prefix = &self.source[self.pos - indent..self.pos];
-        if prefix.contains('\t') {
+        let prefix = &self.source.as_bytes()[self.line_start..self.pos];
+        if prefix.contains(&b'\t') {
             let block_collection = self.indicator(b'-')
                 || self.indicator(b'?')
                 || self.indicator(b':')
                 || self.simple_colon().is_some();
             if block_collection
-                || (prefix.bytes().all(is_space) && signed(self.leading_spaces()) <= parent)
+                || (prefix.iter().copied().all(is_space) && signed(self.leading_spaces()) <= parent)
             {
                 return Err(self.error("tab in block indentation"));
             }
@@ -1099,12 +1103,22 @@ impl<'source> Parser<'source> {
         }
 
         self.nodes[id.0].span.end = end;
+        self.check_mapping(id, &entries)?;
         self.nodes[id.0].kind = NodeKind::Mapping {
             entries,
             style: CollectionStyle::Block,
         };
 
         Ok(id)
+    }
+
+    fn check_mapping(&mut self, id: NodeId, entries: &[Entry]) -> Result<()> {
+        // String keys can be compared now. Aliases in other keys may refer
+        // to an enclosing collection that is still being parsed.
+        if entries.len() > 1 && !crate::keys::check_strings(&self.nodes, entries)? {
+            self.deferred_keys.push(id);
+        }
+        Ok(())
     }
 
     #[inline]
@@ -1335,6 +1349,9 @@ impl<'source> Parser<'source> {
     }
 
     fn finish_node(&mut self, id: NodeId, kind: NodeKind<'source>) -> Result<NodeId> {
+        if let NodeKind::Mapping { entries, .. } = &kind {
+            self.check_mapping(id, entries)?;
+        }
         let node = &mut self.nodes[id.0];
         if matches!(kind, NodeKind::Alias { .. }) && (node.tag.is_some() || node.anchor.is_some()) {
             return Err(self.error("aliases cannot have node properties"));
