@@ -1152,16 +1152,18 @@ impl<'source> Parser<'source> {
 
     #[inline]
     fn implicit_mapping_value(&mut self, indent: usize, depth: usize) -> Result<NodeId> {
-        if self.simple_colon().is_some() || self.indicator(b'-') || self.indicator(b'?') {
-            return Err(self.error("compact mapping is not allowed after an implicit key"));
+        // Quoted scalars and flow collections have an explicit end. Parse them
+        // once and let finish_line reject a trailing mapping separator.
+        if !matches!(self.byte(), Some(b'[' | b'{' | b'\'' | b'"')) {
+            if self.simple_colon().is_some() || self.indicator(b'-') || self.indicator(b'?') {
+                return Err(self.error("compact mapping is not allowed after an implicit key"));
+            }
+
+            if matches!(self.byte(), Some(b'!' | b'&' | b'|' | b'>' | b'?' | b':')) {
+                return self.block(signed(indent), depth, SequenceIndent::Optional);
+            }
         }
 
-        if matches!(self.byte(), Some(b'!' | b'&' | b'|' | b'>' | b'?' | b':')) {
-            return self.block(signed(indent), depth, SequenceIndent::Optional);
-        }
-
-        // Lookahead has ruled out a block collection. Parse the inline
-        // value without repeating block dispatch.
         let value = self.inline(CollectionStyle::Block, signed(indent), depth)?;
         self.finish_line()?;
         Ok(value)

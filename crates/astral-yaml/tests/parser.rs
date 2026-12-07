@@ -1362,6 +1362,10 @@ fn collection_keys_allow_quotes_inside_plain_scalars() {
 
 // https://yaml.org/spec/1.2.2/#61-indentation-spaces
 // https://yaml.org/spec/1.2.2/#822-block-mappings
+#[test_case("a: [b, c]: d")]
+#[test_case("a: {b: c} : d")]
+#[test_case("a: 'b': c")]
+#[test_case(r#"a: "b" : c"#)]
 #[test_case("a: ?")]
 #[test_case("a: ? # comment\n")]
 #[test_case("- a: ?\n")]
