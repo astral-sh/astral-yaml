@@ -70,10 +70,6 @@ fn untagged_scalars_deserialize_as_text(source: &str, expected: &str) {
 #[test_case("[]")]
 #[test_case("{}")]
 #[test_case("!!int '42'")]
-// https://yaml.org/spec/1.2.2/#333-recognized-and-valid-tags
-#[test_case("!!int nope")]
-#[test_case("!!bool 2")]
-#[test_case("!!seq scalar")]
 #[test_case("!Local x")]
 fn non_string_tags_reject_text_destinations(source: &str) {
     assert!(from_str::<String>(source).is_err(), "{source}");
@@ -632,6 +628,21 @@ fn located_failures_and_document_count() {
     assert_eq!(error.message, "document index out of bounds");
 }
 
+// https://yaml.org/spec/1.2.2/#71-alias-nodes
+#[test_case("{a: 1, b: 2}", 5; "scalar keys")]
+#[test_case("{[a, b]: 1}", 5; "sequence key")]
+#[test_case("[&key a, {*key : 1}]", 6; "alias and target")]
+fn parsed_mapping_keys_charge_only_the_visits_needed_to_deserialize(source: &str, visits: usize) {
+    let stream = astral_yaml::parse(source).unwrap();
+    let budget = Budget::new(visits);
+    let policy = DeserializationPolicy {
+        work_budget: Some(&budget),
+        ..DeserializationPolicy::default()
+    };
+    from_document_with_policy::<de::IgnoredAny>(&stream, 0, policy).unwrap();
+    assert_eq!(budget.remaining(), 0);
+}
+
 #[test]
 fn serde_work_budget_shares_alias_costs_across_documents() {
     let stream = astral_yaml::parse("--- [&item value, *item]\n--- [other]\n").unwrap();
@@ -918,14 +929,4 @@ fn a_rounded_key_collision_identifies_the_second_key() {
     1 | {1.0: a, 1.0000000000000001: b}
       |          ^^^^^^^^^^^^^^^^^^ duplicate mapping key
     ");
-}
-
-// https://yaml.org/spec/1.2.2/#333-recognized-and-valid-tags
-#[test]
-fn collection_tags_must_match_the_requested_type() {
-    for source in ["!!str []", "!!int {}", "!!map []", "!!seq {}"] {
-        assert!(from_str::<Value>(source).is_err(), "{source}");
-    }
-
-    from_str::<Value>("!!map {a: !!seq [1]}").unwrap();
 }

@@ -3,7 +3,7 @@ use super::input::{Entry, Input, Kind as NodeKind, Node, Parsed, Scalar, ScalarO
 use crate::tagged::is_core_tag;
 use crate::with::yaml_tag;
 use crate::{AttachedComment, CommentPlacement, Error, commented, spanned, tagged, value};
-use astral_yaml::schema::{self, CoreType, Key, ScalarType};
+use astral_yaml::schema::{self, Key, ScalarType};
 use astral_yaml::{Budget, NodeId, ParseOptions, ScalarStyle, Span, Stream};
 use serde::de::{
     self, Deserialize, DeserializeSeed, EnumAccess, IntoDeserializer, MapAccess, SeqAccess,
@@ -187,28 +187,6 @@ impl<'budget, I> Context<'budget, I> {
             yaml_tag: false,
         }
     }
-}
-
-/// An application visitor can skip a mapping or recover from an error.
-/// Check key tags and alias expansion independently of that visitor.
-#[cfg(feature = "editable")]
-pub(crate) fn check_document_keys(stream: &Stream<'_>) -> Result<()> {
-    let budget = Budget::new(DEFAULT_WORK_LIMIT);
-    let context = Context::new(Parsed::new(stream, 0), &budget);
-    for (index, node) in stream.nodes().iter().enumerate() {
-        if let astral_yaml::NodeKind::Mapping { entries, .. } = &node.kind
-            && entries.len() > 1
-        {
-            context
-                .deserializer(NodeId::from_index(index))
-                .check_mapping_keys(entries)
-                .map_err(|mut error| {
-                    error.path = None;
-                    error.with_source(stream.source())
-                })?;
-        }
-    }
-    Ok(())
 }
 
 /// String keys retain their decoded text so the serializer can compare them
@@ -396,22 +374,21 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
     fn scalar(self, expected: ScalarType) -> Result<(ScalarOf<'input, 'de, I>, ScalarType)> {
         let node = self.node()?;
 
-        // Text destinations only need type checks for explicit core tags.
-        if expected == ScalarType::String
-            && (node.tag().is_none() || self.tag_state == TagState::ConsumedApplication)
-        {
-            let NodeKind::Scalar(scalar) = node.kind() else {
-                return Err(Error::at("expected a scalar", node.span()));
-            };
-
-            return Ok((scalar, ScalarType::String));
-        }
-
         self.reject_tag(node)?;
-        let value = self.scalar_value(node)?;
-        self.check_core_tag(node, CoreType::Scalar(expected))?;
+        let (scalar, kind) = self.scalar_value(node)?;
 
-        Ok(value)
+        // An explicit core tag constrains the destination. Untagged scalars
+        // can also be read as text, and floats accept integer inputs.
+        if matches!(
+            self.tag_state,
+            TagState::Unconsumed | TagState::ConsumedCore
+        ) && node.tag().is_some_and(|tag| tag != "!")
+            && kind != expected
+            && !(expected == ScalarType::Float && kind == ScalarType::Int)
+        {
+            return Err(Error::at("tag does not match requested type", node.span()));
+        }
+        Ok((scalar, kind))
     }
 
     fn reject_tag(self, node: I::Node<'input>) -> Result<()> {
@@ -450,29 +427,14 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
             return Err(Error::at("expected a scalar", node.span()));
         };
 
-        let tag = match self.tag_state {
-            TagState::ConsumedApplication => return Ok((s, schema::classify(s.value()))),
-            TagState::BufferedVariant => None,
-            TagState::Unconsumed | TagState::ConsumedCore => node.tag(),
-        };
-
-        let kind = match tag {
-            Some("!") => ScalarType::String,
-            Some(tag) => match CoreType::from_tag(tag) {
-                Some(CoreType::Scalar(kind)) => kind,
-                _ => return Err(Error::at("unsupported scalar tag", node.span())),
-            },
-            None if s.style() == ScalarStyle::Plain => schema::classify(s.value()),
-            None => ScalarType::String,
-        };
-
-        if tag.is_some() && kind != ScalarType::String {
-            let actual = schema::classify(s.value());
-            if actual != kind && !(kind == ScalarType::Float && actual == ScalarType::Int) {
-                return Err(Error::at("scalar does not match its tag", s.span()));
+        let kind = match self.tag_state {
+            TagState::Unconsumed | TagState::ConsumedCore => s.resolved_type(),
+            TagState::ConsumedApplication => schema::classify(s.value()),
+            TagState::BufferedVariant if s.style() == ScalarStyle::Plain => {
+                schema::classify(s.value())
             }
-        }
-
+            TagState::BufferedVariant => ScalarType::String,
+        };
         Ok((s, kind))
     }
 
@@ -496,34 +458,9 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         Ok(ResolvedScalar::new(scalar.value(), kind, scalar.span()))
     }
 
-    fn check_core_tag(self, node: I::Node<'input>, expected: CoreType) -> Result<()> {
-        if self.tag_state == TagState::ConsumedApplication {
-            return Ok(());
-        }
-
-        // Non-specific `!` follows the node's shape (and forces scalar text).
-        // Application tags are checked separately by reject_tag.
-        let Some(declared) = node.tag().and_then(CoreType::from_tag) else {
-            return Ok(());
-        };
-
-        // Floating-point destinations also accept YAML integers.
-        match (expected, declared) {
-            (CoreType::Scalar(ScalarType::Float), CoreType::Scalar(ScalarType::Int)) => Ok(()),
-            _ if expected == declared => Ok(()),
-            _ => Err(Error::at("tag does not match requested type", node.span())),
-        }
-    }
-
+    // Drafts and separately serialized keys have no enclosing parsed mapping.
     fn key(self, ancestors: &mut Vec<NodeId>) -> Result<TreeKey<'input>> {
-        self.key_node(self.raw_node()?, ancestors)
-    }
-
-    fn key_node(
-        self,
-        node: I::Node<'input>,
-        ancestors: &mut Vec<NodeId>,
-    ) -> Result<TreeKey<'input>> {
+        let node = self.raw_node()?;
         let tag = node.tag().filter(|tag| !is_core_tag(tag));
         if let Some(tag) = tag {
             // Aliases can bring the same tag into many keys. Charge for each
@@ -541,14 +478,10 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         }
 
         match node.kind() {
-            NodeKind::Scalar(_) => {
-                let (scalar, kind) = self.scalar_value(node)?;
-                Key::scalar(kind, scalar.value())
-                    .map(TreeKey)
-                    .map_err(|message| Error::at(message, scalar.span()))
-            }
+            NodeKind::Scalar(scalar) => Key::scalar(scalar.resolved_type(), scalar.value())
+                .map(TreeKey)
+                .map_err(|message| Error::at(message, scalar.span())),
             NodeKind::Sequence { items, .. } => {
-                self.check_core_tag(node, CoreType::Sequence)?;
                 ancestors.push(self.id);
                 let children = items
                     .iter()
@@ -558,7 +491,6 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
                 Ok(TreeKey(Key::Sequence(tag, children)))
             }
             NodeKind::Mapping { entries, .. } => {
-                self.check_core_tag(node, CoreType::Mapping)?;
                 ancestors.push(self.id);
                 let mut pairs = entries
                     .iter()
@@ -590,31 +522,20 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         }
     }
 
-    fn check_mapping_keys(self, entries: &[I::Entry]) -> Result<()> {
-        let mut draft_keys = (!I::UNIQUE_KEYS).then(HashSet::new);
+    fn check_draft_keys(self, entries: &[I::Entry]) -> Result<()> {
+        let mut keys = HashSet::with_capacity(entries.len());
         let mut ancestors = Vec::new();
         for (index, (id, _)) in entries.iter().map(Entry::ids).enumerate() {
-            let de = self.child(id);
-            let node = de.raw_node()?;
-            // The parser already checked key equality and numeric limits. Tags
-            // and aliases still need Serde's type and expansion checks.
-            if I::UNIQUE_KEYS && node.tag().is_none() && matches!(node.kind(), NodeKind::Scalar(_))
-            {
-                continue;
-            }
-
-            let key = de
-                .key_node(node, &mut ancestors)
+            let key = self
+                .child(id)
+                .key(&mut ancestors)
                 .map_err(|error| error.in_path(format_args!(".key_at({index})")))?;
-
-            if let Some(keys) = &mut draft_keys
-                && !keys.insert(key)
-            {
-                let error = Error::at("duplicate mapping key", node.span());
+            if !keys.insert(key) {
+                let span = self.context.input.node(id)?.span();
+                let error = Error::at("duplicate mapping key", span);
                 return Err(error.in_path(format_args!(".key_at({index})")));
             }
         }
-
         Ok(())
     }
 
@@ -628,9 +549,9 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
             return Err(Error::at("expected a mapping", node.span()));
         };
 
-        self.check_core_tag(node, CoreType::Mapping)?;
-
-        self.check_mapping_keys(entries)?;
+        if !I::UNIQUE_KEYS {
+            self.check_draft_keys(entries)?;
+        }
 
         let mut access = Mapping {
             de: self,
@@ -658,8 +579,6 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         let NodeKind::Sequence { items, .. } = node.kind() else {
             return Err(Error::at("expected a sequence", node.span()));
         };
-
-        self.check_core_tag(node, CoreType::Sequence)?;
 
         let mut access = Sequence {
             de: self,
@@ -1011,7 +930,6 @@ impl<'input, 'de: 'input, I: Input<'de>> de::Deserializer<'de>
                 })
             }
             NodeKind::Mapping { entries, .. } if entries.len() == 1 => {
-                self.check_core_tag(node, CoreType::Mapping)?;
                 let (key, value) = entries[0].ids();
                 let (key, _) = self.child(key).scalar(ScalarType::String)?;
                 visitor
@@ -1038,15 +956,7 @@ impl<'input, 'de: 'input, I: Input<'de>> de::Deserializer<'de>
     }
 
     fn deserialize_ignored_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
-        self.visit_any::<false, _>(de::IgnoredAny, |s, kind, ignored| {
-            // Explicit float tags require a decimal spelling for integers.
-            if kind == ScalarType::Float && matches!(s.value().as_bytes(), [b'0', b'o' | b'x', ..])
-            {
-                return Err(Error::at("invalid float", s.span()));
-            }
-
-            Ok(ignored)
-        })?;
+        self.visit_any::<false, _>(de::IgnoredAny, |_, _, ignored| Ok(ignored))?;
         visitor.visit_unit()
     }
 }
@@ -1174,13 +1084,11 @@ struct Mapping<'input, I, E> {
 
 impl<'input, 'de: 'input, I: Input<'de, Entry = E>, E: Entry + 'input> Mapping<'input, I, E> {
     fn value_error(&self, key: NodeId, error: Error) -> Error {
-        let key = self
-            .de
-            .context
-            .input
-            .node(key)
-            .and_then(|node| self.de.scalar_value(node));
-        if let Ok((scalar, ScalarType::String)) = key {
+        if let Ok(node) = self.de.context.input.node(key)
+            && let NodeKind::Scalar(scalar) = node.kind()
+            && node.tag().is_none_or(is_core_tag)
+            && scalar.resolved_type() == ScalarType::String
+        {
             error.in_path(format_args!("[{:?}]", scalar.value()))
         } else {
             let index = self.index - 1;
@@ -1380,42 +1288,36 @@ mod tests {
         );
     }
 
-    #[test_case::test_case(18, true; "exact budget")]
-    #[test_case::test_case(16, false; "second alias exceeds budget")]
+    #[test]
+    fn serialized_mapping_keys_apply_numeric_limits_to_values() {
+        // The serializer parses a key as a standalone document. Its mapping
+        // values become part of the key only when constructing its identity.
+        let error = super::canonical_key("{port: 1e9999}").unwrap_err();
+        assert_eq!(error.message, "float out of range");
+    }
+
+    #[test_case::test_case(16, true; "exact budget")]
+    #[test_case::test_case(15, false; "alias exceeds budget")]
     fn tagged_aliases_charge_the_key_byte_budget(bytes: usize, accepted: bool) {
-        let source = "[&a !shared x, {? [*a, 1]: null, ? [*a, 2]: null}]";
-        let stream = astral_yaml::parse(source).unwrap();
-        let (id, entries) = stream
-            .nodes()
-            .iter()
-            .enumerate()
-            .find_map(|(index, node)| match &node.kind {
-                astral_yaml::NodeKind::Mapping { entries, .. } => {
-                    Some((astral_yaml::NodeId::from_index(index), entries))
-                }
-                _ => None,
-            })
-            .unwrap();
+        let stream = astral_yaml::parse("[&a !shared x, *a]").unwrap();
         let budget = Budget::new(100);
         let context = Context {
             scalar_budget: Budget::new(bytes),
             ..Context::new(super::Parsed::new(&stream, 0), &budget)
         };
-
-        let result = context.deserializer(id).check_mapping_keys(entries);
+        let result = context
+            .deserializer(stream.documents()[0].root)
+            .key(&mut Vec::new());
         if accepted {
             result.unwrap();
             assert_eq!(context.scalar_budget.remaining(), 0);
         } else {
-            let error = result.unwrap_err();
-            let message = format!("{}: {}", error.path.unwrap(), error.message);
-            let diagnostic =
-                astral_yaml_dev::span_snapshot(source, [(message, error.location.unwrap().span)]);
-            insta::assert_snapshot!(diagnostic, @"
-              |
-            1 | [&a !shared x, {? [*a, 1]: null, ? [*a, 2]: null}]
-              |  ^^^^^^^^^^^^ $.key_at(1): expanded key tag byte limit exceeded
-            ");
+            let error = result.err().unwrap();
+            assert_eq!(error.message, "expanded key tag byte limit exceeded");
+            assert_eq!(
+                error.location.unwrap().span.slice(stream.source()),
+                Some("&a !shared x")
+            );
         }
     }
 

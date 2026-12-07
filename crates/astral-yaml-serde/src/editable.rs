@@ -3,7 +3,7 @@ use std::str::FromStr;
 use crate::Error;
 use crate::edit::{self, Cursor, PathSegment};
 use crate::syntax::{DocumentSyntax, Editor};
-use astral_yaml::{ParseOptions, Stream};
+use astral_yaml::ParseOptions;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -89,7 +89,7 @@ impl<T: DeserializeOwned> Editable<T> {
             if stream.source().contains(crate::ser::non_printable) {
                 return Ok(None);
             }
-            Self::read(stream).map(Some)
+            crate::from_stream(stream).map(Some)
         })?;
         match value {
             Some(value) => Ok(Self { value, syntax }),
@@ -97,16 +97,10 @@ impl<T: DeserializeOwned> Editable<T> {
         }
     }
 
-    fn read(stream: &Stream<'_>) -> Result<T, Error> {
-        let value = crate::from_stream(stream)?;
-        crate::de::check_document_keys(stream)?;
-        Ok(value)
-    }
-
     fn from_syntax(syntax: DocumentSyntax) -> Result<Self, Error> {
         let value = astral_yaml::parse_with_options(syntax.source(), syntax.options())
             .map_err(Error::from)
-            .and_then(|stream| Self::read(&stream));
+            .and_then(|stream| crate::from_stream(&stream));
 
         match value {
             Ok(value) => Ok(Self { value, syntax }),

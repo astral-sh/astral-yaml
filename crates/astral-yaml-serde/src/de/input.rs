@@ -2,6 +2,7 @@
 
 use crate::comments::CommentCache;
 use crate::{AttachedComment, Error};
+use astral_yaml::schema::ScalarType;
 use astral_yaml::{Budget, NodeId, ScalarStyle, Span, Stream};
 use std::borrow::Cow;
 
@@ -152,6 +153,7 @@ impl<'input, 'de: 'input> Node<'input, 'de> for &'de crate::syntax::Node<Option<
             Edited::Scalar { value, style } => Kind::Scalar(EditedScalar {
                 value,
                 style: *style,
+                tag: (*self).tag(),
                 span: (*self).span(),
             }),
             Edited::Sequence { items, .. } => Kind::Sequence { items },
@@ -204,6 +206,7 @@ pub(super) trait Scalar<'input, 'de>: Copy {
     /// This includes decoded strings when reading an edit transaction.
     fn borrowed(self) -> Option<&'de str>;
 
+    fn resolved_type(self) -> ScalarType;
     fn style(self) -> ScalarStyle;
     fn span(self) -> Option<Span>;
 }
@@ -220,6 +223,10 @@ impl<'input, 'de> Scalar<'input, 'de> for &'input astral_yaml::Scalar<'de> {
         }
     }
 
+    fn resolved_type(self) -> ScalarType {
+        self.resolved_type
+    }
+
     fn style(self) -> ScalarStyle {
         self.style
     }
@@ -234,6 +241,7 @@ impl<'input, 'de> Scalar<'input, 'de> for &'input astral_yaml::Scalar<'de> {
 pub(super) struct EditedScalar<'de> {
     value: &'de str,
     style: ScalarStyle,
+    tag: Option<&'de str>,
     span: Option<Span>,
 }
 
@@ -245,6 +253,13 @@ impl<'input, 'de: 'input> Scalar<'input, 'de> for EditedScalar<'de> {
 
     fn borrowed(self) -> Option<&'de str> {
         Some(self.value)
+    }
+
+    fn resolved_type(self) -> ScalarType {
+        // Both the original document and inserted fragments come from the parser.
+        // Changes to presentation preserve the scalar type.
+        astral_yaml::schema::resolve_scalar(self.value, self.style, self.tag)
+            .expect("draft scalar matches its tag")
     }
 
     fn style(self) -> ScalarStyle {

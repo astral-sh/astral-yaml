@@ -439,6 +439,7 @@ fn normalization_preserves_empty_scalar_resolution_and_separates_markers() {
             ---
         "},
         "!!str",
+        "!!null",
         "!",
         "[!!str , ! ]",
         "a:",
@@ -449,17 +450,6 @@ fn normalization_preserves_empty_scalar_resolution_and_separates_markers() {
         let reparsed = DocumentSyntax::parse(&output).unwrap();
         assert_eq!(reparsed.normalized_yaml().unwrap(), output);
     }
-    // Syntax inspection accepts invalid core payloads. Normalization retains
-    // their text without interpreting or repairing it.
-    let output = DocumentSyntax::parse("!!bool")
-        .unwrap()
-        .normalized_yaml()
-        .unwrap();
-    let parsed = astral_yaml::parse(&output).unwrap();
-    assert!(
-        matches!(&parsed.node(parsed.documents()[0].root).unwrap().kind,
-        astral_yaml::NodeKind::Scalar(scalar) if scalar.value.is_empty())
-    );
 }
 
 #[test]

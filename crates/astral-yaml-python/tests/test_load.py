@@ -11,6 +11,14 @@ def test_python_scalar_construction() -> None:
     assert yaml.loads("[! 1, 010, 0x10]") == ["1", 10, 16]
 
 
+def test_explicit_core_tags() -> None:
+    values = yaml.loads(
+        "!!seq [!!str 1, !!bool 'TRUE', !!float '1', !!int '0x10', !!map {x: !!null '~'}]"
+    )
+    assert values == ["1", True, 1.0, 16, {"x": None}]
+    assert isinstance(values[2], float)
+
+
 def _loads_error(data: str | bytes) -> str:
     with pytest.raises(yaml.YAMLError) as exc:
         yaml.loads(data)
@@ -26,6 +34,12 @@ def test_loads_rejects_multiple_documents() -> None:
 def test_loads_rejects_equal_bool_and_int_keys() -> None:
     assert _loads_error("{true: first, 1: second}") == snapshot(
         "duplicate mapping key at bytes 14..15 (line 1, column 15)"
+    )
+
+
+def test_loads_rejects_equal_keys_through_a_tagged_alias() -> None:
+    assert _loads_error("[&n !!float '1', {1: a, *n : b}]") == snapshot(
+        "duplicate mapping key at bytes 24..26 (line 1, column 25)"
     )
 
 

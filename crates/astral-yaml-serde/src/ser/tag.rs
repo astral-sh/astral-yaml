@@ -42,8 +42,11 @@ impl Tag {
             output.check(tag.len().saturating_add(3))?;
         }
 
-        let spelling = if tag == "!" {
-            tag.to_owned()
+        let (spelling, constraint) = if tag == "!" {
+            (tag.to_owned(), Constraint::NonSpecific)
+        } else if let Some(kind) = CoreType::from_tag(tag) {
+            // A bare core tag can require a payload, which is checked as we emit it.
+            (format!("!<{tag}>"), Constraint::Core(kind))
         } else {
             // Reuse the parser's URI and tag-handle validation. Comparing the
             // expanded tag also rejects strings that inject additional YAML.
@@ -60,12 +63,8 @@ impl Tag {
                 return Err(Error::new("invalid YAML tag"));
             }
 
-            if compact { tag.to_owned() } else { spelling }
-        };
-
-        let constraint = match tag {
-            "!" => Constraint::NonSpecific,
-            _ => CoreType::from_tag(tag).map_or(Constraint::Application, Constraint::Core),
+            let spelling = if compact { tag.to_owned() } else { spelling };
+            (spelling, Constraint::Application)
         };
         Ok(Self {
             spelling,

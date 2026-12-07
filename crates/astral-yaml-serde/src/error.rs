@@ -14,8 +14,8 @@ use std::fmt;
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ErrorKind {
-    /// A core YAML error, including duplicate YAML keys, decoding, parsing,
-    /// and parser limit failures.
+    /// A parsing or decoding error, including invalid core tags, duplicate
+    /// mapping keys, and parser limit failures.
     Syntax,
     /// A Serde layer error, including type mismatches, deserialization limits,
     /// and serialization or editing failures.

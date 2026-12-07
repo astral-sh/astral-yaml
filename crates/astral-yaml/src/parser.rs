@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
 
+use crate::schema::{self, CoreType, ScalarType};
 use crate::{
     Budget, CollectionStyle, Comment, Directive, Document, Entry, Error, Node, NodeId, NodeKind,
     Property, Scalar, ScalarStyle, Span, Stream,
@@ -80,11 +81,13 @@ impl Default for ParseOptions {
 
 /// Parses a UTF-8 YAML stream with the default resource limits.
 ///
-/// Mapping keys must be unique under the [YAML core schema](https://yaml.org/spec/1.2.2/#103-core-schema).
+/// The [YAML core schema](https://yaml.org/spec/1.2.2/#103-core-schema)
+/// determines scalar types and mapping key equality. Mapping keys must be
+/// unique. Explicit core tags must match the node kind and scalar text.
 /// In keys, integer magnitudes must fit in a `u128` and floats are compared as `f64`.
 ///
 /// # Errors
-/// Returns a located error for invalid syntax, duplicate keys, or an exceeded resource limit.
+/// Returns a located error for invalid YAML or an exceeded resource limit.
 pub fn parse(source: &str) -> Result<Stream<'_>> {
     parse_with_options(source, ParseOptions::default())
 }
@@ -92,7 +95,7 @@ pub fn parse(source: &str) -> Result<Stream<'_>> {
 /// Parses a UTF-8 YAML stream with the given parser options.
 ///
 /// # Errors
-/// Returns a located error for invalid syntax, duplicate keys, invalid options, or an exceeded limit.
+/// Returns a located error for invalid YAML, invalid options, or an exceeded limit.
 pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Stream<'_>> {
     let input_error = |message| Error::new(message, Span::default()).with_source(source);
     if !(1..=128).contains(&options.max_depth) {
@@ -837,13 +840,11 @@ impl<'source> Parser<'source> {
             self.check_block_indentation()?;
         }
 
-        self.nodes[id.0].span.end = end;
-        self.nodes[id.0].kind = NodeKind::Sequence {
+        let kind = NodeKind::Sequence {
             items,
             style: CollectionStyle::Block,
         };
-
-        Ok(id)
+        self.finish_node_at(id, kind, end)
     }
 
     /// Finds a same-line implicit key separator outside quotes and flow brackets.
@@ -1103,14 +1104,11 @@ impl<'source> Parser<'source> {
             self.check_block_indentation()?;
         }
 
-        self.nodes[id.0].span.end = end;
-        self.check_mapping(id, &entries)?;
-        self.nodes[id.0].kind = NodeKind::Mapping {
+        let kind = NodeKind::Mapping {
             entries,
             style: CollectionStyle::Block,
         };
-
-        Ok(id)
+        self.finish_node_at(id, kind, end)
     }
 
     fn check_mapping(&mut self, id: NodeId, entries: &[Entry]) -> Result<()> {
@@ -1136,14 +1134,8 @@ impl<'source> Parser<'source> {
             self.reserve_element()?;
             self.pos = colon;
             let span = Span { start, end };
-            return Ok(self.push_node(
-                span,
-                NodeKind::Scalar(Scalar {
-                    value: Cow::Borrowed(&self.source[start..end]),
-                    style: ScalarStyle::Plain,
-                    span,
-                }),
-            ));
+            let scalar = Scalar::plain(Cow::Borrowed(&self.source[start..end]), span);
+            return Ok(self.push_node(span, NodeKind::Scalar(scalar)));
         }
 
         let key = self.inline(CollectionStyle::Block, signed(indent), depth)?;
@@ -1352,6 +1344,20 @@ impl<'source> Parser<'source> {
     }
 
     fn finish_node(&mut self, id: NodeId, kind: NodeKind<'source>) -> Result<NodeId> {
+        let end = match &kind {
+            NodeKind::Scalar(scalar) => scalar.span.end,
+            _ => self.pos,
+        };
+        self.finish_node_at(id, kind, end)
+    }
+
+    #[inline]
+    fn finish_node_at(
+        &mut self,
+        id: NodeId,
+        kind: NodeKind<'source>,
+        end: usize,
+    ) -> Result<NodeId> {
         if let Some(entries) = kind.mapping_entries() {
             self.check_mapping(id, entries)?;
         }
@@ -1360,11 +1366,21 @@ impl<'source> Parser<'source> {
             return Err(self.error("aliases cannot have node properties"));
         }
 
-        node.span.end = match &kind {
-            NodeKind::Scalar(scalar) => scalar.span.end,
-            _ => self.pos,
-        };
+        node.span.end = end;
         node.kind = kind;
+        if let Some(tag) = &node.tag {
+            let declared = CoreType::from_tag(&tag.value);
+            match (&mut node.kind, declared) {
+                (NodeKind::Scalar(scalar), None | Some(CoreType::Scalar(_))) => {
+                    scalar.resolved_type = schema::resolve_explicit_scalar(&scalar.value, declared)
+                        .map_err(|message| Error::new(message, scalar.span))?;
+                }
+                (_, None)
+                | (NodeKind::Sequence { .. }, Some(CoreType::Sequence))
+                | (NodeKind::Mapping { .. }, Some(CoreType::Mapping)) => {}
+                _ => return Err(Error::new(schema::TAG_KIND_MISMATCH, node.span)),
+            }
+        }
         Ok(id)
     }
 
@@ -1687,11 +1703,7 @@ impl<'source> Parser<'source> {
                 Cow::Owned(text)
             },
         );
-        Ok(NodeKind::Scalar(Scalar {
-            value,
-            style: ScalarStyle::Plain,
-            span: Span { start, end },
-        }))
+        Ok(NodeKind::Scalar(Scalar::plain(value, Span { start, end })))
     }
 
     /// Consume folded or escaped breaks, leaving a tab in the indentation for
@@ -1773,6 +1785,7 @@ impl<'source> Parser<'source> {
                         return Ok(NodeKind::Scalar(Scalar {
                             value,
                             style,
+                            resolved_type: ScalarType::String,
                             span: Span {
                                 start,
                                 end: self.pos,
@@ -1987,6 +2000,7 @@ impl<'source> Parser<'source> {
         Ok(NodeKind::Scalar(Scalar {
             value: Cow::Owned(content.finish(chomp)),
             style,
+            resolved_type: ScalarType::String,
             span: Span { start, end },
         }))
     }

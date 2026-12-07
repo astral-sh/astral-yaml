@@ -58,7 +58,7 @@ fn numeric_and_type_errors_are_located() {
 
       |
     1 | !!float 0xff
-      |         ^^^^ $: invalid float
+      |         ^^^^ scalar does not match its tag
 
       |
     1 | 0xffffffffffffffffffffffffffffffffffff...ffffffffffffffffffffffffffffffffffffff

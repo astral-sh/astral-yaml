@@ -2,8 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::schema::{self, CoreType, ScalarType};
-use crate::{Budget, Entry, Error, Node, NodeId, NodeKind, ParseOptions, Scalar, ScalarStyle};
+use crate::schema::{self, ScalarType};
+use crate::{Budget, Entry, Error, Node, NodeId, NodeKind, ParseOptions};
 
 const DUPLICATE: &str = "duplicate mapping key";
 const WORK_LIMIT: &str = "mapping key work limit exceeded";
@@ -44,10 +44,7 @@ pub(crate) fn check_strings(nodes: &[Node<'_>], entries: &[Entry]) -> Result<boo
         let NodeKind::Scalar(scalar) = &node.kind else {
             return Ok(false);
         };
-        if node.tag.is_some()
-            || (scalar.style == ScalarStyle::Plain
-                && schema::classify(&scalar.value) != ScalarType::String)
-        {
+        if scalar.resolved_type != ScalarType::String || node.tag.is_some() {
             return Ok(false);
         }
 
@@ -98,16 +95,8 @@ impl<'a, Child> Key<'a, Child> {
                 Key::Integer(text.starts_with('-') && magnitude != 0, magnitude)
             }
             ScalarType::Float => {
-                // special_float gives all NaN spellings the same bit pattern.
-                let value = if let Some(value) = schema::special_float(text) {
-                    value
-                } else {
-                    let value: f64 = text.parse().map_err(|_| "invalid float")?;
-                    if !value.is_finite() {
-                        return Err("float out of range");
-                    }
-                    value
-                };
+                // The schema gives all NaN spellings the same bit pattern.
+                let value = schema::float64(text)?;
                 Key::Float(if value == 0.0 { 0 } else { value.to_bits() })
             }
         })
@@ -207,7 +196,11 @@ impl<'a> Keys<'a> {
                 }
             }
             NodeKind::Scalar(scalar) => {
-                let key = Self::scalar(node, scalar)?;
+                let key = match application_tag(node) {
+                    Some(tag) => Key::Tagged(tag, &scalar.value),
+                    None => Key::scalar(scalar.resolved_type, &scalar.value)
+                        .map_err(|message| Error::new(message, scalar.span))?,
+                };
                 let identity = self.intern(key);
                 self.visited.insert(id, Visit::Complete(identity));
                 self.children.push(identity);
@@ -247,37 +240,24 @@ impl<'a> Keys<'a> {
 
     fn collection(&mut self, id: NodeId, start: usize) -> Key<'a, usize> {
         let node = &self.nodes[id.index()];
-        let tag = node.tag.as_ref().map(|tag| tag.value.as_ref());
+        let tag = application_tag(node);
         if matches!(node.kind, NodeKind::Mapping { .. }) {
             let (entries, remainder) = self.children[start..].as_chunks::<2>();
             debug_assert_eq!(remainder, []);
             let mut pairs = entries.to_vec();
             self.children.truncate(start);
             pairs.sort_unstable();
-            Key::Mapping(
-                tag.filter(|&t| t != "!" && CoreType::from_tag(t) != Some(CoreType::Mapping)),
-                pairs,
-            )
+            Key::Mapping(tag, pairs)
         } else {
             debug_assert!(matches!(node.kind, NodeKind::Sequence { .. }));
-            Key::Sequence(
-                tag.filter(|&t| t != "!" && CoreType::from_tag(t) != Some(CoreType::Sequence)),
-                self.children.split_off(start),
-            )
+            Key::Sequence(tag, self.children.split_off(start))
         }
     }
+}
 
-    fn scalar(node: &'a Node<'_>, scalar: &'a Scalar<'_>) -> Result<Key<'a, usize>, Error> {
-        let text = scalar.value.as_ref();
-        let kind = match node.tag.as_ref().map(|tag| tag.value.as_ref()) {
-            None if scalar.style == ScalarStyle::Plain => schema::classify(text),
-            None | Some("!") => ScalarType::String,
-            Some(tag) => match CoreType::from_tag(tag) {
-                Some(core @ CoreType::Scalar(kind)) if core.matches_scalar(text) => kind,
-                // Preserve unknown or mismatched tags for the application.
-                _ => return Ok(Key::Tagged(tag, text)),
-            },
-        };
-        Key::scalar(kind, text).map_err(|message| Error::new(message, scalar.span))
-    }
+fn application_tag<'a>(node: &'a Node<'_>) -> Option<&'a str> {
+    node.tag
+        .as_ref()
+        .map(|tag| tag.value.as_ref())
+        .filter(|tag| !schema::is_core_tag(tag))
 }

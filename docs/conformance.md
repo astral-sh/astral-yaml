@@ -1,9 +1,15 @@
 # YAML conformance
 
-astral-yaml parses [YAML 1.2.2](https://yaml.org/spec/1.2.2/).
-astral-yaml-serde uses the YAML 1.2 core schema to resolve scalar values.
+astral-yaml parses [YAML 1.2.2](https://yaml.org/spec/1.2.2/) and resolves
+scalar types using the [core schema](https://yaml.org/spec/1.2.2/#103-core-schema).
 
 ## Scalars and mapping keys
+
+The parser stores each scalar’s resolved type alongside its decoded text and
+style. For example, `!!int "01"` has type `ScalarType::Int` and text `01`.
+Explicit core tags must match the node kind and scalar text. The parser rejects
+`!!int bad` and `!!map []` even when a caller skips those nodes. Application tags
+such as `!Port` retain their tag and leave the text for the application to interpret.
 
 YAML 1.1's special scalars are not supported. In particular, the plain
 scalars `yes`, `no`, `on`, `off`, and timestamps such as `2001-01-01` resolve as strings.

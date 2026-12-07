@@ -207,43 +207,6 @@ fn null_like_strings_and_nulls_remain_distinct() {
     );
 }
 
-// https://yaml.org/spec/1.2.2/#333-recognized-and-valid-tags
-#[test]
-fn core_tags_still_validate_their_payloads() {
-    for source in [
-        "!!bool yes",
-        "!!int text",
-        "!!float text",
-        "!!null text",
-        "!!str []",
-        "!!seq {}",
-        "!!map []",
-        "!!seq text",
-        "{ignored: !!int text}",
-    ] {
-        assert!(from_str::<IgnoredAny>(source).is_err(), "{source}");
-        assert!(from_str::<serde_json::Value>(source).is_err(), "{source}");
-    }
-
-    for tag in ["!!int", "!!float", "!!bool"] {
-        for value in ["", "null", "~", "wrong"] {
-            let source = format!("{tag} {value}");
-            assert!(
-                from_str::<Option<serde_json::Value>>(&source).is_err(),
-                "{source}"
-            );
-        }
-    }
-
-    assert_eq!(
-        from_str::<bool>("!!bool yes").unwrap_err().message,
-        "scalar does not match its tag"
-    );
-    assert!(from_str::<u32>("!!str 42").is_err());
-    assert!(from_str::<Option<u32>>("!!int null").is_err());
-    assert!(from_str::<Vec<u32>>("!!map [1]").is_err());
-}
-
 #[test]
 fn adapter_roundtrips_every_variant_shape() {
     for (yaml, expected) in [

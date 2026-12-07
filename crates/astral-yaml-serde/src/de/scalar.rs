@@ -131,10 +131,6 @@ impl<'a> ResolvedScalar<'a> {
             return Err(Error::at("expected a number", self.span));
         }
 
-        if let Some(value) = schema::special_float(self.text) {
-            return Ok(value);
-        }
-
         match self.radix_integer_value() {
             Ok(Some(value)) => {
                 // YAML integer-to-float conversion rounds when the mantissa cannot hold every bit.
@@ -145,15 +141,7 @@ impl<'a> ResolvedScalar<'a> {
             Ok(None) => {}
         }
 
-        let value: f64 = self
-            .text
-            .parse()
-            .map_err(|_| Error::at("invalid float", self.span))?;
-        if !value.is_finite() {
-            return Err(Error::at("float out of range", self.span));
-        }
-
-        Ok(value)
+        schema::float64(self.text).map_err(|message| Error::at(message, self.span))
     }
 
     pub(crate) fn float32(self) -> Result<f32> {

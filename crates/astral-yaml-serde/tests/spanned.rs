@@ -492,7 +492,7 @@ fn wrapping_preserves_validation_and_located_errors() {
 
       |
     1 | !!str []
-      | ^^^^^^^^ tag does not match requested type
+      | ^^^^^^^^ tag does not match node kind
     ");
 
     let error = from_str::<Recursive>("null").unwrap_err();

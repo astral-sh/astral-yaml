@@ -4,10 +4,9 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
-use astral_yaml::schema::{self, CoreType, ScalarType};
+use astral_yaml::schema::{self, ScalarType};
 use astral_yaml::{
-    Budget, Entry, Location, NodeId, NodeKind, ParseOptions, Scalar, ScalarStyle, Source, Span,
-    Stream,
+    Budget, Entry, Location, NodeId, NodeKind, ParseOptions, Scalar, Source, Span, Stream,
 };
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
@@ -196,40 +195,27 @@ impl<'py> Loader<'py, '_> {
 
     fn value(&mut self, id: NodeId) -> PyResult<Bound<'py, PyAny>> {
         let node = &self.stream.nodes()[id.index()];
-        if let NodeKind::Alias { target, .. } = &node.kind {
-            // YAML aliases refer to preceding anchors. Collections enter this cache
-            // before their children, including aliases back to the collection itself.
-            return Ok(self.anchors[target].clone());
+        if let Some(tag) = &node.tag
+            && !schema::is_core_tag(&tag.value)
+        {
+            return Err(self.error(
+                format_args!("unsupported YAML tag {}", tag.value),
+                node.span,
+            ));
         }
 
-        let tag = match node.tag.as_ref().map(|tag| tag.value.as_ref()) {
-            Some("!") if matches!(node.kind, NodeKind::Scalar(_)) => {
-                Some(CoreType::Scalar(ScalarType::String))
+        match &node.kind {
+            NodeKind::Alias { target, .. } => {
+                // YAML aliases refer to preceding anchors. Collections enter this cache
+                // before their children, including aliases back to the collection itself.
+                Ok(self.anchors[target].clone())
             }
-            None | Some("!") => None,
-            Some(tag) => Some(CoreType::from_tag(tag).ok_or_else(|| {
-                self.error(format_args!("unsupported YAML tag {tag}"), node.span)
-            })?),
-        };
-
-        match (&node.kind, tag) {
-            (NodeKind::Scalar(scalar), None | Some(CoreType::Scalar(_))) => {
-                let kind = if let Some(CoreType::Scalar(kind)) = tag {
-                    if !CoreType::Scalar(kind).matches_scalar(&scalar.value) {
-                        return Err(self.error("scalar does not match its tag", scalar.span));
-                    }
-                    kind
-                } else if scalar.style == ScalarStyle::Plain {
-                    schema::classify(&scalar.value)
-                } else {
-                    ScalarType::String
-                };
-
-                let object = self.scalar(scalar, kind)?;
+            NodeKind::Scalar(scalar) => {
+                let object = self.scalar(scalar)?;
                 self.remember(id, &object);
                 Ok(object)
             }
-            (NodeKind::Sequence { items, .. }, None | Some(CoreType::Sequence)) => {
+            NodeKind::Sequence { items, .. } => {
                 let list = PyList::empty(self.py);
                 self.remember(id, list.as_any());
                 for &item in items {
@@ -237,10 +223,7 @@ impl<'py> Loader<'py, '_> {
                 }
                 Ok(list.into_any())
             }
-            (NodeKind::Mapping { entries, .. }, None | Some(CoreType::Mapping)) => {
-                self.mapping(id, entries)
-            }
-            _ => Err(self.error("tag does not match node kind", node.span)),
+            NodeKind::Mapping { entries, .. } => self.mapping(id, entries),
         }
     }
 
@@ -262,8 +245,10 @@ impl<'py> Loader<'py, '_> {
             };
 
             let key = self.value(entry.key)?;
-            // Scalar keys other than strings and None are numbers (including bool).
-            let is_numeric = !key.is_exact_instance_of::<PyString>() && !key.is_none();
+            let is_numeric = matches!(
+                scalar.resolved_type,
+                ScalarType::Bool | ScalarType::Int | ScalarType::Float
+            );
             let work = if is_numeric {
                 // Distinct numeric hashes can follow overlapping probe sequences.
                 // Charge for probing every preceding key, plus scanning integer
@@ -296,9 +281,9 @@ impl<'py> Loader<'py, '_> {
         }
     }
 
-    fn scalar(&self, scalar: &Scalar<'_>, kind: ScalarType) -> PyResult<Bound<'py, PyAny>> {
+    fn scalar(&self, scalar: &Scalar<'_>) -> PyResult<Bound<'py, PyAny>> {
         let text = scalar.value.as_ref();
-        Ok(match kind {
+        Ok(match scalar.resolved_type {
             ScalarType::Null => self.py.None().into_bound(self.py),
             ScalarType::Bool => PyBool::new(self.py, text.eq_ignore_ascii_case("true"))
                 .to_owned()
@@ -320,15 +305,8 @@ impl<'py> Loader<'py, '_> {
                     .map_err(|err| self.error(err, scalar.span))?
             }
             ScalarType::Float => {
-                let value = if let Some(number) = schema::special_float(text) {
-                    number
-                } else {
-                    let value: f64 = text.parse().expect("classified decimal float");
-                    if !value.is_finite() {
-                        return Err(self.error("float out of range", scalar.span));
-                    }
-                    value
-                };
+                let value =
+                    schema::float64(text).map_err(|message| self.error(message, scalar.span))?;
                 PyFloat::new(self.py, value).into_any()
             }
         })

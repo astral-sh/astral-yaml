@@ -5,8 +5,6 @@ mod scalar;
 use crate::Error;
 use astral_yaml::Budget;
 
-#[cfg(feature = "editable")]
-pub(crate) use deserializer::check_document_keys;
 pub(crate) use deserializer::{CanonicalKey, canonical_key};
 pub use deserializer::{
     DeserializationPolicy, from_document, from_document_with_policy, from_str,

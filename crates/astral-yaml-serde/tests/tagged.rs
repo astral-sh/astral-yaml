@@ -131,31 +131,6 @@ fn expanded_tags_and_core_types() {
     roundtrip(&from_str::<Tagged<Option<String>>>("!Maybe null").unwrap());
     roundtrip(&from_str::<Tagged<Vec<u32>>>("!!seq [1, 2]").unwrap());
     roundtrip(&from_str::<Tagged<BTreeMap<String, u32>>>("!!map {a: 1}").unwrap());
-    assert_eq!(
-        from_str::<Tagged<bool>>("!!bool yes").unwrap_err().message,
-        "scalar does not match its tag"
-    );
-    assert_eq!(
-        from_str::<Tagged<String>>("!!seq text")
-            .unwrap_err()
-            .message,
-        "unsupported scalar tag"
-    );
-
-    for source in [
-        "!!bool yes",
-        "!!int text",
-        "!!seq {}",
-        "!!map []",
-        "!!str []",
-        "!!seq text",
-        "!!map text",
-    ] {
-        assert!(
-            from_str::<Tagged<serde::de::IgnoredAny>>(source).is_err(),
-            "{source}"
-        );
-    }
 }
 
 #[test]

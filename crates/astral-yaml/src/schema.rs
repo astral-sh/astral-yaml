@@ -1,9 +1,11 @@
-//! YAML 1.2 core-schema scalar classification (specification section 10.3.2).
+//! [YAML 1.2 core schema](https://yaml.org/spec/1.2.2/#103-core-schema).
+
+use crate::ScalarStyle;
 
 #[doc(hidden)]
 pub use crate::keys::Key;
 
-/// The implicit core-schema type of a plain scalar.
+/// The core-schema type of a scalar.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ScalarType {
     /// A null spelling, including the empty plain scalar and `~`.
@@ -60,6 +62,47 @@ impl CoreType {
     }
 }
 
+/// Returns whether an expanded tag is a core tag or the non-specific `!` tag.
+#[must_use]
+pub fn is_core_tag(tag: &str) -> bool {
+    tag == "!" || CoreType::from_tag(tag).is_some()
+}
+
+/// Resolve decoded scalar text using its presentation and optional expanded tag.
+///
+/// Only untagged plain scalars have an implicit type determined by their text.
+/// The non-specific `!` tag and application tags preserve the text as a string.
+///
+/// # Errors
+/// Returns an error if an explicit core tag expects a collection or the scalar
+/// text does not match the declared type.
+pub fn resolve_scalar(
+    value: &str,
+    style: ScalarStyle,
+    tag: Option<&str>,
+) -> Result<ScalarType, &'static str> {
+    let declared = match tag {
+        Some(tag) => CoreType::from_tag(tag),
+        None if style == ScalarStyle::Plain => return Ok(classify(value)),
+        None => None,
+    };
+    resolve_explicit_scalar(value, declared)
+}
+
+pub(crate) const TAG_KIND_MISMATCH: &str = "tag does not match node kind";
+
+pub(crate) fn resolve_explicit_scalar(
+    value: &str,
+    declared: Option<CoreType>,
+) -> Result<ScalarType, &'static str> {
+    match declared {
+        None => Ok(ScalarType::String),
+        Some(core @ CoreType::Scalar(kind)) if core.matches_scalar(value) => Ok(kind),
+        Some(CoreType::Scalar(_)) => Err("scalar does not match its tag"),
+        Some(CoreType::Sequence | CoreType::Mapping) => Err(TAG_KIND_MISMATCH),
+    }
+}
+
 /// Classifies a plain, untagged scalar without imposing machine numeric limits.
 #[must_use]
 #[inline]
@@ -101,6 +144,24 @@ pub fn special_float(value: &str) -> Option<f64> {
         "-.inf" | "-.Inf" | "-.INF" => Some(f64::NEG_INFINITY),
         _ => None,
     }
+}
+
+/// Convert a resolved decimal integer or float to `f64`.
+///
+/// Call this after resolving the scalar type. Only the YAML spellings of
+/// infinity and NaN are accepted as non-finite values.
+///
+/// # Errors
+/// Returns an error for invalid decimal text or a finite number that overflows `f64`.
+pub fn float64(value: &str) -> Result<f64, &'static str> {
+    if let Some(number) = special_float(value) {
+        return Ok(number);
+    }
+    let number: f64 = value.parse().map_err(|_| "invalid float")?;
+    if !number.is_finite() {
+        return Err("float out of range");
+    }
+    Ok(number)
 }
 
 fn classify_number(value: &str) -> ScalarType {

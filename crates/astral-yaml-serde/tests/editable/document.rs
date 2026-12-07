@@ -111,34 +111,36 @@ fn duplicate_key_diagnostics_retain_the_normalized_input() {
 }
 
 // https://yaml.org/spec/1.2.2/#333-recognized-and-valid-tags
-#[test_case("outer: {a: x, !!int bad: y}"; "scalar key")]
-#[test_case("outer: {a: x, {k: !!int bad}: y}"; "value inside a mapping key")]
-#[test_case("outer: {a: x, {!!int bad: v}: y}"; "key inside a mapping key")]
-#[test_case("[&k !!int bad, {a: x, *k : y}]"; "alias key")]
-fn unvisited_mappings_still_check_explicit_key_tags(source: &str) {
+#[test_case("outer: {a: x, !!int bad: y}"; "key")]
+#[test_case("outer: {a: !!int bad}"; "value")]
+fn invalid_tags_are_rejected_even_in_unvisited_mappings(source: &str) {
     let error = Editable::<Unvisited>::parse(source).unwrap_err();
-    assert_eq!(error.kind, ErrorKind::Serde);
-    assert_eq!(error.message, "scalar does not match its tag");
+    assert_eq!(error.kind, ErrorKind::Syntax);
+    assert_eq!(error.source_range().unwrap().text(), "bad");
 }
 
-#[test_case("[&a [*a], { *a : 0, *a : 1 }]", false; "aliases of the same recursive key")]
-#[test_case("{ ? &a [*a] : 0, ? *a : 1 }", false; "an alias and its recursive key")]
-#[test_case("{ ? &a [*a] : 0, ? &b [*b] : 1 }", true; "distinct recursive keys")]
-#[test_case("{? {{x: 0, x: 1}: ok}: a, other: b}", false; "invalid key within a mapping key")]
-#[test_case("{? {ok: {x: 0, x: 1}}: a, other: b}", false; "invalid value within a mapping key")]
-#[test_case("outer: {1: a, 01: b}", false; "unvisited equivalent integer keys")]
-#[test_case("outer: {1.0: x, 1.0000000000000001: y}", false; "unvisited rounded float keys")]
-fn unvisited_mappings_compare_yaml_keys(source: &str, unique: bool) {
-    // Keys compare by tag and content. Equality of distinct cyclic nodes is implementation-defined.
-    // https://yaml.org/spec/1.2.2/#3213-node-comparison
-    match Editable::<Unvisited>::parse(source) {
-        Ok(_) => assert!(unique),
-        Err(error) => {
-            assert!(!unique);
-            assert_eq!(error.kind, ErrorKind::Syntax);
-            assert_eq!(error.message, "duplicate mapping key");
-        }
+// https://yaml.org/spec/1.2.2/#71-alias-nodes
+#[test]
+fn skipped_mappings_do_not_expand_alias_keys() {
+    use std::fmt::Write;
+
+    // Each anchor adds a sequence and an alias to the path through the key.
+    // The syntax is shallow, but expanding the key exceeds the Serde depth limit.
+    let mut source = String::from("[[&k0 [0]");
+    for index in 1..=32 {
+        write!(source, ", &k{index} [*k{}]", index - 1).unwrap();
     }
+    source.push_str("], {*k32 : 0, other: 1}]");
+
+    let mut document = Editable::<(Unvisited, Unvisited)>::parse(&source).unwrap();
+    document
+        .edit(|root| root.item(1)?.into_mapping()?.value_at(1)?.set(2))
+        .unwrap();
+
+    let error =
+        Editable::<(Unvisited, serde::de::IgnoredAny)>::parse(document.source()).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Serde);
+    assert_eq!(error.message, "deserialization resource limit exceeded");
 }
 
 #[test_case(0; "integer overflow")]

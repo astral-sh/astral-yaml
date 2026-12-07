@@ -1,0 +1,89 @@
+use astral_yaml::schema::{self, ScalarType};
+use astral_yaml::{NodeKind, ScalarStyle, parse};
+use test_case::test_case;
+
+// https://yaml.org/spec/1.2.2/#1032-tag-resolution
+#[test_case("---", ScalarType::Null)]
+#[test_case("true", ScalarType::Bool)]
+#[test_case("0o12", ScalarType::Int)]
+#[test_case("1e3", ScalarType::Float)]
+#[test_case("on", ScalarType::String)]
+#[test_case("'true'", ScalarType::String)]
+#[test_case("|-\n  42", ScalarType::String)]
+#[test_case("! 42", ScalarType::String)]
+#[test_case("!!str null", ScalarType::String)]
+#[test_case("!!null ''", ScalarType::Null)]
+#[test_case(r#"!!bool "Tr\x75e""#, ScalarType::Bool)]
+#[test_case("!!int >-\n  42", ScalarType::Int)]
+#[test_case("!!float '1'", ScalarType::Float)]
+#[test_case("!Port 80", ScalarType::String)]
+#[test_case(
+    "%TAG !! tag:example.com,2000:app/\n--- !!int false",
+    ScalarType::String
+)]
+#[test_case("!!int 340282366920938463463374607431768211456", ScalarType::Int)]
+#[test_case("!!float 1e9999", ScalarType::Float)]
+fn resolved_scalar_type(source: &str, expected: ScalarType) {
+    let stream = parse(source).unwrap();
+    let node = stream.node(stream.documents()[0].root).unwrap();
+    let NodeKind::Scalar(scalar) = &node.kind else {
+        panic!("expected a scalar");
+    };
+    assert_eq!(scalar.resolved_type, expected);
+
+    let tag = node.tag.as_ref().map(|tag| tag.value.as_ref());
+    assert_eq!(
+        schema::resolve_scalar(&scalar.value, scalar.style, tag),
+        Ok(expected)
+    );
+}
+
+// https://yaml.org/spec/1.2.2/#691-node-tags
+#[test_case("!", true)]
+#[test_case("tag:yaml.org,2002:map", true)]
+#[test_case("tag:yaml.org,2002:timestamp", false)]
+#[test_case("!Port", false)]
+fn recognizes_expanded_core_tags(tag: &str, expected: bool) {
+    assert_eq!(schema::is_core_tag(tag), expected);
+}
+
+// https://yaml.org/spec/1.2.2/#333-recognized-and-valid-tags
+#[test_case("tag:yaml.org,2002:map", "tag does not match node kind")]
+#[test_case("tag:yaml.org,2002:int", "scalar does not match its tag")]
+fn rejects_invalid_tags_on_decoded_scalar_text(tag: &str, message: &str) {
+    assert_eq!(
+        schema::resolve_scalar("true", ScalarStyle::Plain, Some(tag)),
+        Err(message)
+    );
+}
+
+#[test_case("!!int", "")]
+#[test_case("!!bool yes", "yes")]
+#[test_case("!!null 'false'", "'false'")]
+#[test_case("!!float 0xff", "0xff")]
+#[test_case("!!int '1.5': value", "'1.5'")]
+#[test_case("outer: [0, &a !!int false]", "false")]
+#[test_case("%TAG !c! tag:yaml.org,2002:\n--- !c!int bad", "bad")]
+fn invalid_scalar_tag_points_to_the_scalar(source: &str, text: &str) {
+    let error = parse(source).unwrap_err();
+    assert_eq!(error.message, "scalar does not match its tag");
+    assert_eq!(error.location.span.slice(source), Some(text));
+}
+
+#[test_case("!!seq text")]
+#[test_case("&a !!map 'text'")]
+#[test_case("!!map [1, 2]")]
+#[test_case("!!seq {x: y}")]
+#[test_case("!!str\n- a")]
+#[test_case("!!bool\nkey: value")]
+fn wrong_node_kind_points_to_the_whole_node(source: &str) {
+    let error = parse(source).unwrap_err();
+    assert_eq!(error.message, "tag does not match node kind");
+    assert_eq!(error.location.span.slice(source), Some(source));
+}
+
+#[test_case("0xff", "invalid float")]
+#[test_case("1e9999", "float out of range")]
+fn float_conversion_rejects_invalid_or_overflowing_numbers(text: &str, message: &str) {
+    assert_eq!(schema::float64(text), Err(message));
+}
