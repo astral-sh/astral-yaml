@@ -289,12 +289,8 @@ fn string_key_matches<Location>(node: &Node<Location>, name: &str) -> bool {
         return false;
     };
 
-    match node.tag() {
-        Some("!" | "tag:yaml.org,2002:str") => value == name,
-        Some(_) => false,
-        None => {
-            value == name
-                && (*style != ScalarStyle::Plain || schema::classify(value) == ScalarType::String)
-        }
-    }
+    let tag = node.tag();
+    value == name
+        && tag.is_none_or(schema::is_core_tag)
+        && schema::resolve_scalar(value, *style, tag) == Ok(ScalarType::String)
 }

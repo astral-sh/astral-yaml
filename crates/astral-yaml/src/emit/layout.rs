@@ -1,5 +1,5 @@
 use super::{FlowWrite, ListIndentation, SerializationPolicy};
-use crate::CollectionStyle;
+use crate::{Collection, CollectionStyle};
 
 /// The location of a node relative to the preceding YAML syntax.
 #[derive(Clone, Copy, Debug)]
@@ -39,15 +39,6 @@ impl Position {
             }
         }
     }
-}
-
-/// A collection's delimiters and entry separators.
-#[derive(Clone, Copy, Debug)]
-pub enum Collection {
-    /// A YAML sequence.
-    Sequence,
-    /// A YAML mapping.
-    Mapping,
 }
 
 impl Collection {
@@ -139,7 +130,7 @@ impl Layout {
         start: usize,
     ) -> Result<std::ops::Range<usize>, E> {
         let end = output.as_ref().len();
-        if end - start <= super::IMPLICIT_KEY_LIMIT {
+        if end - start <= crate::parser::IMPLICIT_KEY_LIMIT {
             return Ok(start..end);
         }
         self.mark_long_key(output, start, end)

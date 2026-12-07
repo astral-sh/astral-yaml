@@ -153,9 +153,9 @@ fn deeply_shared_keys_do_not_expand_aliases() {
     assert_eq!(error.location.span.slice(&source), Some("[*a4095, *a4095]"));
 }
 
-#[test]
-fn recursive_keys_bound_repeated_comparisons() {
-    let source = "[&a [*a, *a], &b [*a, *a], &c [*b, *b], &d [*c, *c], {*d : x, other: y}]";
+#[test_case("[&a [*a, *a], &b [*a, *a], &c [*b, *b], &d [*c, *c], {*d : x, other: y}]"; "sequence")]
+#[test_case("[&a {x: *a, y: *a}, &b [*a, *a], &c [*b, *b], &d [*c, *c], {*d : x, other: y}]"; "mapping")]
+fn recursive_keys_bound_repeated_comparisons(source: &str) {
     let options = ParseOptions {
         max_nodes: 20,
         ..ParseOptions::default()

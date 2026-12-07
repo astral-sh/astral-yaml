@@ -101,6 +101,15 @@ pub enum ScalarStyle {
     Folded,
 }
 
+/// The kind of a YAML collection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Collection {
+    /// A YAML sequence.
+    Sequence,
+    /// A YAML mapping.
+    Mapping,
+}
+
 /// The presentation style of a collection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CollectionStyle {

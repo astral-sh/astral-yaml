@@ -380,6 +380,18 @@ fn optional_tagged_enums() {
     assert!(from_str::<Option<Kind>>("!Unit value").is_err());
 }
 
+// https://yaml.org/spec/1.2.2/#912-document-markers
+#[test]
+fn mixed_mapping_keys_keep_document_markers_as_strings() {
+    let value = Value::Mapping(vec![
+        (Value::String("---".to_owned()), Value::Null),
+        (Value::String("...".to_owned()), Value::Null),
+        (Value::String("-".to_owned()), Value::Null),
+        (Value::Null, Value::Null),
+    ]);
+    roundtrip(&value);
+}
+
 // https://yaml.org/spec/1.2.2/#57-escaped-characters
 // https://yaml.org/spec/1.2.2/#3211-nodes
 #[test]
@@ -821,13 +833,46 @@ fn serialization_recursion_limit() {
 #[test_case("text", "text", true)]
 #[test_case("42", "0x2a", true)]
 #[test_case("-0.0", "0.0", true)]
-#[test_case(".nan", ".nan", true)]
-#[test_case("[1, true]", "[1, true]", true)]
+#[test_case(".NaN", ".nan", true)]
+#[test_case("!!float '1'", "1.0000000000000001", true)]
+#[test_case("!!seq [1, true]", "[1, true]", true)]
 #[test_case("{a: 1, b: 2}", "{b: 2, a: 1}", true)]
+#[test_case("{a: 1, b: 2}", "{b: 1, a: 2}", false)]
+#[test_case("!Config {a: 1, b: 2}", "!Config {b: 2, a: 01}", true)]
+#[test_case("!Port 080", "!Port '080'", true)]
+#[test_case("!Port 080", "!Port 80", false)]
+#[test_case("!Left [1]", "!Right [1]", false)]
 #[test_case("1", "1.0", false)]
 #[test_case("'null'", "null", false)]
-fn serialization_rejects_duplicate_mapping_keys(left: &str, right: &str, duplicate: bool) {
+fn mapping_key_comparison(left: &str, right: &str, duplicate: bool) {
     let key = |source| from_str::<Value>(source).unwrap();
+    let source = format!("{{{left}: 1, {right}: 2}}");
+    let parsed = from_str::<Value>(&source).map_err(|error| {
+        assert_eq!(error.kind, ErrorKind::Syntax);
+        error.message
+    });
+
+    #[cfg(feature = "editable")]
+    {
+        // Read through an alias after replacing its target, before commit reparses the source.
+        let source = format!("[&key pending, {{{left}: 1, *key : 2}}]");
+        let mut document = astral_yaml_serde::Editable::<Value>::parse(&source).unwrap();
+        document
+            .edit(|mut root| {
+                root.reborrow().item(0)?.set(key(right))?;
+                let pending = root.reborrow().item(1)?.read::<Value>();
+                assert_eq!(pending.map_err(|error| error.message), parsed);
+                root.item(0)?.set("pending")
+            })
+            .unwrap();
+    }
+
+    if duplicate {
+        assert_eq!(parsed.unwrap_err(), "duplicate mapping key");
+    } else {
+        parsed.unwrap();
+    }
+
     for preceding in [0, 30, 31] {
         let mut entries: Vec<_> = (0..preceding)
             .map(|index| (Value::String(format!("prefix-{index}")), Value::Null))

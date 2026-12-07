@@ -1,8 +1,10 @@
 use crate::Error;
-use astral_yaml::emit::FlowWrite;
+use astral_yaml::emit::{FlowWrite, TagStyle};
 use astral_yaml::schema::{self, CoreType, ScalarType};
 use serde::{Serialize, ser};
 use std::fmt;
+
+pub(super) const MISMATCH: &str = "serialized value does not match its YAML tag";
 
 pub(super) enum Constraint {
     NonSpecific,
@@ -15,9 +17,7 @@ impl Constraint {
     #[cold]
     pub(super) fn check_scalar(self, value: &str) -> Result<(), Error> {
         match self {
-            Self::Core(kind) if !kind.matches_scalar(value) => {
-                Err(Error::new("serialized value does not match its YAML tag"))
-            }
+            Self::Core(kind) if !kind.matches_scalar(value) => Err(Error::new(MISMATCH)),
             Self::NonNull if schema::classify(value) == ScalarType::Null => Err(Error::new(
                 "Some payload would resolve to null under its YAML tag",
             )),
@@ -34,40 +34,18 @@ pub(super) struct Tag {
 impl Tag {
     pub(super) fn parse(tag: &str, output: &mut impl FlowWrite<Error>) -> Result<Self, Error> {
         output.check(tag.len())?;
-        let compact = tag.strip_prefix('!').is_some_and(|name| {
-            name.bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        });
-        if !compact {
-            output.check(tag.len().saturating_add(3))?;
-        }
+        let spelling = TagStyle::Compact.spelling(tag).map_err(Error::new)?;
+        output.check(spelling.iter().map(|part| part.len()).sum())?;
 
-        let (spelling, constraint) = if tag == "!" {
-            (tag.to_owned(), Constraint::NonSpecific)
+        let constraint = if tag == "!" {
+            Constraint::NonSpecific
         } else if let Some(kind) = CoreType::from_tag(tag) {
-            // A bare core tag can require a payload, which is checked as we emit it.
-            (format!("!<{tag}>"), Constraint::Core(kind))
+            Constraint::Core(kind)
         } else {
-            // Reuse the parser's URI and tag-handle validation. Comparing the
-            // expanded tag also rejects strings that inject additional YAML.
-            let spelling = format!("!<{tag}>");
-            let stream =
-                astral_yaml::parse(&spelling).map_err(|_| Error::new("invalid YAML tag"))?;
-            let expanded_tag = match stream.documents() {
-                [document] => stream
-                    .node(document.root)
-                    .and_then(|node| node.tag.as_ref()),
-                _ => None,
-            };
-            if expanded_tag.is_none_or(|property| property.value != tag) {
-                return Err(Error::new("invalid YAML tag"));
-            }
-
-            let spelling = if compact { tag.to_owned() } else { spelling };
-            (spelling, Constraint::Application)
+            Constraint::Application
         };
         Ok(Self {
-            spelling,
+            spelling: spelling.concat(),
             constraint,
         })
     }

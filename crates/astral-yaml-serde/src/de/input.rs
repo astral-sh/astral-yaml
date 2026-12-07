@@ -171,30 +171,7 @@ impl<'input, 'de: 'input> Node<'input, 'de> for &'de crate::syntax::Node<Option<
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Kind<'input, S, E> {
-    Scalar(S),
-    Sequence { items: &'input [NodeId] },
-    Mapping { entries: &'input [E] },
-    Alias { target: NodeId },
-}
-
-pub(super) trait Entry {
-    fn ids(&self) -> (NodeId, NodeId);
-}
-
-impl Entry for astral_yaml::Entry {
-    fn ids(&self) -> (NodeId, NodeId) {
-        (self.key, self.value)
-    }
-}
-
-#[cfg(feature = "editable")]
-impl Entry for (NodeId, NodeId) {
-    fn ids(&self) -> (NodeId, NodeId) {
-        *self
-    }
-}
+pub(super) use astral_yaml::keys::{Entry, Kind};
 
 pub(super) type ScalarOf<'input, 'de, I> =
     <<I as Input<'de>>::Node<'input> as Node<'input, 'de>>::Scalar;

@@ -1,9 +1,6 @@
 //! [YAML 1.2 core schema](https://yaml.org/spec/1.2.2/#103-core-schema).
 
-use crate::ScalarStyle;
-
-#[doc(hidden)]
-pub use crate::keys::Key;
+use crate::{Collection, ScalarStyle};
 
 /// The core-schema type of a scalar.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -32,6 +29,15 @@ pub enum CoreType {
 }
 
 impl CoreType {
+    /// Returns whether this explicit tag can be applied to a collection of this kind.
+    #[must_use]
+    pub fn matches_collection(self, kind: Collection) -> bool {
+        matches!(
+            (self, kind),
+            (Self::Sequence, Collection::Sequence) | (Self::Mapping, Collection::Mapping)
+        )
+    }
+
     /// Returns whether the decoded scalar text can be presented with this explicit tag.
     #[must_use]
     pub fn matches_scalar(self, value: &str) -> bool {
@@ -90,6 +96,9 @@ pub fn resolve_scalar(
 }
 
 pub(crate) const TAG_KIND_MISMATCH: &str = "tag does not match node kind";
+
+#[doc(hidden)]
+pub const DUPLICATE_TAG: &str = "a YAML node cannot have multiple tags";
 
 pub(crate) fn resolve_explicit_scalar(
     value: &str,

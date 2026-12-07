@@ -3,13 +3,13 @@ use super::input::{Entry, Input, Kind as NodeKind, Node, Parsed, Scalar, ScalarO
 use crate::tagged::is_core_tag;
 use crate::with::yaml_tag;
 use crate::{AttachedComment, CommentPlacement, Error, commented, spanned, tagged, value};
-use astral_yaml::schema::{self, Key, ScalarType};
+use astral_yaml::keys;
+use astral_yaml::schema::{self, ScalarType};
 use astral_yaml::{Budget, NodeId, ParseOptions, ScalarStyle, Span, Stream};
 use serde::de::{
     self, Deserialize, DeserializeSeed, EnumAccess, IntoDeserializer, MapAccess, SeqAccess,
     VariantAccess, Visitor,
 };
-use std::collections::HashSet;
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -187,32 +187,6 @@ impl<'budget, I> Context<'budget, I> {
             yaml_tag: false,
         }
     }
-}
-
-/// String keys retain their decoded text so the serializer can compare them
-/// to string keys held directly in its output buffer.
-#[derive(Debug, PartialEq)]
-pub(crate) enum CanonicalKey {
-    String(String),
-    Other(String),
-}
-
-pub(crate) fn canonical_key(source: &str) -> Result<CanonicalKey> {
-    let stream = astral_yaml::parse(source)?;
-    // The serializer emits exactly one node for each key.
-    let document = &stream.documents()[0];
-    let budget = Budget::new(DEFAULT_WORK_LIMIT);
-    let context = Context::new(Parsed::new(&stream, 0), &budget);
-    let key = context.deserializer(document.root).key(&mut Vec::new())?;
-
-    if let Key::String(text) = key.0 {
-        return Ok(CanonicalKey::String(text.to_owned()));
-    }
-
-    // Neither a plain nor a quoted string key begins with a tag indicator.
-    let mut identity = String::from("!");
-    key.write_identity(&mut identity);
-    Ok(CanonicalKey::Other(identity))
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -458,87 +432,6 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         Ok(ResolvedScalar::new(scalar.value(), kind, scalar.span()))
     }
 
-    // Drafts and separately serialized keys have no enclosing parsed mapping.
-    fn key(self, ancestors: &mut Vec<NodeId>) -> Result<TreeKey<'input>> {
-        let node = self.raw_node()?;
-        let tag = node.tag().filter(|tag| !is_core_tag(tag));
-        if let Some(tag) = tag {
-            // Aliases can bring the same tag into many keys. Charge for each
-            // occurrence before hashing or comparing the tag text.
-            self.context
-                .scalar_budget
-                .try_charge(tag.len())
-                .ok_or_else(|| Error::at("expanded key tag byte limit exceeded", node.span()))?;
-
-            // Application tags define their own scalar types. Without an
-            // application-specific canonical form, compare the scalar text.
-            if let NodeKind::Scalar(scalar) = node.kind() {
-                return Ok(TreeKey(Key::Tagged(tag, scalar.value())));
-            }
-        }
-
-        match node.kind() {
-            NodeKind::Scalar(scalar) => Key::scalar(scalar.resolved_type(), scalar.value())
-                .map(TreeKey)
-                .map_err(|message| Error::at(message, scalar.span())),
-            NodeKind::Sequence { items, .. } => {
-                ancestors.push(self.id);
-                let children = items
-                    .iter()
-                    .map(|&id| self.child(id).key(ancestors))
-                    .collect::<Result<Vec<_>>>()?;
-                ancestors.pop();
-                Ok(TreeKey(Key::Sequence(tag, children)))
-            }
-            NodeKind::Mapping { entries, .. } => {
-                ancestors.push(self.id);
-                let mut pairs = entries
-                    .iter()
-                    .map(Entry::ids)
-                    .map(|(key, value)| {
-                        Ok([
-                            self.child(key).key(ancestors)?,
-                            self.child(value).key(ancestors)?,
-                        ])
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                ancestors.pop();
-                pairs.sort_unstable();
-                if !I::UNIQUE_KEYS && pairs.windows(2).any(|pair| pair[0][0] == pair[1][0]) {
-                    return Err(Error::at("duplicate mapping key", node.span()));
-                }
-
-                Ok(TreeKey(Key::Mapping(tag, pairs)))
-            }
-            NodeKind::Alias { target, .. } => {
-                // YAML leaves equality of recursive collections implementation-defined.
-                // Compare a back edge by the identity of the node it refers to.
-                if ancestors.contains(&target) {
-                    Ok(TreeKey(Key::Reference(target.index())))
-                } else {
-                    self.child(target).key(ancestors)
-                }
-            }
-        }
-    }
-
-    fn check_draft_keys(self, entries: &[I::Entry]) -> Result<()> {
-        let mut keys = HashSet::with_capacity(entries.len());
-        let mut ancestors = Vec::new();
-        for (index, (id, _)) in entries.iter().map(Entry::ids).enumerate() {
-            let key = self
-                .child(id)
-                .key(&mut ancestors)
-                .map_err(|error| error.in_path(format_args!(".key_at({index})")))?;
-            if !keys.insert(key) {
-                let span = self.context.input.node(id)?.span();
-                let error = Error::at("duplicate mapping key", span);
-                return Err(error.in_path(format_args!(".key_at({index})")));
-            }
-        }
-        Ok(())
-    }
-
     fn map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
         self.map_node(self.node()?, visitor)
     }
@@ -550,7 +443,8 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         };
 
         if !I::UNIQUE_KEYS {
-            self.check_draft_keys(entries)?;
+            keys::check_draft(&self, entries)
+                .map_err(|(index, error)| error.in_path(format_args!(".key_at({index})")))?;
         }
 
         let mut access = Mapping {
@@ -683,46 +577,38 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
     }
 }
 
-#[derive(Eq, Hash, Ord, PartialEq, PartialOrd)]
-struct TreeKey<'a>(Key<'a, Self>);
+// Draft mappings can change between the initial parse and commit. Core compares
+// their keys using the same nodes and resource limits as a draft read.
+impl<'input, 'de: 'input, E: Entry + 'input, I: Input<'de, Entry = E>> keys::Input<'input, E>
+    for Deserializer<&'input Context<'input, I>>
+{
+    type Error = Error;
 
-impl TreeKey<'_> {
-    fn write_identity(&self, output: &mut String) {
-        use std::fmt::Write;
-
-        if let Key::Tagged(tag, _) | Key::Sequence(Some(tag), _) | Key::Mapping(Some(tag), _) =
-            &self.0
-        {
-            output.push('t');
-            crate::ser::write_quoted(output, tag);
+    fn node(&self, id: NodeId, depth: usize) -> Result<keys::View<'input, E>> {
+        let node = Self {
+            id,
+            depth: self.depth + 1 + depth,
+            ..*self
         }
-
-        match &self.0 {
-            Key::Null => output.push_str("n;"),
-            Key::Bool(value) => output.push_str(if *value { "b1;" } else { "b0;" }),
-            Key::String(value) | Key::Tagged(_, value) => crate::ser::write_quoted(output, value),
-            Key::Integer(negative, magnitude) => {
-                write!(output, "i{}{magnitude};", if *negative { '-' } else { '+' })
-                    .expect("String write");
-            }
-            Key::Float(bits) => write!(output, "f{bits:x};").expect("String write"),
-            Key::Reference(id) => write!(output, "r{id};").expect("String write"),
-            Key::Sequence(_, items) => {
-                output.push('[');
-                for item in items {
-                    item.write_identity(output);
-                }
-                output.push(']');
-            }
-            Key::Mapping(_, entries) => {
-                output.push('{');
-                for [key, value] in entries {
-                    key.write_identity(output);
-                    value.write_identity(output);
-                }
-                output.push('}');
-            }
+        .raw_node()?;
+        let tag = node.tag();
+        if let Some(tag) = tag {
+            self.context
+                .scalar_budget
+                .try_charge(tag.len())
+                .ok_or_else(|| Error::at("expanded key tag byte limit exceeded", node.span()))?;
         }
+        let kind = match node.kind() {
+            NodeKind::Scalar(scalar) => NodeKind::Scalar((scalar.value(), scalar.resolved_type())),
+            NodeKind::Alias { target } => NodeKind::Alias { target },
+            NodeKind::Sequence { items } => NodeKind::Sequence { items },
+            NodeKind::Mapping { entries } => NodeKind::Mapping { entries },
+        };
+        Ok(keys::View { tag, kind })
+    }
+
+    fn error(&self, id: NodeId, failure: keys::Failure) -> Error {
+        Self { id, ..*self }.locate(Error::new(failure.message()))
     }
 }
 
@@ -1272,47 +1158,32 @@ mod tests {
     use serde::Deserialize;
     use serde::de::SeqAccess;
 
-    // Anchor names are serialization details. YAML leaves equality of cyclic nodes
-    // to the implementation.
-    // https://yaml.org/spec/1.2.2/#3222-anchors-and-aliases
-    // https://yaml.org/spec/1.2.2/#3213-node-comparison
-    #[test]
-    fn recursive_key_identity_ignores_anchor_names_and_scalar_spelling() {
-        let source = "&a [null, true, false, 1, -2, 1.5, !tag {child: *a}]";
-        let equivalent = "&b [~, TRUE, FALSE, 01, -02, 1.50, !tag {'child': *b}]";
-        let identity = super::canonical_key(source).unwrap();
-        assert_eq!(identity, super::canonical_key(equivalent).unwrap());
-        assert_ne!(
-            identity,
-            super::canonical_key(&source.replace("*a", "'*a'")).unwrap()
-        );
-    }
-
-    #[test]
-    fn serialized_mapping_keys_apply_numeric_limits_to_values() {
-        // The serializer parses a key as a standalone document. Its mapping
-        // values become part of the key only when constructing its identity.
-        let error = super::canonical_key("{port: 1e9999}").unwrap_err();
-        assert_eq!(error.message, "float out of range");
-    }
-
-    #[test_case::test_case(16, true; "exact budget")]
-    #[test_case::test_case(15, false; "alias exceeds budget")]
+    #[test_case::test_case(8, true; "exact budget")]
+    #[test_case::test_case(7, false; "tag exceeds budget")]
     fn tagged_aliases_charge_the_key_byte_budget(bytes: usize, accepted: bool) {
-        let stream = astral_yaml::parse("[&a !shared x, *a]").unwrap();
+        let stream = astral_yaml::parse("[&a !shared x, {*a : 1}]").unwrap();
         let budget = Budget::new(100);
         let context = Context {
             scalar_budget: Budget::new(bytes),
             ..Context::new(super::Parsed::new(&stream, 0), &budget)
         };
-        let result = context
-            .deserializer(stream.documents()[0].root)
-            .key(&mut Vec::new());
+        let entries = stream
+            .nodes()
+            .iter()
+            .find_map(|node| match &node.kind {
+                astral_yaml::NodeKind::Mapping { entries, .. } => Some(entries.as_slice()),
+                _ => None,
+            })
+            .unwrap();
+        let result = astral_yaml::keys::check_draft(
+            &context.deserializer(stream.documents()[0].root),
+            entries,
+        );
         if accepted {
             result.unwrap();
             assert_eq!(context.scalar_budget.remaining(), 0);
         } else {
-            let error = result.err().unwrap();
+            let (_, error) = result.unwrap_err();
             assert_eq!(error.message, "expanded key tag byte limit exceeded");
             assert_eq!(
                 error.location.unwrap().span.slice(stream.source()),

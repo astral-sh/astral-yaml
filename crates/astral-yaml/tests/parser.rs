@@ -750,6 +750,21 @@ fn implicit_key_limits_include_separation_before_the_colon(key: &str) {
     }
 }
 
+// https://yaml.org/spec/1.2.2/#822-block-mappings
+#[test_case(1019, false; "at the limit")]
+#[test_case(1020, true; "over the limit")]
+#[test_case(1023, true; "properties and padding alone exceed the limit")]
+fn emitted_key_length_includes_properties_and_padding(padding: usize, too_long: bool) {
+    let key = "'é'";
+    let tag = "! ";
+    let source = format!("{tag}{key}{}: value", "\t".repeat(padding));
+    assert_eq!(
+        astral_yaml::emit::exceeds_implicit_key_limit(key, tag.len() + padding),
+        too_long
+    );
+    assert_eq!(parse(&source).is_err(), too_long);
+}
+
 // https://yaml.org/spec/1.2.2/#742-flow-mappings
 // https://yaml.org/spec/1.2.2/#822-block-mappings
 #[test_case("\n")]

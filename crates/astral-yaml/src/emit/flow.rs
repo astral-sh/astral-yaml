@@ -131,7 +131,7 @@ pub trait FlowWrite<E = fmt::Error>: AsRef<str> + Write + Sized {
     #[inline]
     fn mark_explicit_key(&mut self, start: usize) -> Result<bool, E> {
         let key = &self.as_ref()[start..];
-        if super::exceeds_implicit_key_limit(key) {
+        if super::exceeds_implicit_key_limit(key, 0) {
             self.insert_explicit_key(start)?;
             return Ok(true);
         }

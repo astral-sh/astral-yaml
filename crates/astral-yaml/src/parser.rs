@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use crate::schema::{self, CoreType, ScalarType};
 use crate::{
-    Budget, CollectionStyle, Comment, Directive, Document, Entry, Error, Node, NodeId, NodeKind,
-    Property, Scalar, ScalarStyle, Span, Stream,
+    Budget, Collection, CollectionStyle, Comment, Directive, Document, Entry, Error, Node, NodeId,
+    NodeKind, Property, Scalar, ScalarStyle, Span, Stream,
 };
 
 type Result<T> = std::result::Result<T, Error>;
@@ -1060,10 +1060,7 @@ impl<'source> Parser<'source> {
                 self.empty(self.pos)?
             } else {
                 let key = self.implicit_block_key(indent, depth + 1)?;
-                let key_source = &self.source[start..self.pos];
-                if (key_source.len() > 1024 && key_source.chars().count() > 1024)
-                    || self.line_start > start
-                {
+                if !self.valid_implicit_key(start) {
                     return Err(self
                         .error("an implicit key must fit on one line of at most 1024 characters"));
                 }
@@ -1118,6 +1115,12 @@ impl<'source> Parser<'source> {
             self.deferred_keys.push(id);
         }
         Ok(())
+    }
+
+    /// The cursor is at the colon, after any separation following the key.
+    #[inline]
+    fn valid_implicit_key(&self, start: usize) -> bool {
+        self.line_start <= start && !exceeds_implicit_key_limit(&self.source[start..self.pos], 0)
     }
 
     #[inline]
@@ -1243,7 +1246,7 @@ impl<'source> Parser<'source> {
                 self.anchors.insert(name, id);
             } else {
                 if self.nodes[id.0].tag.is_some() {
-                    return Err(self.error("duplicate tag property"));
+                    return Err(self.error(schema::DUPLICATE_TAG));
                 }
 
                 let value = if self.byte() == Some(b'<') {
@@ -1375,9 +1378,11 @@ impl<'source> Parser<'source> {
                     scalar.resolved_type = schema::resolve_explicit_scalar(&scalar.value, declared)
                         .map_err(|message| Error::new(message, scalar.span))?;
                 }
-                (_, None)
-                | (NodeKind::Sequence { .. }, Some(CoreType::Sequence))
-                | (NodeKind::Mapping { .. }, Some(CoreType::Mapping)) => {}
+                (_, None) => {}
+                (NodeKind::Sequence { .. }, Some(tag))
+                    if tag.matches_collection(Collection::Sequence) => {}
+                (NodeKind::Mapping { .. }, Some(tag))
+                    if tag.matches_collection(Collection::Mapping) => {}
                 _ => return Err(Error::new(schema::TAG_KIND_MISMATCH, node.span)),
             }
         }
@@ -1506,10 +1511,7 @@ impl<'source> Parser<'source> {
             self.flow_space(parent)?;
             if self.byte() == Some(b':') || explicit {
                 self.check_depth(self.deepest_node + 1)?;
-                if !explicit
-                    && (self.source[start..self.pos].contains(['\r', '\n'])
-                        || self.source[start..self.pos].chars().count() > 1024)
-                {
+                if !explicit && !self.valid_implicit_key(start) {
                     return Err(self.error("invalid implicit flow pair key"));
                 }
 
@@ -2006,6 +2008,23 @@ impl<'source> Parser<'source> {
     }
 }
 
+pub(crate) const IMPLICIT_KEY_LIMIT: usize = 1024;
+
+/// Whether a single-line [block key] or [compact flow pair] exceeds 1024 source
+/// characters. Include any properties and separation before the colon that are
+/// missing from `spelling` in `extra_chars`.
+///
+/// [block key]: https://yaml.org/spec/1.2.2/#822-block-mappings
+/// [compact flow pair]: https://yaml.org/spec/1.2.2/#742-flow-mappings
+#[must_use]
+#[inline]
+pub fn exceeds_implicit_key_limit(spelling: &str, extra_chars: usize) -> bool {
+    let Some(remaining) = IMPLICIT_KEY_LIMIT.checked_sub(extra_chars) else {
+        return true;
+    };
+    spelling.len() > remaining && spelling.chars().nth(remaining).is_some()
+}
+
 #[inline]
 pub(crate) fn plain_start(first: u8, followed_by_separator: bool) -> bool {
     !(b"@`|>!&*%{}[],\"'".contains(&first) || (b"-?:".contains(&first) && followed_by_separator))
@@ -2040,7 +2059,7 @@ fn valid_handle(s: &str) -> bool {
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }
 
-fn tag_uri(s: &str) -> Option<&str> {
+pub(crate) fn tag_uri(s: &str) -> Option<&str> {
     let mut bytes = s.bytes();
 
     while let Some(b) = bytes.next() {
@@ -2058,12 +2077,12 @@ fn tag_uri(s: &str) -> Option<&str> {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum TagForm {
+pub(crate) enum TagForm {
     Prefix,
     Complete,
 }
 
-fn valid_tag(s: &str, form: TagForm) -> bool {
+pub(crate) fn valid_tag(s: &str, form: TagForm) -> bool {
     if let Some(local) = s.strip_prefix('!') {
         return form == TagForm::Prefix || !local.is_empty();
     }

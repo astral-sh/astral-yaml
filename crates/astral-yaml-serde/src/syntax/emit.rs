@@ -2,6 +2,7 @@ use super::layout::{ItemLayout, Layout};
 use super::view::Syntax;
 use super::{Comment, CommentPosition, DocumentSyntax, NodeKind};
 use astral_yaml::comments::CommentPlacement;
+use astral_yaml::emit::TagStyle;
 use astral_yaml::{Budget, CollectionStyle, Error, NodeId, ParseOptions, ScalarStyle, Span};
 use std::borrow::Cow;
 
@@ -782,13 +783,10 @@ impl<'syntax, Location: Copy + Into<Option<Span>>> Emitter<'syntax, '_, Location
             indent + 2
         };
         if let Some(tag) = &node.tag {
-            if tag == "!" {
-                self.push("! ")?;
-            } else {
-                self.push("!<")?;
-                self.push(tag)?;
-                self.push("> ")?;
+            for part in tag_spelling(tag) {
+                self.push(part)?;
             }
+            self.push(" ")?;
             self.property_comment(comments, continuation_indent, collection)?;
         }
         if let Some(anchor) = &node.anchor {
@@ -907,6 +905,11 @@ pub(super) fn omitted<Location>(node: &super::Node<Location>) -> bool {
         && matches!(&node.kind, NodeKind::Scalar { value, style: ScalarStyle::Plain } if value.is_empty())
 }
 
+// Retained tag directives may redefine the primary handle.
+fn tag_spelling(tag: &str) -> [&str; 3] {
+    TagStyle::Verbatim.spelling(tag).expect("parsed tag")
+}
+
 /// The notation used to render a mapping key.
 /// A quoted key allows the value to follow `:` without separation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -943,16 +946,19 @@ pub(super) fn key_form<Location>(
         return KeyForm::Explicit;
     }
     if let Some(padding) = implicit_key_padding {
-        let tag = match node.tag.as_deref() {
-            None => 0,
-            Some("!") => 2,
-            Some(tag) => tag.chars().count() + 4,
-        };
+        let tag = node.tag.as_deref().map_or(0, |tag| {
+            // Include the space separating the tag from the key.
+            tag_spelling(tag)
+                .iter()
+                .map(|part| part.chars().count())
+                .sum::<usize>()
+                + 1
+        });
         let anchor = node
             .anchor
             .as_ref()
             .map_or(0, |anchor| anchor.chars().count() + 2);
-        if text.chars().count() + tag + anchor + padding > 1024 {
+        if astral_yaml::emit::exceeds_implicit_key_limit(&text, tag + anchor + padding) {
             return KeyForm::Explicit;
         }
     }
