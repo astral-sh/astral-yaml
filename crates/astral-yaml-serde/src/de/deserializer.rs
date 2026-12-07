@@ -3,7 +3,7 @@ use super::input::{Entry, Input, Kind as NodeKind, Node, Parsed, Scalar, ScalarO
 use crate::tagged::is_core_tag;
 use crate::with::yaml_tag;
 use crate::{AttachedComment, CommentPlacement, Error, commented, spanned, tagged, value};
-use astral_yaml::schema::{self, CoreType, ScalarType};
+use astral_yaml::schema::{self, CoreType, Key, ScalarType};
 use astral_yaml::{Budget, NodeId, ParseOptions, ScalarStyle, Span, Stream};
 use serde::de::{
     self, Deserialize, DeserializeSeed, EnumAccess, IntoDeserializer, MapAccess, SeqAccess,
@@ -227,7 +227,7 @@ pub(crate) fn canonical_key(source: &str) -> Result<CanonicalKey> {
     let context = Context::new(Parsed::new(&stream, 0), &budget);
     let key = context.deserializer(document.root).key(&mut Vec::new())?;
 
-    if let Key::String(text) = key {
+    if let Key::String(text) = key.0 {
         return Ok(CanonicalKey::String(text.to_owned()));
     }
 
@@ -515,15 +515,17 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         }
     }
 
-    fn key(self, ancestors: &mut Vec<NodeId>) -> Result<Key<'input>> {
+    fn key(self, ancestors: &mut Vec<NodeId>) -> Result<TreeKey<'input>> {
         self.key_node(self.raw_node()?, ancestors)
     }
 
-    fn key_node(self, node: I::Node<'input>, ancestors: &mut Vec<NodeId>) -> Result<Key<'input>> {
-        if let Some(tag) = node
-            .tag()
-            .filter(|tag| self.tag_state != TagState::ConsumedApplication && !is_core_tag(tag))
-        {
+    fn key_node(
+        self,
+        node: I::Node<'input>,
+        ancestors: &mut Vec<NodeId>,
+    ) -> Result<TreeKey<'input>> {
+        let tag = node.tag().filter(|tag| !is_core_tag(tag));
+        if let Some(tag) = tag {
             // Aliases can bring the same tag into many keys. Charge for each
             // occurrence before hashing or comparing the tag text.
             self.context
@@ -533,59 +535,27 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
 
             // Application tags define their own scalar types. Without an
             // application-specific canonical form, compare the scalar text.
-            let value = if let NodeKind::Scalar(scalar) = node.kind() {
-                Key::String(scalar.value())
-            } else {
-                Self {
-                    tag_state: TagState::ConsumedApplication,
-                    ..self
-                }
-                .key(ancestors)?
-            };
-
-            return Ok(Key::Tagged(tag, Box::new(value)));
+            if let NodeKind::Scalar(scalar) = node.kind() {
+                return Ok(TreeKey(Key::Tagged(tag, scalar.value())));
+            }
         }
 
         match node.kind() {
             NodeKind::Scalar(_) => {
                 let (scalar, kind) = self.scalar_value(node)?;
-                let resolved = ResolvedScalar::new(scalar.value(), kind, scalar.span());
-                Ok(match kind {
-                    ScalarType::Null => Key::Null,
-                    ScalarType::Bool => {
-                        Key::Bool(matches!(scalar.value(), "true" | "True" | "TRUE"))
-                    }
-                    ScalarType::String => Key::String(scalar.value()),
-                    ScalarType::Int => {
-                        let (value, radix, span) = resolved.integer_parts()?;
-                        let magnitude =
-                            u128::from_str_radix(value.trim_start_matches(['+', '-']), radix)
-                                .map_err(|_| Error::at("integer key out of range", span))?;
-                        Key::Integer(value.starts_with('-') && magnitude != 0, magnitude)
-                    }
-                    ScalarType::Float => {
-                        let value = resolved.float64()?;
-                        let bits = value.to_bits();
-                        Key::Float(if value.is_nan() {
-                            f64::NAN.to_bits()
-                        } else if bits << 1 == 0 {
-                            0
-                        } else {
-                            bits
-                        })
-                    }
-                })
+                Key::scalar(kind, scalar.value())
+                    .map(TreeKey)
+                    .map_err(|message| Error::at(message, scalar.span()))
             }
             NodeKind::Sequence { items, .. } => {
                 self.check_core_tag(node, CoreType::Sequence)?;
                 ancestors.push(self.id);
-                let key = items
+                let children = items
                     .iter()
                     .map(|&id| self.child(id).key(ancestors))
-                    .collect::<Result<Vec<_>>>()
-                    .map(Key::Sequence);
+                    .collect::<Result<Vec<_>>>()?;
                 ancestors.pop();
-                key
+                Ok(TreeKey(Key::Sequence(tag, children)))
             }
             NodeKind::Mapping { entries, .. } => {
                 self.check_core_tag(node, CoreType::Mapping)?;
@@ -594,25 +564,25 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
                     .iter()
                     .map(Entry::ids)
                     .map(|(key, value)| {
-                        Ok((
+                        Ok([
                             self.child(key).key(ancestors)?,
                             self.child(value).key(ancestors)?,
-                        ))
+                        ])
                     })
                     .collect::<Result<Vec<_>>>()?;
                 ancestors.pop();
-                pairs.sort();
-                if !I::UNIQUE_KEYS && pairs.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+                pairs.sort_unstable();
+                if !I::UNIQUE_KEYS && pairs.windows(2).any(|pair| pair[0][0] == pair[1][0]) {
                     return Err(Error::at("duplicate mapping key", node.span()));
                 }
 
-                Ok(Key::Mapping(pairs))
+                Ok(TreeKey(Key::Mapping(tag, pairs)))
             }
             NodeKind::Alias { target, .. } => {
                 // YAML leaves equality of recursive collections implementation-defined.
                 // Compare a back edge by the identity of the node it refers to.
                 if ancestors.contains(&target) {
-                    Ok(Key::Reference(target.index()))
+                    Ok(TreeKey(Key::Reference(target.index())))
                 } else {
                     self.child(target).key(ancestors)
                 }
@@ -795,51 +765,43 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
 }
 
 #[derive(Eq, Hash, Ord, PartialEq, PartialOrd)]
-enum Key<'input> {
-    Null,
-    Bool(bool),
-    String(&'input str),
-    Integer(bool, u128),
-    Float(u64),
-    Reference(usize),
-    Sequence(Vec<Self>),
-    Mapping(Vec<(Self, Self)>),
-    Tagged(&'input str, Box<Self>),
-}
+struct TreeKey<'a>(Key<'a, Self>);
 
-impl Key<'_> {
+impl TreeKey<'_> {
     fn write_identity(&self, output: &mut String) {
         use std::fmt::Write;
 
-        match self {
-            Self::Null => output.push_str("n;"),
-            Self::Bool(value) => output.push_str(if *value { "b1;" } else { "b0;" }),
-            Self::String(value) => crate::ser::write_quoted(output, value),
-            Self::Integer(negative, magnitude) => {
+        if let Key::Tagged(tag, _) | Key::Sequence(Some(tag), _) | Key::Mapping(Some(tag), _) =
+            &self.0
+        {
+            output.push('t');
+            crate::ser::write_quoted(output, tag);
+        }
+
+        match &self.0 {
+            Key::Null => output.push_str("n;"),
+            Key::Bool(value) => output.push_str(if *value { "b1;" } else { "b0;" }),
+            Key::String(value) | Key::Tagged(_, value) => crate::ser::write_quoted(output, value),
+            Key::Integer(negative, magnitude) => {
                 write!(output, "i{}{magnitude};", if *negative { '-' } else { '+' })
                     .expect("String write");
             }
-            Self::Float(bits) => write!(output, "f{bits:x};").expect("String write"),
-            Self::Reference(id) => write!(output, "r{id};").expect("String write"),
-            Self::Sequence(items) => {
+            Key::Float(bits) => write!(output, "f{bits:x};").expect("String write"),
+            Key::Reference(id) => write!(output, "r{id};").expect("String write"),
+            Key::Sequence(_, items) => {
                 output.push('[');
                 for item in items {
                     item.write_identity(output);
                 }
                 output.push(']');
             }
-            Self::Mapping(entries) => {
+            Key::Mapping(_, entries) => {
                 output.push('{');
-                for (key, value) in entries {
+                for [key, value] in entries {
                     key.write_identity(output);
                     value.write_identity(output);
                 }
                 output.push('}');
-            }
-            Self::Tagged(tag, value) => {
-                output.push('t');
-                Self::String(tag).write_identity(output);
-                value.write_identity(output);
             }
         }
     }

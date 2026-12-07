@@ -17,6 +17,7 @@ pub(crate) fn check_deferred(
         nodes,
         identities: HashMap::new(),
         visited: HashMap::new(),
+        back_edges: 0,
         pending: Vec::new(),
         children: Vec::new(),
         visits: Budget::new(options.max_nodes),
@@ -64,25 +65,60 @@ pub(crate) fn check_strings(nodes: &[Node<'_>], entries: &[Entry]) -> Result<boo
     Ok(true)
 }
 
-// Collections store interned child identities. An alias to a large subtree
-// takes one slot, regardless of how often the subtree is referenced.
-#[derive(Eq, Hash, PartialEq)]
-enum Key<'a> {
+// The parser stores interned child IDs to avoid expanding shared subtrees.
+// Serde stores child keys directly when comparing independently serialized keys.
+#[doc(hidden)]
+#[derive(Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum Key<'a, Child> {
     Null,
     Bool(bool),
     String(&'a str),
     Integer(bool, u128),
     Float(u64),
     Tagged(&'a str, &'a str),
-    Sequence(Option<&'a str>, Vec<usize>),
-    Mapping(Option<&'a str>, Vec<[usize; 2]>),
-    Reference(NodeId),
+    Sequence(Option<&'a str>, Vec<Child>),
+    Mapping(Option<&'a str>, Vec<[Child; 2]>),
+    Reference(usize),
+}
+
+impl<'a, Child> Key<'a, Child> {
+    /// Normalize a scalar after resolving its YAML type.
+    ///
+    /// # Errors
+    /// Returns an error if a numeric key cannot be represented.
+    pub fn scalar(kind: ScalarType, text: &'a str) -> Result<Self, &'static str> {
+        Ok(match kind {
+            ScalarType::Null => Key::Null,
+            ScalarType::Bool => Key::Bool(text.eq_ignore_ascii_case("true")),
+            ScalarType::String => Key::String(text),
+            ScalarType::Int => {
+                let (digits, radix) = schema::radix_digits(text).unwrap_or((text, 10));
+                let magnitude = u128::from_str_radix(digits.trim_start_matches(['+', '-']), radix)
+                    .map_err(|_| "integer key out of range")?;
+                Key::Integer(text.starts_with('-') && magnitude != 0, magnitude)
+            }
+            ScalarType::Float => {
+                // special_float gives all NaN spellings the same bit pattern.
+                let value = if let Some(value) = schema::special_float(text) {
+                    value
+                } else {
+                    let value: f64 = text.parse().map_err(|_| "invalid float")?;
+                    if !value.is_finite() {
+                        return Err("float out of range");
+                    }
+                    value
+                };
+                Key::Float(if value == 0.0 { 0 } else { value.to_bits() })
+            }
+        })
+    }
 }
 
 struct Keys<'a> {
     nodes: &'a [Node<'a>],
-    identities: HashMap<Key<'a>, usize>,
+    identities: HashMap<Key<'a, usize>, usize>,
     visited: HashMap<NodeId, Visit>,
+    back_edges: usize,
     pending: Vec<Step>,
     children: Vec<usize>,
     visits: Budget,
@@ -99,17 +135,10 @@ enum Step {
     Enter(NodeId),
     Finish {
         id: NodeId,
-        kind: Collection,
         start: usize,
         back_edges: usize,
         reentered: bool,
     },
-}
-
-#[derive(Clone, Copy)]
-enum Collection {
-    Sequence,
-    Mapping,
 }
 
 impl<'a> Keys<'a> {
@@ -123,7 +152,7 @@ impl<'a> Keys<'a> {
         Ok(())
     }
 
-    fn intern(&mut self, key: Key<'a>) -> usize {
+    fn intern(&mut self, key: Key<'a, usize>) -> usize {
         let next = self.identities.len();
         *self.identities.entry(key).or_insert(next)
     }
@@ -132,22 +161,20 @@ impl<'a> Keys<'a> {
     // of aliases can therefore require a much deeper stack.
     fn identity(&mut self, root: NodeId) -> Result<usize, Error> {
         self.pending.push(Step::Enter(root));
-        let mut back_edges = 0;
         while let Some(step) = self.pending.pop() {
             match step {
-                Step::Enter(id) => self.enter(id, &mut back_edges)?,
+                Step::Enter(id) => self.enter(id)?,
                 Step::Finish {
                     id,
-                    kind,
                     start,
-                    back_edges: before,
+                    back_edges,
                     reentered,
                 } => {
-                    let key = self.collection(id, kind, start);
+                    let key = self.collection(id, start);
                     let identity = self.intern(key);
                     // A back edge depends on which ancestors were active.
                     // Only cache comparisons independent of that context.
-                    if back_edges == before {
+                    if self.back_edges == back_edges {
                         self.visited.insert(id, Visit::Complete(identity));
                     } else if !reentered {
                         self.visited.remove(&id);
@@ -159,7 +186,7 @@ impl<'a> Keys<'a> {
         Ok(self.children.pop().expect("completed key"))
     }
 
-    fn enter(&mut self, id: NodeId, back_edges: &mut usize) -> Result<(), Error> {
+    fn enter(&mut self, id: NodeId) -> Result<(), Error> {
         if let Some(Visit::Complete(identity)) = self.visited.get(&id) {
             self.children.push(*identity);
             return Ok(());
@@ -172,8 +199,8 @@ impl<'a> Keys<'a> {
                 // following either alias visits both keys as children of the
                 // mapping. Their nested aliases must both compare by target.
                 if matches!(self.visited.get(target), Some(Visit::Active)) {
-                    *back_edges += 1;
-                    let identity = self.intern(Key::Reference(*target));
+                    self.back_edges += 1;
+                    let identity = self.intern(Key::Reference(target.index()));
                     self.children.push(identity);
                 } else {
                     self.pending.push(Step::Enter(*target));
@@ -186,12 +213,12 @@ impl<'a> Keys<'a> {
                 self.children.push(identity);
             }
             NodeKind::Sequence { items, .. } => {
-                self.start(id, Collection::Sequence, items.len(), *back_edges)?;
+                self.start(id, items.len())?;
                 self.pending
                     .extend(items.iter().rev().copied().map(Step::Enter));
             }
             NodeKind::Mapping { entries, .. } => {
-                self.start(id, Collection::Mapping, entries.len() * 2, *back_edges)?;
+                self.start(id, entries.len() * 2)?;
                 for entry in entries.iter().rev() {
                     self.pending.push(Step::Enter(entry.value));
                     self.pending.push(Step::Enter(entry.key));
@@ -201,13 +228,7 @@ impl<'a> Keys<'a> {
         Ok(())
     }
 
-    fn start(
-        &mut self,
-        id: NodeId,
-        kind: Collection,
-        count: usize,
-        back_edges: usize,
-    ) -> Result<(), Error> {
+    fn start(&mut self, id: NodeId, count: usize) -> Result<(), Error> {
         let node = &self.nodes[id.index()];
         self.visits.charge_at(count, node.span, WORK_LIMIT)?;
         if let Some(tag) = &node.tag {
@@ -217,37 +238,36 @@ impl<'a> Keys<'a> {
         let reentered = self.visited.insert(id, Visit::Active).is_some();
         self.pending.push(Step::Finish {
             id,
-            kind,
             start: self.children.len(),
-            back_edges,
+            back_edges: self.back_edges,
             reentered,
         });
         Ok(())
     }
 
-    fn collection(&mut self, id: NodeId, kind: Collection, start: usize) -> Key<'a> {
+    fn collection(&mut self, id: NodeId, start: usize) -> Key<'a, usize> {
         let node = &self.nodes[id.index()];
         let tag = node.tag.as_ref().map(|tag| tag.value.as_ref());
-        match kind {
-            Collection::Sequence => {
-                let tag =
-                    tag.filter(|&t| t != "!" && CoreType::from_tag(t) != Some(CoreType::Sequence));
-                Key::Sequence(tag, self.children.split_off(start))
-            }
-            Collection::Mapping => {
-                let tag =
-                    tag.filter(|&t| t != "!" && CoreType::from_tag(t) != Some(CoreType::Mapping));
-                let (entries, remainder) = self.children[start..].as_chunks::<2>();
-                debug_assert_eq!(remainder, []);
-                let mut pairs = entries.to_vec();
-                self.children.truncate(start);
-                pairs.sort_unstable();
-                Key::Mapping(tag, pairs)
-            }
+        if matches!(node.kind, NodeKind::Mapping { .. }) {
+            let (entries, remainder) = self.children[start..].as_chunks::<2>();
+            debug_assert_eq!(remainder, []);
+            let mut pairs = entries.to_vec();
+            self.children.truncate(start);
+            pairs.sort_unstable();
+            Key::Mapping(
+                tag.filter(|&t| t != "!" && CoreType::from_tag(t) != Some(CoreType::Mapping)),
+                pairs,
+            )
+        } else {
+            debug_assert!(matches!(node.kind, NodeKind::Sequence { .. }));
+            Key::Sequence(
+                tag.filter(|&t| t != "!" && CoreType::from_tag(t) != Some(CoreType::Sequence)),
+                self.children.split_off(start),
+            )
         }
     }
 
-    fn scalar(node: &'a Node<'_>, scalar: &'a Scalar<'_>) -> Result<Key<'a>, Error> {
+    fn scalar(node: &'a Node<'_>, scalar: &'a Scalar<'_>) -> Result<Key<'a, usize>, Error> {
         let text = scalar.value.as_ref();
         let kind = match node.tag.as_ref().map(|tag| tag.value.as_ref()) {
             None if scalar.style == ScalarStyle::Plain => schema::classify(text),
@@ -258,29 +278,6 @@ impl<'a> Keys<'a> {
                 _ => return Ok(Key::Tagged(tag, text)),
             },
         };
-        Ok(match kind {
-            ScalarType::Null => Key::Null,
-            ScalarType::Bool => Key::Bool(text.eq_ignore_ascii_case("true")),
-            ScalarType::String => Key::String(text),
-            ScalarType::Int => {
-                let (digits, radix) = schema::radix_digits(text).unwrap_or((text, 10));
-                let magnitude = u128::from_str_radix(digits.trim_start_matches(['+', '-']), radix)
-                    .map_err(|_| Error::new("integer key out of range", scalar.span))?;
-                Key::Integer(text.starts_with('-') && magnitude != 0, magnitude)
-            }
-            ScalarType::Float => {
-                // special_float gives all NaN spellings the same bit pattern.
-                let value = if let Some(value) = schema::special_float(text) {
-                    value
-                } else {
-                    let value: f64 = text.parse().expect("classified decimal float");
-                    if !value.is_finite() {
-                        return Err(Error::new("float out of range", scalar.span));
-                    }
-                    value
-                };
-                Key::Float(if value == 0.0 { 0 } else { value.to_bits() })
-            }
-        })
+        Key::scalar(kind, text).map_err(|message| Error::new(message, scalar.span))
     }
 }

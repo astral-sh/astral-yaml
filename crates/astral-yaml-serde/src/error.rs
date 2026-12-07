@@ -65,8 +65,8 @@ impl Error {
 
     /// Resolve the diagnostic against its retained source, when available.
     ///
-    /// Editable documents retain the normalized or candidate text when
-    /// deserialization fails.
+    /// Editable documents retain the normalized input or rendered candidate
+    /// when parsing or deserialization fails, unless the input is oversized.
     #[must_use]
     pub fn source_range(&self) -> Option<SourceRange<'_>> {
         SourceMap::new(self.source.as_deref()?).range(self.location?.span)

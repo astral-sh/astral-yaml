@@ -166,10 +166,8 @@ fn a_marked_blank_line_can_be_removed_between_comment_headers() {
 }
 
 #[test_case(0 => (None, "# first\n\u{feff}[x, y]".into()); "exact limit")]
-#[test_case(1 => (Some("emitted YAML exceeds input byte limit"), "# first\n\u{feff}x".into()); "one byte short")]
-fn retained_stream_marks_count_toward_the_edit_limit(
-    shortfall: usize,
-) -> (Option<&'static str>, String) {
+#[test_case(1 => (Some("emitted YAML exceeds input byte limit".into()), "# first\n\u{feff}x".into()); "one byte short")]
+fn retained_stream_marks_count_toward_the_edit_limit(shortfall: usize) -> (Option<String>, String) {
     let mut document = DocumentSyntax::parse_with_options(
         "# first\n\u{feff}x",
         astral_yaml::ParseOptions {

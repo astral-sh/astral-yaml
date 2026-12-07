@@ -23,18 +23,13 @@ impl DocumentSyntax {
         Self::parse_with_options(source, ParseOptions::default())
     }
 
-    pub(crate) fn load(source: &str, options: ParseOptions) -> Result<Self, crate::Error> {
-        Self::load_with(source, options, |_| ()).map(|(syntax, ())| syntax)
-    }
-
     /// Retain the normalized input for diagnostics when loading an editable document.
-    pub(crate) fn load_with<T>(
+    pub(crate) fn load<T>(
         source: &str,
         options: ParseOptions,
-        read: impl FnOnce(&Stream<'_>) -> T,
+        read: impl FnOnce(&Stream<'_>) -> Result<T, crate::Error>,
     ) -> Result<(Self, T), crate::Error> {
         Self::parse_with(source, options, read).map_err(|error| {
-            let error = crate::Error::from(error);
             if source.len() > options.max_input_bytes {
                 error
             } else {
@@ -45,14 +40,14 @@ impl DocumentSyntax {
 
     /// Parse one document with LF line endings. Spans refer to the normalized source.
     pub(crate) fn parse_with_options(source: &str, options: ParseOptions) -> Result<Self, Error> {
-        Self::parse_with(source, options, |_| ()).map(|(syntax, ())| syntax)
+        Self::parse_with(source, options, |_| Ok(())).map(|(syntax, ())| syntax)
     }
 
-    fn parse_with<T>(
+    fn parse_with<T, E: From<Error>>(
         source: &str,
         options: ParseOptions,
-        read: impl FnOnce(&Stream<'_>) -> T,
-    ) -> Result<(Self, T), Error> {
+        read: impl FnOnce(&Stream<'_>) -> Result<T, E>,
+    ) -> Result<(Self, T), E> {
         // Let the parser reject oversized input before allocating a normalized copy.
         let source = if source.len() > options.max_input_bytes {
             Cow::Borrowed(source)
@@ -74,7 +69,7 @@ impl DocumentSyntax {
         let end_marker = after.next();
         let extra_end_markers = after.collect();
         // Deserialize before moving the parsed nodes into the owned syntax tree.
-        let value = read(&stream);
+        let value = read(&stream)?;
         let mut nodes: Vec<_> = stream
             .into_nodes()
             .into_iter()
@@ -113,7 +108,7 @@ impl DocumentSyntax {
 
     /// JSON-compatible quoted input can contain characters that a YAML writer
     /// must escape. Rewrite just those scalars before retaining the source.
-    pub(crate) fn escape_non_printable(self) -> Result<Self, Error> {
+    pub(crate) fn escape_non_printable(self) -> Result<Self, crate::Error> {
         let scalars = self
             .source
             .nodes
@@ -126,7 +121,7 @@ impl DocumentSyntax {
                         .contains(crate::ser::non_printable))
                 .then(|| NodeId::from_index(i))
             });
-        super::Editor::new(&self).finish_rewriting(scalars, Self::parse_with_options)
+        super::Editor::new(&self).finish_rewriting(scalars)
     }
 
     /// Return a copy of the YAML source.

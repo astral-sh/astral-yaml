@@ -247,25 +247,21 @@ impl<'doc> Editor<'doc> {
     }
 
     pub(crate) fn finish(self) -> Result<DocumentSyntax, crate::Error> {
-        self.finish_rewriting([], DocumentSyntax::load)
+        self.finish_rewriting([])
     }
 
-    pub(super) fn finish_rewriting<E: From<Error>>(
+    pub(super) fn finish_rewriting(
         self,
         rewrites: impl IntoIterator<Item = NodeId>,
-        parse: impl FnOnce(&str, astral_yaml::ParseOptions) -> Result<DocumentSyntax, E>,
-    ) -> Result<DocumentSyntax, E> {
+    ) -> Result<DocumentSyntax, crate::Error> {
         let original = &self.original.source;
-        let locate = |error: Error| error.with_source(&original.text);
-        let mut candidate = self.draft.freeze().map_err(locate)?;
+        let locate = |error: crate::Error| error.with_source(&original.text);
+        let mut candidate = self.draft.freeze().map_err(|error| locate(error.into()))?;
         let mut syntax = Layout::new(&candidate);
         let mut changes = Changes::between(original, &candidate, &syntax);
         changes.roots.extend(rewrites);
         if changes.is_empty() {
-            return candidate
-                .commit(&original.text)
-                .map_err(locate)
-                .map_err(E::from);
+            return candidate.commit(&original.text).map_err(locate);
         }
 
         syntax.preserve_items(original, (&candidate).into());
@@ -284,11 +280,7 @@ impl<'doc> Editor<'doc> {
         }
         .render(&syntax)
         .map_err(|error| error.with_source(&source.text))?;
-        let parsed = parse(&output, original.options)?;
-        candidate
-            .check_rendered(parsed)
-            .map_err(locate)
-            .map_err(E::from)
+        candidate.commit(&output).map_err(locate)
     }
 }
 

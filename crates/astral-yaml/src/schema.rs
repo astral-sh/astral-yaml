@@ -1,5 +1,8 @@
 //! YAML 1.2 core-schema scalar classification (specification section 10.3.2).
 
+#[doc(hidden)]
+pub use crate::keys::Key;
+
 /// The implicit core-schema type of a plain scalar.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ScalarType {

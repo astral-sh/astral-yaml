@@ -157,7 +157,7 @@ fn explicit_block_style_requests_still_require_representable_separation() {
                 Ok(()) => edit_diff(&source, document.source()),
                 Err(error) => {
                     assert_eq!(document.source(), source);
-                    error.message.to_owned()
+                    error.message
                 }
             });
         }
