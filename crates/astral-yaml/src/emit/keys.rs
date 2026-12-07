@@ -43,25 +43,30 @@ impl Keys {
     }
 
     #[inline]
-    pub fn insert(&mut self, scope: &mut Scope, output: &str, range: Range<usize>, string: bool) {
-        let signature = if string {
-            let bytes = &output.as_bytes()[range.clone()];
-            let prefix = bytes.first_chunk().copied().map_or(0, u32::from_ne_bytes);
-            let signature = (u64::from(prefix) << 32) | bytes.len() as u64;
+    pub fn insert_string(&mut self, scope: &mut Scope, output: &str, range: Range<usize>) {
+        let bytes = &output.as_bytes()[range.clone()];
+        let prefix = bytes.first_chunk().copied().map_or(0, u32::from_ne_bytes);
+        let signature = (u64::from(prefix) << 32) | bytes.len() as u64;
 
-            // If each string clears a different bit, they must be distinct.
-            // A collision clears the mask to request exact comparison at finish.
-            let bit = 1 << (signature.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58);
-            scope.available = if scope.available & bit == 0 {
-                0
-            } else {
-                scope.available & !bit
-            };
-            signature
-        } else {
-            scope.available = 0;
+        // If each string clears a different bit, they must be distinct.
+        // A collision clears the mask to request exact comparison at finish.
+        let bit = signature_bit(signature);
+        scope.available = if scope.available & bit == 0 {
             0
+        } else {
+            scope.available & !bit
         };
+        self.push(range, signature);
+    }
+
+    #[cold]
+    pub fn insert_node(&mut self, scope: &mut Scope, range: Range<usize>) {
+        scope.available = 0;
+        self.push(range, 0);
+    }
+
+    #[inline]
+    fn push(&mut self, range: Range<usize>, signature: u64) {
         if self.entries.capacity() == 0 {
             self.entries.reserve(32);
         }
@@ -95,10 +100,14 @@ impl Keys {
             left.signature == right.signature && left.bytes(output) == right.bytes(output)
         };
         let duplicate = if entries.len() <= LINEAR_KEYS {
-            entries
-                .iter()
-                .enumerate()
-                .any(|(index, key)| entries[..index].iter().any(|other| equal(key, other)))
+            // Compare only keys whose bit was already set by an earlier key.
+            let mut seen = 0;
+            entries.iter().enumerate().any(|(index, key)| {
+                let bit = signature_bit(key.signature);
+                let collision = seen & bit != 0;
+                seen |= bit;
+                collision && entries[..index].iter().any(|other| equal(key, other))
+            })
         } else {
             // Sorting bounds the work even when many keys share a signature.
             entries.sort_unstable_by(|left, right| {
@@ -114,4 +123,9 @@ impl Keys {
         }
         Ok(())
     }
+}
+
+#[inline]
+fn signature_bit(signature: u64) -> u64 {
+    1 << (signature.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58)
 }

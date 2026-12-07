@@ -271,13 +271,12 @@ impl<O: FlowWrite<Error>> Serializer<O> {
         } else {
             layout.mark_key(&mut self.output, start)?
         };
-        self.keys.insert(
-            scope,
-            self.output.as_ref(),
-            range,
-            self.key == KeyState::String,
-        );
-        self.policy = policy;
+        if self.key == KeyState::String {
+            self.keys.insert_string(scope, self.output.as_ref(), range);
+        } else {
+            self.policy = policy;
+            self.keys.insert_node(scope, range);
+        }
         self.key = KeyState::Value;
         Ok(())
     }
