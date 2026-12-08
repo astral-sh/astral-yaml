@@ -607,6 +607,10 @@ impl<'input, 'de: 'input, E: Entry + 'input, I: Input<'de, Entry = E>> keys::Inp
         Ok(keys::View { tag, kind })
     }
 
+    fn span(&self, id: NodeId) -> Result<Option<Span>> {
+        Ok(self.context.input.node(id)?.span())
+    }
+
     fn error(&self, id: NodeId, failure: keys::Failure) -> Error {
         Self { id, ..*self }.locate(Error::new(failure.message()))
     }

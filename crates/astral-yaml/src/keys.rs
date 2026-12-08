@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
 use crate::schema::{self, ScalarType};
-use crate::{Budget, Collection, Error, Node, NodeId, NodeKind, ParseOptions};
+use crate::{Budget, Collection, Error, Node, NodeId, NodeKind, ParseOptions, Span};
 
 pub(crate) const DUPLICATE: &str = "duplicate mapping key";
 const WORK_LIMIT: &str = "mapping key work limit exceeded";
@@ -109,6 +109,7 @@ pub trait Input<'a, E: Entry + 'a> {
     type Error;
 
     fn node(&self, id: NodeId, depth: usize) -> Result<View<'a, E>, Self::Error>;
+    fn span(&self, id: NodeId) -> Result<Option<Span>, Self::Error>;
     fn error(&self, id: NodeId, failure: Failure) -> Self::Error;
 }
 
@@ -127,6 +128,10 @@ impl<'a> Input<'a, crate::Entry> for &'a [Node<'a>] {
             tag: node.tag.as_ref().map(|tag| tag.value.as_ref()),
             kind,
         })
+    }
+
+    fn span(&self, id: NodeId) -> Result<Option<Span>, Error> {
+        Ok(Some(self[id.index()].span))
     }
 
     fn error(&self, id: NodeId, failure: Failure) -> Error {
@@ -382,10 +387,15 @@ impl<T: Eq + Hash> Keys<T> {
             .map(T::from);
         match node.kind {
             Kind::Alias { target } => {
-                // Only an alias can close a cycle. In `&a {[*a]: x, [*a]: y}`,
-                // following either alias visits both keys as children of the
-                // mapping. Their nested aliases must both compare by target.
-                if matches!(self.visited.get(&target), Some(Visit::Active)) {
+                // Following an alias to an enclosing collection can bring us
+                // back to a key via a sibling. In `&a [&b [*a], *b]`, only
+                // `*a` closes a cycle, even when comparison starts at `&b`.
+                if matches!(self.visited.get(&target), Some(Visit::Active))
+                    && input
+                        .span(target)?
+                        .zip(input.span(id)?)
+                        .is_none_or(|(target, alias)| target.contains(alias))
+                {
                     self.back_edges += 1;
                     let identity = self.intern(Key::Reference(target));
                     self.children.push(identity);

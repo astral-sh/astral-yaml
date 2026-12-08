@@ -414,6 +414,27 @@ impl<'de> Deserialize<'de> for Unvisited {
     }
 }
 
+// https://yaml.org/spec/1.2.2/#3213-node-comparison
+#[test]
+fn draft_and_commit_detect_equal_keys_in_a_shared_cycle() {
+    let source = "[&a [&b [*a, 1], &c [*a, 2], *b, *c], {*b : x, *c : y}]";
+    let mut document = Editable::<Unvisited>::parse(source).unwrap();
+    let error = document
+        .edit(|mut root| {
+            root.reborrow().item(0)?.item(1)?.item(1)?.set(1)?;
+            let error = root
+                .item(1)?
+                .read::<astral_yaml_serde::Value>()
+                .unwrap_err();
+            assert_eq!(error.message, "duplicate mapping key");
+            Ok(())
+        })
+        .unwrap_err();
+    assert_eq!(error.message, "duplicate mapping key");
+    assert_eq!(error.source_range().unwrap().text(), "*c");
+    assert_eq!(document.source(), source);
+}
+
 #[test]
 fn explicit_limits_apply_to_initial_and_committed_typed_parsing() {
     let depth = ParseOptions::default().max_depth + 1;

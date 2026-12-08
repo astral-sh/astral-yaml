@@ -45,6 +45,9 @@ use test_case::test_case;
 #[test_case("{? &a [*a] : 0, ? *a : 1}", "*a")]
 #[test_case("[&a [*a], { *a : 0, *a : 1 }]", "*a")]
 #[test_case("&a {[*a]: x, [*a]: y}", "[*a]")]
+#[test_case("&a {&b [*a]: 1, [*a]: 2, ref: *b}", "[*a]")]
+#[test_case("&a [&b [*a], &c [*a], {*b : 1, *c : 2}]", "*c")]
+#[test_case("[&a [&b [*a], &c [*a], *b, *c], {*b : 1, *c : 2}]", "*c")]
 #[test_case("&a {{x: *a}: x, {x: *a}: y}", "{x: *a}")]
 #[test_case("&a [{[*a]: x, [*a]: y}]", "[*a]")]
 #[test_case("[&a [&b [*a], &c [*a]], {*b : x, *c : y}]", "*c")]
@@ -70,6 +73,7 @@ fn rejects_repeated_key(source: &str, repeated: &str) {
 #[test_case("{!Items [a]: 1, [a]: 2, [b, a]: 3, [a, b]: 4}")]
 #[test_case("{{a: 1}: x, {a: 2}: y, !Config {a: 1}: z}")]
 #[test_case("{? &a [*a] : 0, ? &b [*b] : 1}")]
+#[test_case("[&a [&b [*a, 1], &c [*a, 2], *b, *c], {*b : x, *c : y}]")]
 #[test_case("[{a: 1, b: 2}, {a: 1, b: 2}]\n--- {a: 1, b: 2}")]
 #[test_case(
     "{340282366920938463463374607431768211455: a, -340282366920938463463374607431768211455: b}"
@@ -95,6 +99,7 @@ const ABOVE_U128: &str = "340282366920938463463374607431768211456";
 #[test_case("{[", ABOVE_U128, "]: value}", "integer key out of range"; "sequence item")]
 #[test_case("{{x: ", "1e9999", "}: value}", "float out of range"; "mapping value in a key")]
 #[test_case("[&n ", ABOVE_U128, ", {*n : value}]", "integer key out of range"; "alias target")]
+#[test_case("&a {&b [*a]: ", "1e9999", ", ref: *b}", "float out of range"; "recursive key")]
 #[test_case("{!!float ", "'1e9999'", ": value}", "float out of range"; "tagged scalar")]
 fn numeric_key_limits_point_to_the_scalar(prefix: &str, scalar: &str, suffix: &str, message: &str) {
     let source = format!("{prefix}{scalar}{suffix}");
