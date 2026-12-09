@@ -102,6 +102,8 @@ fn float_conversion_rejects_invalid_or_overflowing_numbers(text: &str, message: 
 const ABOVE_U128: &str = "340282366920938463463374607431768211456";
 const BELOW_I128: &str = "-170141183460469231731687303715884105729";
 
+#[test_case(&"9".repeat(33); "first decimal width beyond the short path")]
+#[test_case(&format!("-{}", "9".repeat(38)); "largest 38-digit magnitude")]
 #[test_case(&format!("+000{}", u128::MAX); "padded maximum")]
 #[test_case(&format!("-000{}", i128::MIN.unsigned_abs()); "padded minimum")]
 #[test_case(&format!("000{ABOVE_U128}"); "above maximum")]
