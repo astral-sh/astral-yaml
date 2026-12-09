@@ -86,7 +86,7 @@ type Visit<'py> = (Bound<'py, PyAny>, AnchorSite);
 #[derive(Default)]
 struct Visits<'py> {
     // Keep short documents allocation-free for identity tracking.
-    inline: [Option<Visit<'py>>; 2],
+    inline: [Option<Visit<'py>>; 4],
     overflow: Option<HashMap<usize, Option<Visit<'py>>>>,
 }
 
@@ -111,7 +111,7 @@ type Entry<'py> = (Bound<'py, PyAny>, Bound<'py, PyAny>);
 // already popped by their parent.
 #[derive(Default)]
 struct Entries<'py> {
-    inline: [Option<Entry<'py>>; 4],
+    inline: [Option<Entry<'py>>; 8],
     used: usize,
     extra: Vec<Entry<'py>>,
 }
