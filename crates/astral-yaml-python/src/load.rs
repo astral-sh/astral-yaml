@@ -277,7 +277,7 @@ impl<'py> Loader<'py, '_> {
     }
 
     fn integer(&self, text: &str) -> PyResult<Bound<'py, PyAny>> {
-        let (digits, radix) = schema::radix_digits(text).unwrap_or((text, 10));
+        let (digits, radix) = schema::integer_parts(text);
         if digits.len() <= 19
             && let Ok(small) = i64::from_str_radix(digits, radix)
         {

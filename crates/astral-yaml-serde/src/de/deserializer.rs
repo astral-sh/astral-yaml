@@ -500,16 +500,7 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
             return visitor.visit_f64(resolved.float64()?);
         }
 
-        match resolved.parsed_integer()? {
-            schema::Integer::Signed(n) => match i64::try_from(n) {
-                Ok(value) => visitor.visit_i64(value),
-                Err(_) => visitor.visit_i128(n),
-            },
-            schema::Integer::Unsigned(n) => match u64::try_from(n) {
-                Ok(value) => visitor.visit_u64(value),
-                Err(_) => visitor.visit_u128(n),
-            },
-        }
+        super::visit_integer(resolved.parsed_integer()?, visitor)
     }
 
     fn visit_any<const CAPTURE_TAGS: bool, V: Visitor<'de>>(

@@ -58,7 +58,7 @@ impl<'a> ResolvedScalar<'a> {
         parse: impl FnOnce(&str, u32) -> std::result::Result<T, ParseIntError>,
     ) -> Result<T> {
         let text = self.integer_text()?;
-        let (digits, radix) = schema::radix_digits(text).unwrap_or((text, 10));
+        let (digits, radix) = schema::integer_parts(text);
         // Unsigned targets accept YAML negative zero.
         let digits = digits
             .strip_prefix('-')

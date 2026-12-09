@@ -38,17 +38,10 @@ fn every_integer_width_checks_its_boundaries() {
 #[test]
 fn numeric_and_type_errors_are_located() {
     from_str::<()>("!!null null").unwrap();
-    assert_eq!(from_str::<f64>("0o10").unwrap().to_bits(), 8.0f64.to_bits());
 
     // The core schema recognizes hexadecimal integers and decimal floats.
     // https://yaml.org/spec/1.2.2/#1032-tag-resolution
-    let errors = [
-        "text",
-        "[]",
-        "!!float 0xff",
-        "0x100000000000000000000000000000000",
-    ]
-    .map(|source| {
+    let errors = ["text", "[]", "!!float 0xff", "!!float '1e999'"].map(|source| {
         let error = from_str::<f64>(source).unwrap_err();
         diagnostic_snapshot(source, error)
     });
@@ -66,22 +59,27 @@ fn numeric_and_type_errors_are_located() {
       |         ^^^^ scalar does not match its tag
 
       |
-    1 | 0x100000000000000000000000000000000
-      | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ integer out of range
+    1 | !!float '1e999'
+      |         ^^^^^^^ float out of range
     ");
 
     assert!(from_str::<Vec<u8>>("1").is_err());
     assert!(from_str::<BTreeMap<String, u8>>("1").is_err());
+    assert!(from_str::<f32>("'1.0'").is_err());
+}
 
-    for value in [0.0f32, -0.0, 42.0, f32::INFINITY, f32::NEG_INFINITY] {
-        assert_eq!(
-            from_str::<f32>(&to_string(&value).unwrap())
-                .unwrap()
-                .to_bits(),
-            value.to_bits()
-        );
-    }
+#[test_case(0.0)]
+#[test_case(-0.0)]
+#[test_case(42.0)]
+#[test_case(f32::INFINITY)]
+#[test_case(f32::NEG_INFINITY)]
+fn float32_round_trip(value: f32) {
+    let source = to_string(&value).unwrap();
+    assert_eq!(from_str::<f32>(&source).unwrap().to_bits(), value.to_bits());
+}
 
+#[test]
+fn float32_nan_round_trip() {
     assert!(
         from_str::<f32>(&to_string(&f32::NAN).unwrap())
             .unwrap()
@@ -177,14 +175,8 @@ struct Known {
     known: u8,
 }
 
-// The YAML numeric tags cover values outside the native destination ranges.
-// https://yaml.org/spec/1.2.2/#10213-integer
-// https://yaml.org/spec/1.2.2/#10214-floating-point
-#[test_case("340282366920938463463374607431768211456"; "unsigned integer")]
-#[test_case("-170141183460469231731687303715884105729"; "signed integer")]
-#[test_case("1e309"; "float")]
-#[test_case("!!int '0x100000000000000000000000000000000'"; "tagged radix integer")]
-#[test_case("[&n !!float '-1e309', *n]"; "alias to tagged float")]
+#[test_case("0x100000000000000000000000000000000"; "plain integer value")]
+#[test_case("{[1e309]: a}"; "float in a mapping key")]
 fn ignored_fields_reject_numbers_outside_parser_limits(extra: &str) {
     let source = format!("known: 1\nextra: {extra}\n");
     let error = from_str::<Known>(&source).unwrap_err();

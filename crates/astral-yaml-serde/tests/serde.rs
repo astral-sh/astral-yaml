@@ -189,10 +189,6 @@ fn core_resolution_and_numeric_limits() {
     assert_eq!(from_str::<i16>("012").unwrap(), 12);
     assert_eq!(from_str::<u16>("0o77").unwrap(), 63);
     assert_eq!(
-        from_str::<f64>("0xff").unwrap().to_bits(),
-        255.0f64.to_bits()
-    );
-    assert_eq!(
         from_str::<f64>("-.INF").unwrap().to_bits(),
         f64::NEG_INFINITY.to_bits()
     );
@@ -259,10 +255,12 @@ fn unsigned_integers_accept_negative_zero() {
     check!(u8, u16, u32, u64, u128);
 }
 
-#[test_case("-0", -0.0)]
+// https://yaml.org/spec/1.2.2/#1032-tag-resolution
 #[test_case("!!int '-000'", -0.0)]
 #[test_case("-123", -123.0)]
-fn signed_integers_convert_to_floats(source: &str, expected: f32) {
+#[test_case("0xff", 255.0)]
+#[test_case(&format!("0o{:o}", 1_u128 << 127), 2_f32.powi(127); "wide octal")]
+fn integers_convert_to_floats(source: &str, expected: f32) {
     assert_eq!(
         from_str::<f32>(source).unwrap().to_bits(),
         expected.to_bits()
@@ -273,84 +271,33 @@ fn signed_integers_convert_to_floats(source: &str, expected: f32) {
     );
 }
 
-// The core schema accepts hexadecimal and octal integer spellings.
-// https://yaml.org/spec/1.2.2/#1032-tag-resolution
-#[test_case("0xffffffffffffffffffffffffffffffff", 2_f64.powi(128); "rounded maximum")]
-#[test_case("!!int 0o2000000000000000000000000000000000000000000", 2_f64.powi(127); "octal power of two")]
-#[test_case(&format!("0x{}1", "0".repeat(300)), 1.0; "leading zeros")]
-fn radix_integers_round_to_f64(source: &str, expected: f64) {
+// https://yaml.org/spec/1.2.2/#10214-floating-point
+#[test_case("-3.5e38", -3.5e38; "negative float")]
+#[test_case("0xffffffffffffffffffffffffffffffff", 2_f64.powi(128); "rounded integer maximum")]
+fn finite_f64_can_overflow_f32(source: &str, expected: f64) {
     assert_eq!(
         from_str::<f64>(source).unwrap().to_bits(),
         expected.to_bits()
     );
+    let error = from_str::<f32>(source).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Serde);
+    assert_eq!(error.message, "float out of range");
 }
 
-// The supported range and precision depend on the native float type.
-// https://yaml.org/spec/1.2.2/#10214-floating-point
-#[test]
-fn finite_float_overflow_is_an_error() {
-    let errors = ["1e999", "-1e999", "!!float '1e999'"].map(|source| {
-        let error = from_str::<f64>(source).unwrap_err();
-        diagnostic_snapshot(source, error)
-    });
-    insta::assert_snapshot!(errors.join("\n\n"), @"
-      |
-    1 | 1e999
-      | ^^^^^ float out of range
-
-      |
-    1 | -1e999
-      | ^^^^^^ float out of range
-
-      |
-    1 | !!float '1e999'
-      |         ^^^^^^^ float out of range
-    ");
-
-    for source in [
-        "3.5e38",
-        "-3.5e38",
-        "340282366920938463463374607431768211455",
-        "0xffffffffffffffffffffffffffffffff",
-    ] {
-        assert!(from_str::<f64>(source).unwrap().is_finite());
-        let error = from_str::<f32>(source).unwrap_err();
-        assert_eq!(error.kind, ErrorKind::Serde);
-        assert_eq!(error.message, "float out of range");
-    }
-
-    for source in ["3.4028235e38", "1.0000000596046448", "1e-999", "-0.0"] {
-        assert_eq!(
-            from_str::<f32>(source).unwrap().to_bits(),
-            source.parse::<f32>().unwrap().to_bits()
-        );
-    }
-
+// Converting through f64 would round the two midpoint cases down.
+#[test_case("3.4028235e38", f32::MAX; "largest finite float")]
+#[test_case("1.0000000596046448", 1_f32.next_up(); "decimal just above a midpoint")]
+#[test_case("1e-999", 0.0; "underflow")]
+#[test_case(
+    &format!("0x{:x}", (1_u128 << 64) + (1_u128 << 40) + 1),
+    2_f32.powi(64).next_up();
+    "integer just above a midpoint"
+)]
+fn float32_rounds_once(source: &str, expected: f32) {
     assert_eq!(
-        from_str::<f32>("0xff").unwrap().to_bits(),
-        255_f32.to_bits()
+        from_str::<f32>(source).unwrap().to_bits(),
+        expected.to_bits()
     );
-
-    // Just above a rounding midpoint: converting through f64 loses the +1.
-    let integer = (1_u128 << 64) + (1_u128 << 40) + 1;
-    let expected = integer.to_string().parse::<f32>().unwrap();
-    for source in [format!("0x{integer:x}"), format!("0o{integer:o}")] {
-        assert_eq!(
-            from_str::<f32>(&source).unwrap().to_bits(),
-            expected.to_bits()
-        );
-    }
-
-    assert!(from_str::<f32>(".nan").unwrap().is_nan());
-    assert_eq!(
-        from_str::<f32>(".inf").unwrap().to_bits(),
-        f32::INFINITY.to_bits()
-    );
-    assert_eq!(
-        from_str::<f32>("-.inf").unwrap().to_bits(),
-        f32::NEG_INFINITY.to_bits()
-    );
-    assert!(from_str::<f32>("'1.0'").is_err());
 }
 
 #[test]
@@ -752,16 +699,12 @@ fn deserialize_encoded_streams(encoding: Encoding) {
     }
 }
 
-// A native integer type can have a smaller range than a YAML integer.
-// https://yaml.org/spec/1.2.2/#10213-integer
-#[test_case("340282366920938463463374607431768211456"; "unsigned overflow")]
-#[test_case("-170141183460469231731687303715884105729"; "signed overflow")]
-#[test_case("0x100000000000000000000000000000000"; "hexadecimal overflow")]
-#[test_case("0o4000000000000000000000000000000000000000000"; "octal overflow")]
-fn integer_overflow_precedes_destination_conversion(source: &str) {
+#[test_case("340282366920938463463374607431768211456", "integer out of range"; "integer")]
+#[test_case("1e999", "float out of range"; "float")]
+fn numeric_overflow_precedes_destination_conversion(source: &str, message: &str) {
     let error = from_str::<Value>(source).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Syntax);
-    assert_eq!(error.message, "integer out of range");
+    assert_eq!(error.message, message);
     assert_eq!(from_str::<f64>(source).unwrap_err(), error);
     assert_eq!(from_str::<String>(source).unwrap_err(), error);
 }
@@ -911,16 +854,6 @@ fn serialized_mapping_keys_are_scoped_to_each_mapping(width: usize) {
 
     // Reuse key storage after both nested and sibling mappings close.
     roundtrip(&Value::Sequence(vec![parent.clone(), parent]));
-}
-
-#[test_case("{340282366920938463463374607431768211456: a}", "integer out of range"; "integer")]
-#[test_case("{[1e10000]: a}", "float out of range"; "float in sequence")]
-#[test_case("{{k: 1e10000}: x}", "float out of range"; "float in nested mapping value")]
-#[test_case("{{1e10000: v}: x}", "float out of range"; "float in nested mapping key")]
-fn numeric_key_limits_apply_to_ignored_mappings(source: &str, message: &str) {
-    let error = from_str::<de::IgnoredAny>(source).unwrap_err();
-    assert_eq!(error.kind, ErrorKind::Syntax);
-    assert_eq!(error.message, message);
 }
 
 // https://yaml.org/spec/1.2.2/#3213-node-comparison

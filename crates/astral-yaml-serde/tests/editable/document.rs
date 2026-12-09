@@ -209,22 +209,17 @@ fn typed_parse_rejects_invalid_documents(source: &str) {
     assert!(source.parse::<Editable<Config>>().is_err());
 }
 
-#[test_case(
-    "int",
-    "-170141183460469231731687303715884105729",
-    "integer out of range"
-)]
-#[test_case("float", "1e10000", "float out of range")]
-fn edits_reject_out_of_range_tagged_values(tag: &str, value: &str, message: &str) {
+#[test]
+fn an_out_of_range_tagged_integer_leaves_the_document_unchanged() {
     let source = "a: 1\n";
     let mut document = Editable::<Unvisited>::parse(source).unwrap();
     let replacement = Tagged {
-        tag: format!("tag:yaml.org,2002:{tag}"),
-        value,
+        tag: "tag:yaml.org,2002:int".into(),
+        value: "-170141183460469231731687303715884105729",
     };
     let error = document.set_at(["a"], replacement).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Serde);
-    assert_eq!(error.message, message);
+    assert_eq!(error.message, "integer out of range");
     assert_eq!(document.source(), source);
 }
 

@@ -1129,13 +1129,7 @@ impl<'source> Parser<'source> {
     /// The cursor is at the colon, after any separation following the key.
     #[inline]
     fn valid_implicit_key(&self, start: usize) -> bool {
-        self.line_start <= start
-            && (self.pos - start <= IMPLICIT_KEY_LIMIT || self.valid_long_key(start))
-    }
-
-    #[cold]
-    fn valid_long_key(&self, start: usize) -> bool {
-        !exceeds_implicit_key_limit(&self.source[start..self.pos], 0)
+        self.line_start <= start && !exceeds_implicit_key_limit(&self.source[start..self.pos], 0)
     }
 
     #[inline]
@@ -1403,15 +1397,8 @@ impl<'source> Parser<'source> {
     }
 
     fn empty_scalar(&self, existing: Option<NodeId>, offset: usize) -> Result<NodeKind<'source>> {
-        self.scalar(
-            existing,
-            Cow::Borrowed(""),
-            ScalarStyle::Plain,
-            Span {
-                start: offset,
-                end: offset,
-            },
-        )
+        let empty = Scalar::empty(offset);
+        self.scalar(existing, empty.value, empty.style, empty.span)
     }
 
     // An anchor or tag can reserve a node before we read its content.
@@ -2081,7 +2068,12 @@ pub fn exceeds_implicit_key_limit(spelling: &str, extra_chars: usize) -> bool {
     let Some(remaining) = IMPLICIT_KEY_LIMIT.checked_sub(extra_chars) else {
         return true;
     };
-    spelling.len() > remaining && spelling.chars().nth(remaining).is_some()
+    spelling.len() > remaining && exceeds_char_limit(spelling, remaining)
+}
+
+#[cold]
+fn exceeds_char_limit(spelling: &str, limit: usize) -> bool {
+    spelling.chars().nth(limit).is_some()
 }
 
 #[inline]

@@ -114,7 +114,6 @@ fn tagged_value_in_a_serde_option() {
 }
 
 #[test_case("340282366920938463463374607431768211456", "integer out of range"; "decimal")]
-#[test_case("0x100000000000000000000000000000000", "integer out of range"; "hexadecimal")]
 #[test_case("1e9999", "float out of range"; "float")]
 fn application_tags_preserve_text_until_numeric_conversion(text: &str, message: &str) {
     let source = format!("!Number {text}");

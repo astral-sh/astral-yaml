@@ -87,9 +87,9 @@ fn float_may_overflow(text: &str) -> bool {
 /// keys compare both representations of zero as equal.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Integer {
-    /// A decimal integer with a leading minus sign, including `-0`.
+    /// A signed integer. YAML uses this variant for a leading minus sign, including `-0`.
     Signed(i128),
-    /// A decimal, octal, or hexadecimal integer without a minus sign.
+    /// An unsigned integer. YAML uses this variant for integers without a minus sign.
     Unsigned(u128),
 }
 
@@ -104,7 +104,7 @@ pub fn integer(value: &str) -> Result<Integer, &'static str> {
     let number = if value.starts_with('-') {
         value.parse().map(Integer::Signed)
     } else {
-        let (digits, radix) = radix_digits(value).unwrap_or((value, 10));
+        let (digits, radix) = integer_parts(value);
         u128::from_str_radix(digits, radix).map(Integer::Unsigned)
     };
     number.map_err(|_| "integer out of range")
@@ -259,6 +259,14 @@ pub fn classify(value: &str) -> ScalarType {
         Some(b'+' | b'-' | b'.' | b'0'..=b'9') => classify_number(value),
         _ => ScalarType::String,
     }
+}
+
+/// Return the digits and base for conversion with `from_str_radix`.
+/// Decimal integers retain their sign and any leading zeros.
+#[must_use]
+#[inline]
+pub fn integer_parts(value: &str) -> (&str, u32) {
+    radix_digits(value).unwrap_or((value, 10))
 }
 
 /// Split the digits and base of an integer with a YAML radix prefix.

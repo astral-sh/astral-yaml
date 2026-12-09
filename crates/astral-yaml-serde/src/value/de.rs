@@ -1,6 +1,7 @@
 use super::Value;
 use crate::{Error, commented, de, spanned, tagged};
 use astral_yaml::Budget;
+use astral_yaml::schema::Integer;
 use serde::de::value::{
     BorrowedStrDeserializer, MapAccessDeserializer, MapDeserializer, SeqDeserializer,
 };
@@ -162,14 +163,8 @@ impl<'de> ValueDeserializer<'_, 'de> {
         match self.value {
             Value::Null => visitor.visit_unit(),
             Value::Bool(value) => visitor.visit_bool(*value),
-            Value::Integer(value) => match i64::try_from(*value) {
-                Ok(value) => visitor.visit_i64(value),
-                Err(_) => visitor.visit_i128(*value),
-            },
-            Value::Unsigned(value) => match u64::try_from(*value) {
-                Ok(value) => visitor.visit_u64(value),
-                Err(_) => visitor.visit_u128(*value),
-            },
+            Value::Integer(value) => de::visit_integer(Integer::Signed(*value), visitor),
+            Value::Unsigned(value) => de::visit_integer(Integer::Unsigned(*value), visitor),
             Value::Float(value) => visitor.visit_f64(*value),
             Value::String(value) => visitor.visit_borrowed_str(value),
             Value::Sequence(items) => {

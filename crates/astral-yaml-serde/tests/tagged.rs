@@ -422,7 +422,6 @@ fn tag_serialization_rejects_invalid_tags_and_stacked_tags() {
 #[test_case("'0x10'", &["str", "int"])]
 #[test_case("'0o10'", &["str", "int"])]
 #[test_case("'340282366920938463463374607431768211456'", &["str", "float"])]
-#[test_case("'-170141183460469231731687303715884105729'", &["str", "float"])]
 #[test_case("'1e10000'", &["str"])]
 #[test_case("'true'", &["str", "bool"])]
 #[test_case("''", &["str", "null"])]

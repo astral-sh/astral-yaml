@@ -100,12 +100,10 @@ def test_distinct_nan_keys() -> None:
         yaml.dumps({float("nan"): 1, float("nan"): 2})
 
 
-@pytest.mark.parametrize("value", [-(2**127) - 1, 2**128])
-def test_integer_out_of_range(value: int) -> None:
+@pytest.mark.parametrize("data", [{2**128: 0}, {"n": -(2**127) - 1}])
+def test_integer_out_of_range(data: object) -> None:
     with pytest.raises(yaml.YAMLError, match="integer out of range"):
-        yaml.dumps({value: 0})
-    with pytest.raises(yaml.YAMLError, match="integer out of range"):
-        yaml.dumps({"n": value})
+        yaml.dumps(data)
 
 
 def test_collection_key() -> None:

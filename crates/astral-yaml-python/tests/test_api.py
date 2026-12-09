@@ -31,15 +31,14 @@ def test_tuple_as_sequence() -> None:
 """)
 
 
-def test_float_types() -> None:
-    whole, zero, nan = yaml.loads(yaml.dumps([1.0, -0.0, math.nan]))
-    assert isinstance(whole, float) and whole == 1.0
+def test_negative_zero_and_nan_round_trip() -> None:
+    zero, nan = yaml.loads(yaml.dumps([-0.0, math.nan]))
     assert math.copysign(1, zero) == -1
     assert math.isnan(nan)
 
 
 @pytest.mark.parametrize(
-    "value", [5e-324, 1e20, sys.float_info.max, math.inf, -math.inf]
+    "value", [1.0, 5e-324, 1e20, sys.float_info.max, math.inf, -math.inf]
 )
 def test_float_round_trip(value: float) -> None:
     restored = yaml.loads(yaml.dumps(value))
