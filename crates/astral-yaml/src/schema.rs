@@ -37,6 +37,7 @@ impl ScalarType {
 
 // Compare the digits directly so resolution doesn't have to build a wide
 // integer that the caller may never need. The spelling is already known.
+#[cold]
 fn integer_in_range(text: &str) -> bool {
     const I128_MIN_MAGNITUDE: &str = "170141183460469231731687303715884105728";
     const U128_MAX: &str = "340282366920938463463374607431768211455";
@@ -301,7 +302,8 @@ pub fn float64(value: &str) -> Result<f64, &'static str> {
 
 fn classify_number(value: &str) -> ScalarType {
     if let Some((digits, radix)) = radix_digits(value) {
-        return if !digits.is_empty() && digits.chars().all(|c| c.is_digit(radix)) {
+        return if !digits.is_empty() && digits.bytes().all(|byte| char::from(byte).is_digit(radix))
+        {
             ScalarType::Int
         } else {
             ScalarType::String
