@@ -73,8 +73,16 @@ def test_loads_rejects_oversized_integer_value() -> None:
     )
 
 
-def test_integer_range_ignores_leading_zeroes() -> None:
-    assert yaml.loads("0" * 5000 + str(2**128 - 1)) == 2**128 - 1
+@pytest.mark.parametrize(
+    ("sign", "value"), [("", 2**128 - 1), ("+", 2**128 - 1), ("-", -(2**127)), ("-", 0)]
+)
+def test_integer_range_ignores_leading_zeroes(sign: str, value: int) -> None:
+    assert yaml.loads(sign + "0" * 5000 + str(abs(value))) == value
+
+
+@pytest.mark.parametrize("spelling", [hex(2**128 - 1), oct(2**128 - 1)])
+def test_wide_radix_integers(spelling: str) -> None:
+    assert yaml.loads(spelling) == 2**128 - 1
 
 
 def test_loads_rejects_sequence_key() -> None:

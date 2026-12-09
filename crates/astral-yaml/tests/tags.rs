@@ -102,6 +102,21 @@ fn float_conversion_rejects_invalid_or_overflowing_numbers(text: &str, message: 
 const ABOVE_U128: &str = "340282366920938463463374607431768211456";
 const BELOW_I128: &str = "-170141183460469231731687303715884105729";
 
+#[test_case(&format!("+000{}", u128::MAX); "padded maximum")]
+#[test_case(&format!("-000{}", i128::MIN.unsigned_abs()); "padded minimum")]
+#[test_case(&format!("000{ABOVE_U128}"); "above maximum")]
+#[test_case(&format!("-00{}", &BELOW_I128[1..]); "below minimum")]
+#[test_case(&format!("1{}", "0".repeat(39)); "extra decimal digit")]
+#[test_case(&format!("0x000{:X}", u128::MAX); "padded hex")]
+#[test_case(&format!("0o000{:o}", u128::MAX); "padded octal")]
+#[test_case(&format!("0o1{}", "0".repeat(43)); "extra octal digit")]
+fn integer_resolution_agrees_with_conversion(text: &str) {
+    assert_eq!(
+        schema::resolve_scalar(text, ScalarStyle::Plain, None),
+        schema::integer(text).map(|_| ScalarType::Int)
+    );
+}
+
 #[test_case("tag:yaml.org,2002:int", ABOVE_U128, "integer out of range")]
 #[test_case("tag:yaml.org,2002:int", BELOW_I128, "integer out of range")]
 #[test_case(

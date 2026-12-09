@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 
-use astral_yaml::schema::{self, Integer, ScalarType};
+use astral_yaml::schema::{self, ScalarType};
 use astral_yaml::{
     Budget, Entry, Location, NodeId, NodeKind, ParseOptions, Scalar, Source, Span, Stream,
 };
@@ -211,7 +211,7 @@ impl<'py> Loader<'py, '_> {
                 Ok(self.anchors[target].clone())
             }
             NodeKind::Scalar(scalar) => {
-                let object = self.scalar(scalar);
+                let object = self.scalar(scalar)?;
                 self.remember(id, &object);
                 Ok(object)
             }
@@ -276,33 +276,52 @@ impl<'py> Loader<'py, '_> {
         }
     }
 
-    fn scalar(&self, scalar: &Scalar<'_>) -> Bound<'py, PyAny> {
+    fn integer(&self, text: &str) -> PyResult<Bound<'py, PyAny>> {
+        let (digits, radix) = schema::radix_digits(text).unwrap_or((text, 10));
+        if digits.len() <= 19
+            && let Ok(small) = i64::from_str_radix(digits, radix)
+        {
+            return Ok(PyInt::new(self.py, small).into_any());
+        }
+
+        // Let Python construct larger integers directly from the validated text.
+        let int = self.py.get_type::<PyInt>();
+        if radix != 10 {
+            return int.call1((digits, radix));
+        }
+
+        // Leading zeros count toward Python's decimal digit limit, even when
+        // the value fits in the YAML integer range.
+        let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+        if !unsigned.starts_with('0') {
+            return int.call1((text,));
+        }
+        let significant = unsigned.trim_start_matches('0');
+        if significant.is_empty() {
+            return Ok(PyInt::new(self.py, 0).into_any());
+        }
+        let magnitude = int.call1((significant,))?;
+        if text.starts_with('-') {
+            magnitude.neg()
+        } else {
+            Ok(magnitude)
+        }
+    }
+
+    fn scalar(&self, scalar: &Scalar<'_>) -> PyResult<Bound<'py, PyAny>> {
         let text = scalar.value.as_ref();
-        match scalar.resolved_type {
+        Ok(match scalar.resolved_type {
             ScalarType::Null => self.py.None().into_bound(self.py),
             ScalarType::Bool => PyBool::new(self.py, text.eq_ignore_ascii_case("true"))
                 .to_owned()
                 .into_any(),
             ScalarType::String => PyString::new(self.py, text).into_any(),
-            ScalarType::Int => {
-                // PyO3 builds 128-bit integers from two halves on the stable ABI.
-                let integer = match schema::integer(text).expect("parser checked integer range") {
-                    Integer::Signed(value) => match i64::try_from(value) {
-                        Ok(small) => PyInt::new(self.py, small),
-                        Err(_) => PyInt::new(self.py, value),
-                    },
-                    Integer::Unsigned(value) => match u64::try_from(value) {
-                        Ok(small) => PyInt::new(self.py, small),
-                        Err(_) => PyInt::new(self.py, value),
-                    },
-                };
-                integer.into_any()
-            }
+            ScalarType::Int => self.integer(text)?,
             ScalarType::Float => {
                 let value = schema::float64(text).expect("parser checked float range");
                 PyFloat::new(self.py, value).into_any()
             }
-        }
+        })
     }
 }
 

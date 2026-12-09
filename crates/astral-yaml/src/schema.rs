@@ -23,8 +23,8 @@ impl ScalarType {
         match self {
             // Even in hexadecimal, 32 digits fit in a u128. Negative integers
             // are decimal, so they also fit in an i128 at this length.
-            Self::Int if text.len() > 32 => {
-                integer(text).map_err(ScalarError::OutOfRange)?;
+            Self::Int if text.len() > 32 && !integer_in_range(text) => {
+                return Err(ScalarError::OutOfRange("integer out of range"));
             }
             Self::Float if float_may_overflow(text) => {
                 float64(text).map_err(ScalarError::OutOfRange)?;
@@ -33,6 +33,35 @@ impl ScalarType {
         }
         Ok(self)
     }
+}
+
+// Compare the digits directly so resolution doesn't have to build a wide
+// integer that the caller may never need. The spelling is already known.
+fn integer_in_range(text: &str) -> bool {
+    const I128_MIN_MAGNITUDE: &str = "170141183460469231731687303715884105728";
+    const U128_MAX: &str = "340282366920938463463374607431768211455";
+
+    if let Some((digits, radix)) = radix_digits(text) {
+        let digits = digits.trim_start_matches('0');
+        if radix == 16 {
+            return digits.len() <= 32;
+        }
+        // 42 octal digits take 126 bits, leaving two for the leading digit.
+        return digits.len() < 43 || (digits.len() == 43 && digits.as_bytes()[0] <= b'3');
+    }
+
+    let (digits, limit) = if let Some(digits) = text.strip_prefix('-') {
+        (digits, I128_MIN_MAGNITUDE)
+    } else {
+        (text.strip_prefix('+').unwrap_or(text), U128_MAX)
+    };
+    if digits.len() < limit.len() {
+        return true;
+    }
+
+    // Only leading zeros can precede a full-width magnitude.
+    let (padding, magnitude) = digits.split_at(digits.len() - limit.len());
+    padding.bytes().all(|byte| byte == b'0') && magnitude <= limit
 }
 
 // Even 308 nines fit in an f64. Count each mantissa byte as a digit and
