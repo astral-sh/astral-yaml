@@ -91,16 +91,16 @@ deserialize! {
     },
     deserialize_unit() => self.visit_unit(visitor),
     deserialize_unit_struct(_name: &'static str) => self.visit_unit(visitor),
-    deserialize_i8() => visitor.visit_i8(self.integer()?),
-    deserialize_i16() => visitor.visit_i16(self.integer()?),
-    deserialize_i32() => visitor.visit_i32(self.integer()?),
-    deserialize_i64() => visitor.visit_i64(self.integer()?),
-    deserialize_i128() => visitor.visit_i128(self.integer()?),
-    deserialize_u8() => visitor.visit_u8(self.integer()?),
-    deserialize_u16() => visitor.visit_u16(self.integer()?),
-    deserialize_u32() => visitor.visit_u32(self.integer()?),
-    deserialize_u64() => visitor.visit_u64(self.integer()?),
-    deserialize_u128() => visitor.visit_u128(self.integer()?),
+    deserialize_i8() => visitor.visit_i8(self.integer(i8::from_str_radix)?),
+    deserialize_i16() => visitor.visit_i16(self.integer(i16::from_str_radix)?),
+    deserialize_i32() => visitor.visit_i32(self.integer(i32::from_str_radix)?),
+    deserialize_i64() => visitor.visit_i64(self.integer(i64::from_str_radix)?),
+    deserialize_i128() => visitor.visit_i128(self.integer(i128::from_str_radix)?),
+    deserialize_u8() => visitor.visit_u8(self.integer(u8::from_str_radix)?),
+    deserialize_u16() => visitor.visit_u16(self.integer(u16::from_str_radix)?),
+    deserialize_u32() => visitor.visit_u32(self.integer(u32::from_str_radix)?),
+    deserialize_u64() => visitor.visit_u64(self.integer(u64::from_str_radix)?),
+    deserialize_u128() => visitor.visit_u128(self.integer(u128::from_str_radix)?),
     deserialize_f32() => self.visit_f32(visitor),
     deserialize_f64() => self.visit_f64(visitor),
     deserialize_bytes() => self.visit_bytes(visitor),
@@ -133,9 +133,12 @@ impl<'de> ValueDeserializer<'_, 'de> {
         }
     }
 
-    fn integer<T: TryFrom<i128> + TryFrom<u128>>(self) -> Result<T, Error> {
+    fn integer<T: TryFrom<i128> + TryFrom<u128>>(
+        self,
+        parse: impl FnOnce(&str, u32) -> Result<T, std::num::ParseIntError>,
+    ) -> Result<T, Error> {
         if let Some(scalar) = self.application_scalar() {
-            return scalar.integer();
+            return scalar.integer(parse);
         }
 
         let converted = match self.value {

@@ -18,19 +18,6 @@ pub enum ScalarType {
 }
 
 impl ScalarType {
-    // Resolve a scalar whose implicit type is already known. An explicit tag
-    // takes precedence, including when it changes the applicable numeric range.
-    #[inline]
-    pub(crate) fn resolve(self, text: &str, tag: Option<&str>) -> Result<Self, ScalarError> {
-        match tag {
-            Some(tag) => match CoreType::from_tag(tag) {
-                Some(core) => core.resolve_scalar(text),
-                None => Ok(Self::String),
-            },
-            None => self.check_range(text),
-        }
-    }
-
     #[inline]
     fn check_range(self, text: &str) -> Result<Self, ScalarError> {
         match self {
@@ -51,6 +38,7 @@ impl ScalarType {
 // Even 308 nines fit in an f64. Count each mantissa byte as a digit and
 // allow a positive exponent to add that many more. Always use the real
 // conversion for long inputs, even when the exponent is negative.
+#[inline(never)]
 fn float_may_overflow(text: &str) -> bool {
     const MAX_DIGITS: usize = f64::MAX_10_EXP as usize;
     if text.len() > MAX_DIGITS {
@@ -81,6 +69,7 @@ pub enum Integer {
 ///
 /// # Errors
 /// Returns an error if the integer cannot be represented as an `i128` or `u128`.
+#[inline]
 pub fn integer(value: &str) -> Result<Integer, &'static str> {
     let number = if value.starts_with('-') {
         value.parse().map(Integer::Signed)
@@ -175,12 +164,23 @@ pub fn resolve_scalar(
     style: ScalarStyle,
     tag: Option<&str>,
 ) -> Result<ScalarType, &'static str> {
-    let implicit = if style == ScalarStyle::Plain && tag.is_none() {
-        classify(value)
-    } else {
-        ScalarType::String
-    };
-    implicit.resolve(value, tag).map_err(ScalarError::message)
+    resolve(value, style, tag).map_err(ScalarError::message)
+}
+
+#[inline]
+pub(crate) fn resolve(
+    value: &str,
+    style: ScalarStyle,
+    tag: Option<&str>,
+) -> Result<ScalarType, ScalarError> {
+    match tag {
+        Some(tag) => match CoreType::from_tag(tag) {
+            Some(core) => core.resolve_scalar(value),
+            None => Ok(ScalarType::String),
+        },
+        None if style == ScalarStyle::Plain => classify(value).check_range(value),
+        None => Ok(ScalarType::String),
+    }
 }
 
 pub(crate) const TAG_KIND_MISMATCH: &str = "tag does not match node kind";
@@ -271,47 +271,63 @@ pub fn float64(value: &str) -> Result<f64, &'static str> {
 }
 
 fn classify_number(value: &str) -> ScalarType {
-    if special_float(value).is_some() {
-        return ScalarType::Float;
+    if let Some((digits, radix)) = radix_digits(value) {
+        return if !digits.is_empty() && digits.chars().all(|c| c.is_digit(radix)) {
+            ScalarType::Int
+        } else {
+            ScalarType::String
+        };
     }
 
-    let unsigned = value.strip_prefix(['+', '-']).unwrap_or(value);
+    // Scan each run of decimal digits once. A dot or exponent after the
+    // integer part can still make this a float.
+    let unsigned = value.strip_prefix(['+', '-']).unwrap_or(value).as_bytes();
+    let whole = decimal_digits(unsigned);
+    let mut rest = &unsigned[whole..];
+    if rest.is_empty() {
+        return if whole == 0 {
+            ScalarType::String
+        } else {
+            ScalarType::Int
+        };
+    }
 
-    // After an optional sign, numeric scalars begin with a digit or a dot.
-    // Other prefixes need no further numeric checks.
-    if !matches!(unsigned.as_bytes().first(), Some(b'0'..=b'9' | b'.')) {
+    if let Some(fraction) = rest.strip_prefix(b".") {
+        let digits = decimal_digits(fraction);
+        if whole == 0 && digits == 0 {
+            return if special_float(value).is_some() {
+                ScalarType::Float
+            } else {
+                ScalarType::String
+            };
+        }
+        rest = &fraction[digits..];
+    } else if whole == 0 {
         return ScalarType::String;
     }
 
-    if digits(unsigned, 10) || radix_digits(value).is_some_and(|(s, radix)| digits(s, radix)) {
-        return ScalarType::Int;
-    }
-
-    let (mantissa, exponent) = unsigned.find(['e', 'E']).map_or((unsigned, None), |i| {
-        (&unsigned[..i], Some(&unsigned[i + 1..]))
-    });
-    if exponent.is_some_and(|s| !digits(s.strip_prefix(['+', '-']).unwrap_or(s), 10)) {
-        return ScalarType::String;
-    }
-
-    let valid = mantissa.find('.').map_or_else(
-        || digits(mantissa, 10),
-        |i| {
-            let (before, after) = (&mantissa[..i], &mantissa[i + 1..]);
-            (before.is_empty() || digits(before, 10))
-                && (after.is_empty() || digits(after, 10))
-                && !(before.is_empty() && after.is_empty())
-        },
-    );
-    if valid {
-        ScalarType::Float
-    } else {
-        ScalarType::String
+    match rest {
+        [] => ScalarType::Float,
+        [b'e' | b'E', exponent @ ..] => {
+            let digits = match exponent {
+                [b'+' | b'-', digits @ ..] => digits,
+                _ => exponent,
+            };
+            if !digits.is_empty() && digits.iter().all(u8::is_ascii_digit) {
+                ScalarType::Float
+            } else {
+                ScalarType::String
+            }
+        }
+        _ => ScalarType::String,
     }
 }
 
-fn digits(value: &str, radix: u32) -> bool {
-    !value.is_empty() && value.chars().all(|c| c.is_ascii() && c.is_digit(radix))
+fn decimal_digits(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count()
 }
 
 #[cfg(test)]
@@ -335,6 +351,7 @@ mod tests {
                     "+1",
                     "012",
                     "0xFF",
+                    "0x1e2",
                     "0o77",
                     "99999999999999999999999",
                 ],
@@ -363,6 +380,8 @@ mod tests {
                     "0o8",
                     "0x",
                     ".",
+                    "+e1",
+                    ".e1",
                     "1e",
                     "1e+",
                     "1e1e2",

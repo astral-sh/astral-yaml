@@ -122,21 +122,18 @@ impl<'py> Entries<'py> {
     }
 
     #[inline]
-    fn snapshot(&mut self, dict: &Bound<'py, PyDict>) -> usize {
-        let len = dict.len();
+    fn snapshot(&mut self, entries: impl ExactSizeIterator<Item = Entry<'py>>) -> usize {
+        let len = entries.len();
         if self.extra.is_empty() && len <= self.inline.len() - self.used {
             let start = self.used;
             self.used += len;
-            for (slot, pair) in self.inline[start..self.used]
-                .iter_mut()
-                .rev()
-                .zip(dict.iter())
-            {
+            for (slot, pair) in self.inline[start..self.used].iter_mut().rev().zip(entries) {
                 *slot = Some(pair);
             }
         } else {
             let start = self.extra.len();
-            self.extra.extend(dict.iter());
+            // Avoid a final call into Python once we have all the entries.
+            self.extra.extend(entries.take(len));
             self.extra[start..].reverse();
         }
         len
@@ -309,11 +306,20 @@ impl<'py, const FLOW: bool> Dumper<'py, FLOW> {
             return write_decimal(&mut self.output, small, 0);
         }
 
-        // Check the bounds before asking Python to format a potentially huge integer.
-        if integer.lt(i128::MIN)? || integer.gt(u128::MAX)? {
+        // Bound the cost of decimal formatting before asking Python for the text.
+        let bit_length = pyo3::intern!(integer.py(), "bit_length");
+        let bits: u64 = integer.call_method0(bit_length)?.extract()?;
+        if bits > u64::from(u128::BITS) {
             return Err(YAMLError::new_err("integer out of range"));
         }
-        self.output.push_str(integer.str()?.to_str()?)
+
+        // Only negative integers with a 128-bit magnitude can still be out of range.
+        let decimal = integer.str()?;
+        let text = decimal.to_str()?;
+        if bits == u64::from(u128::BITS) && text.starts_with('-') {
+            astral_yaml::schema::integer(text).map_err(YAMLError::new_err)?;
+        }
+        self.output.push_str(text)
     }
 
     /// Prepare entries only on the first visit. Record the anchor site before
@@ -333,9 +339,8 @@ impl<'py, const FLOW: bool> Dumper<'py, FLOW> {
             return self.alias(site, position);
         }
 
-        let mut entries = prepare(&self.nodes, &mut self.output, &mut self.entries)?;
-        let first = entries.next();
-        let layout = kind.layout(position, policy, first.is_none());
+        let mut entries = prepare(&self.nodes, &mut self.output, &mut self.entries)?.peekable();
+        let layout = kind.layout(position, policy, entries.peek().is_none());
         let block_indent = layout.indent();
         // Keep the anchor on the key's line even when the dashes are unindented.
         let before = self.output.as_ref().len();
@@ -353,7 +358,7 @@ impl<'py, const FLOW: bool> Dumper<'py, FLOW> {
         *slot = Some((value.clone(), site));
 
         layout.open(&mut self.output)?;
-        for (index, entry) in first.into_iter().chain(entries).enumerate() {
+        for (index, entry) in entries.enumerate() {
             let child = layout.entry(&mut self.output, index == 0)?;
             write_entry(self, layout, child, entry)?;
         }
@@ -371,7 +376,7 @@ impl<'py, const FLOW: bool> Dumper<'py, FLOW> {
     fn sequence(
         &mut self,
         value: &Bound<'py, PyAny>,
-        items: impl Iterator<Item = impl AsRef<Py<PyAny>>>,
+        items: impl ExactSizeIterator<Item = impl AsRef<Py<PyAny>>>,
         position: Position,
         depth: usize,
     ) -> PyResult<()> {
@@ -379,7 +384,10 @@ impl<'py, const FLOW: bool> Dumper<'py, FLOW> {
             value,
             position,
             Collection::Sequence,
-            |_, _, _| Ok(items),
+            |_, output, _| {
+                output.reserve(items.len().saturating_mul(8).min(4096));
+                Ok(items)
+            },
             |dumper, _, child, item| dumper.node(item.as_ref().bind(value.py()), child, depth + 1),
         )
     }
@@ -394,10 +402,11 @@ impl<'py, const FLOW: bool> Dumper<'py, FLOW> {
             // Take strong references under the dictionary lock before recursing.
             // Serializing a child can run Python finalizers that mutate the original dictionary.
             let len = pyo3::sync::critical_section::with_critical_section(dict, || {
-                if dict.len() > nodes.remaining() / 2 {
+                let pairs = dict.iter();
+                if pairs.len() > nodes.remaining() / 2 {
                     return Err(node_limit());
                 }
-                Ok(entries.snapshot(dict))
+                Ok(entries.snapshot(pairs))
             })?;
 
             // Grow early when several entries remain, including the parent's.
@@ -483,6 +492,11 @@ fn write_float(output: &mut Output, number: f64) -> PyResult<()> {
 }
 
 /// Write a signed coefficient with `places` fractional digits.
+#[expect(
+    clippy::inline_always,
+    reason = "Eliminate the fractional digit loop when writing integers"
+)]
+#[inline(always)]
 fn write_decimal(output: &mut Output, value: i64, places: usize) -> PyResult<()> {
     let mut digits = value.unsigned_abs();
     let mut buffer = [0; 21]; // 19 digits, a sign, and a decimal point.

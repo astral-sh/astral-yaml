@@ -12,6 +12,8 @@ use test_case::test_case;
 #[test_case("|-\n  42", ScalarType::String)]
 #[test_case("! 42", ScalarType::String)]
 #[test_case("!!str null", ScalarType::String)]
+#[test_case("!!str", ScalarType::String)]
+#[test_case("&n !!float\n  1", ScalarType::Float)]
 #[test_case("!!null ''", ScalarType::Null)]
 #[test_case(r#"!!bool "Tr\x75e""#, ScalarType::Bool)]
 #[test_case("!!int >-\n  42", ScalarType::Int)]

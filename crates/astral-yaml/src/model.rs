@@ -1,4 +1,4 @@
-use crate::schema::{self, ScalarType};
+use crate::schema::ScalarType;
 use crate::{Position, SourceMap};
 use std::borrow::Cow;
 
@@ -135,17 +135,7 @@ pub struct Scalar<'source> {
     pub span: Span,
 }
 
-impl<'source> Scalar<'source> {
-    #[inline]
-    pub(crate) fn plain(value: Cow<'source, str>, span: Span) -> Self {
-        Self {
-            resolved_type: schema::classify(&value),
-            value,
-            style: ScalarStyle::Plain,
-            span,
-        }
-    }
-
+impl Scalar<'_> {
     pub(crate) fn empty(offset: usize) -> Self {
         Self {
             value: Cow::Borrowed(""),

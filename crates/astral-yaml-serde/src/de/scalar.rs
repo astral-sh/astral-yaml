@@ -1,6 +1,7 @@
 use crate::Error;
 use astral_yaml::Span;
 use astral_yaml::schema::{self, Integer, ScalarType};
+use std::num::ParseIntError;
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -39,20 +40,31 @@ impl<'a> ResolvedScalar<'a> {
         Ok(matches!(self.text, "true" | "True" | "TRUE"))
     }
 
-    pub(super) fn parsed_integer(self) -> Result<Integer> {
+    #[inline]
+    fn integer_text(self) -> Result<&'a str> {
         if self.kind != ScalarType::Int {
             return Err(Error::at("expected an integer", self.span));
         }
-
-        schema::integer(self.text).map_err(|message| Error::at(message, self.span))
+        Ok(self.text)
     }
 
-    pub(crate) fn integer<T: TryFrom<i128> + TryFrom<u128>>(self) -> Result<T> {
-        let value = match self.parsed_integer()? {
-            Integer::Signed(value) => T::try_from(value).ok(),
-            Integer::Unsigned(value) => T::try_from(value).ok(),
-        };
-        value.ok_or_else(|| Error::at("integer out of range", self.span))
+    #[inline]
+    pub(super) fn parsed_integer(self) -> Result<Integer> {
+        schema::integer(self.integer_text()?).map_err(|message| Error::at(message, self.span))
+    }
+
+    pub(crate) fn integer<T>(
+        self,
+        parse: impl FnOnce(&str, u32) -> std::result::Result<T, ParseIntError>,
+    ) -> Result<T> {
+        let text = self.integer_text()?;
+        let (digits, radix) = schema::radix_digits(text).unwrap_or((text, 10));
+        // Unsigned targets accept YAML negative zero.
+        let digits = digits
+            .strip_prefix('-')
+            .filter(|n| n.bytes().all(|b| b == b'0'))
+            .unwrap_or(digits);
+        parse(digits, radix).map_err(|_| Error::at("integer out of range", self.span))
     }
 
     #[allow(clippy::cast_precision_loss)]
