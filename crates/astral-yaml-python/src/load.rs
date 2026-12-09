@@ -1,7 +1,7 @@
 //! Construct Python values directly from the parser's node arena.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fmt;
 
 use astral_yaml::schema::{self, Integer, ScalarType};
@@ -230,7 +230,6 @@ impl<'py> Loader<'py, '_> {
     fn mapping(&mut self, id: NodeId, entries: &[Entry]) -> PyResult<Bound<'py, PyAny>> {
         let dict = PyDict::new(self.py);
         self.remember(id, dict.as_any());
-        let mut hashes = BTreeMap::new();
         let mut numeric_keys = 0;
 
         for entry in entries {
@@ -250,14 +249,10 @@ impl<'py> Loader<'py, '_> {
                 ScalarType::Bool | ScalarType::Int | ScalarType::Float
             );
             let work = if is_numeric {
-                // Distinct numeric hashes can follow overlapping probe sequences.
-                // Charge for probing every preceding key, plus scanning integer
-                // digits when hashing this key or comparing equal hashes.
-                let matches = hashes.entry(key.hash()?).or_insert(0);
-                let probes = dict.len() - *matches;
-                *matches += 1;
+                // Numeric keys have bounded size, but a lookup can probe every
+                // preceding key even when their hashes differ.
                 numeric_keys += 1;
-                probes.saturating_add(scalar.value.len().saturating_mul(*matches))
+                dict.len() + 1
             } else {
                 // String and None lookups can also probe preceding numeric keys.
                 numeric_keys
@@ -291,13 +286,15 @@ impl<'py> Loader<'py, '_> {
             ScalarType::String => PyString::new(self.py, text).into_any(),
             ScalarType::Int => {
                 // PyO3 builds 128-bit integers from two halves on the stable ABI.
-                let integer = if let Ok(small) = text.parse::<i64>() {
-                    PyInt::new(self.py, small)
-                } else {
-                    match schema::integer(text).expect("parser checked integer range") {
-                        Integer::Signed(value) => PyInt::new(self.py, value),
-                        Integer::Unsigned(value) => PyInt::new(self.py, value),
-                    }
+                let integer = match schema::integer(text).expect("parser checked integer range") {
+                    Integer::Signed(value) => match i64::try_from(value) {
+                        Ok(small) => PyInt::new(self.py, small),
+                        Err(_) => PyInt::new(self.py, value),
+                    },
+                    Integer::Unsigned(value) => match u64::try_from(value) {
+                        Ok(small) => PyInt::new(self.py, small),
+                        Err(_) => PyInt::new(self.py, value),
+                    },
                 };
                 integer.into_any()
             }

@@ -1,4 +1,4 @@
-use astral_yaml::schema::{self, ScalarType};
+use astral_yaml::schema::{self, CoreType, ScalarType};
 use astral_yaml::{NodeKind, ScalarStyle, parse};
 use test_case::test_case;
 
@@ -99,6 +99,41 @@ fn float_conversion_rejects_invalid_or_overflowing_numbers(text: &str, message: 
 // https://yaml.org/spec/1.2.2/#10214-floating-point
 const ABOVE_U128: &str = "340282366920938463463374607431768211456";
 const BELOW_I128: &str = "-170141183460469231731687303715884105729";
+
+#[test_case("tag:yaml.org,2002:int", ABOVE_U128, "integer out of range")]
+#[test_case("tag:yaml.org,2002:int", BELOW_I128, "integer out of range")]
+#[test_case(
+    "tag:yaml.org,2002:float",
+    "1.7976931348623159e308",
+    "float out of range"
+)]
+fn numeric_resolution_rejects_overflow(tag: &str, text: &str, message: &str) {
+    let core = CoreType::from_tag(tag).unwrap();
+    assert_eq!(CoreType::Scalar(schema::classify(text)), core);
+    assert!(!core.matches_scalar(text));
+    assert_eq!(
+        schema::resolve_scalar(text, ScalarStyle::Plain, None),
+        Err(message)
+    );
+    assert_eq!(
+        schema::resolve_scalar(text, ScalarStyle::DoubleQuoted, Some(tag)),
+        Err(message)
+    );
+}
+
+// Resolution must agree with the conversion used by key comparison and loaders,
+// even when the exponent or mantissa is too large for the fast path.
+#[test_case("1.7976931348623158e308"; "rounds to the largest finite float")]
+#[test_case("1e+999999999999999999999999"; "large positive exponent")]
+#[test_case("0e+999999999999999999999999"; "zero with a large positive exponent")]
+#[test_case("1E-999999999999999999999999"; "large negative exponent")]
+#[test_case(&format!("1{}e-1000000", "0".repeat(1_000_000)); "long mantissa with a compensating exponent")]
+fn float_resolution_agrees_with_conversion(text: &str) {
+    assert_eq!(
+        schema::resolve_scalar(text, ScalarStyle::Plain, None),
+        schema::float64(text).map(|_| ScalarType::Float)
+    );
+}
 
 #[test_case("", ABOVE_U128, "", "integer out of range"; "document root")]
 #[test_case("", ABOVE_U128, ": value", "integer out of range"; "block key")]

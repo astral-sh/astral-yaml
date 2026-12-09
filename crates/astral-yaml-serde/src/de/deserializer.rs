@@ -609,11 +609,10 @@ impl<'input, 'de: 'input, E: Entry + 'input, I: Input<'de, Entry = E>> keys::Inp
 }
 
 macro_rules! integer_methods {
-    ($($method:ident => $visit:ident : $ty:ty),* $(,)?) => {
+    ($($method:ident => $visit:ident),* $(,)?) => {
         $(
             fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
-                let number = self.resolved(ScalarType::Int)?.integer::<$ty>()?;
-                visitor.$visit(number)
+                visitor.$visit(self.resolved(ScalarType::Int)?.integer()?)
             }
         )*
     };
@@ -629,16 +628,16 @@ impl<'input, 'de: 'input, I: Input<'de>> de::Deserializer<'de>
     }
 
     integer_methods! {
-        deserialize_i8 => visit_i8: i8,
-        deserialize_i16 => visit_i16: i16,
-        deserialize_i32 => visit_i32: i32,
-        deserialize_i64 => visit_i64: i64,
-        deserialize_i128 => visit_i128: i128,
-        deserialize_u8 => visit_u8: u8,
-        deserialize_u16 => visit_u16: u16,
-        deserialize_u32 => visit_u32: u32,
-        deserialize_u64 => visit_u64: u64,
-        deserialize_u128 => visit_u128: u128,
+        deserialize_i8 => visit_i8,
+        deserialize_i16 => visit_i16,
+        deserialize_i32 => visit_i32,
+        deserialize_i64 => visit_i64,
+        deserialize_i128 => visit_i128,
+        deserialize_u8 => visit_u8,
+        deserialize_u16 => visit_u16,
+        deserialize_u32 => visit_u32,
+        deserialize_u64 => visit_u64,
+        deserialize_u128 => visit_u128,
     }
 
     fn deserialize_f32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {

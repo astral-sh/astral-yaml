@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
 
-use crate::schema::{self, CoreType, ScalarType};
+use crate::schema::{self, CoreType, ScalarError, ScalarType};
 use crate::{
     Budget, Collection, CollectionStyle, Comment, Directive, Document, Entry, Error, Node, NodeId,
     NodeKind, Property, Scalar, ScalarStyle, Span, Stream,
@@ -1336,16 +1336,15 @@ impl<'source> Parser<'source> {
 
     #[inline]
     fn push_node(&mut self, span: Span, kind: NodeKind<'source>) -> Result<NodeId> {
-        if let NodeKind::Scalar(scalar) = &kind {
-            scalar.check_range()?;
-        }
         let id = NodeId(self.nodes.len());
-        self.nodes.push(Node {
+        let mut node = Node {
             span,
             anchor: None,
             tag: None,
             kind,
-        });
+        };
+        node.resolve()?;
+        self.nodes.push(node);
         Ok(id)
     }
 
@@ -1374,24 +1373,7 @@ impl<'source> Parser<'source> {
 
         node.span.end = end;
         node.kind = kind;
-        if let Some(tag) = &node.tag {
-            let declared = CoreType::from_tag(&tag.value);
-            match (&mut node.kind, declared) {
-                (NodeKind::Scalar(scalar), None | Some(CoreType::Scalar(_))) => {
-                    scalar.resolved_type = schema::resolve_explicit_scalar(&scalar.value, declared)
-                        .map_err(|message| Error::new(message, scalar.span))?;
-                }
-                (_, None) => {}
-                (NodeKind::Sequence { .. }, Some(tag))
-                    if tag.matches_collection(Collection::Sequence) => {}
-                (NodeKind::Mapping { .. }, Some(tag))
-                    if tag.matches_collection(Collection::Mapping) => {}
-                _ => return Err(Error::new(schema::TAG_KIND_MISMATCH, node.span)),
-            }
-        }
-        if let NodeKind::Scalar(scalar) = &node.kind {
-            scalar.check_range()?;
-        }
+        node.resolve()?;
         Ok(id)
     }
 
@@ -2011,6 +1993,30 @@ impl<'source> Parser<'source> {
             resolved_type: ScalarType::String,
             span: Span { start, end },
         }))
+    }
+}
+
+impl Node<'_> {
+    #[inline]
+    fn resolve(&mut self) -> Result<()> {
+        let tag = self.tag.as_ref().map(|tag| tag.value.as_ref());
+        if let NodeKind::Scalar(scalar) = &mut self.kind {
+            let implicit = scalar.resolved_type;
+            scalar.resolved_type = implicit.resolve(&scalar.value, tag).map_err(|error| {
+                let span = match error {
+                    ScalarError::WrongKind => self.span,
+                    _ => scalar.span,
+                };
+                Error::new(error.message(), span)
+            })?;
+        } else if let Some(core) = tag.and_then(CoreType::from_tag) {
+            match &self.kind {
+                NodeKind::Sequence { .. } if core.matches_collection(Collection::Sequence) => {}
+                NodeKind::Mapping { .. } if core.matches_collection(Collection::Mapping) => {}
+                _ => return Err(Error::new(schema::TAG_KIND_MISMATCH, self.span)),
+            }
+        }
+        Ok(())
     }
 }
 

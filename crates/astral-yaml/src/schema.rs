@@ -18,34 +18,55 @@ pub enum ScalarType {
 }
 
 impl ScalarType {
-    /// Check the numeric range of text that already matches this type.
-    ///
-    /// # Errors
-    /// Returns an error if an integer is outside `i128::MIN..=u128::MAX` or
-    /// a finite float overflows `f64`.
+    // Resolve a scalar whose implicit type is already known. An explicit tag
+    // takes precedence, including when it changes the applicable numeric range.
     #[inline]
-    pub fn check_range(self, text: &str) -> Result<(), &'static str> {
-        match self {
-            Self::Int => {
-                // Even in hexadecimal, 32 digits fit in a u128. Negative integers
-                // are decimal, so they also fit in an i128 at this length.
-                if text.len() > 32 {
-                    integer(text)?;
-                }
-            }
-            Self::Float => {
-                // Without an exponent, even 308 nines fit in an f64.
-                if text.len() > f64::MAX_10_EXP as usize || text.contains(['e', 'E']) {
-                    float64(text)?;
-                }
-            }
-            Self::Null | Self::Bool | Self::String => {}
+    pub(crate) fn resolve(self, text: &str, tag: Option<&str>) -> Result<Self, ScalarError> {
+        match tag {
+            Some(tag) => match CoreType::from_tag(tag) {
+                Some(core) => core.resolve_scalar(text),
+                None => Ok(Self::String),
+            },
+            None => self.check_range(text),
         }
-        Ok(())
+    }
+
+    #[inline]
+    fn check_range(self, text: &str) -> Result<Self, ScalarError> {
+        match self {
+            // Even in hexadecimal, 32 digits fit in a u128. Negative integers
+            // are decimal, so they also fit in an i128 at this length.
+            Self::Int if text.len() > 32 => {
+                integer(text).map_err(ScalarError::OutOfRange)?;
+            }
+            Self::Float if float_may_overflow(text) => {
+                float64(text).map_err(ScalarError::OutOfRange)?;
+            }
+            _ => {}
+        }
+        Ok(self)
     }
 }
 
-/// An integer in the YAML processor's supported range.
+// Even 308 nines fit in an f64. Count each mantissa byte as a digit and
+// allow a positive exponent to add that many more. Always use the real
+// conversion for long inputs, even when the exponent is negative.
+fn float_may_overflow(text: &str) -> bool {
+    const MAX_DIGITS: usize = f64::MAX_10_EXP as usize;
+    if text.len() > MAX_DIGITS {
+        return true;
+    }
+    let Some((mantissa, exponent)) = text.split_once(['e', 'E']) else {
+        return false;
+    };
+    !exponent.starts_with('-')
+        && exponent.parse::<usize>().unwrap_or(usize::MAX) > MAX_DIGITS - mantissa.len()
+}
+
+/// A core-schema integer represented as an `i128` or `u128`.
+///
+/// The sign of zero is preserved for conversion to floating point. Mapping
+/// keys compare both representations of zero as equal.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Integer {
     /// A decimal integer with a leading minus sign, including `-0`.
@@ -91,18 +112,32 @@ impl CoreType {
         )
     }
 
-    /// Returns whether the scalar spelling matches this explicit tag, ignoring numeric limits.
+    /// Whether a scalar with this tag can represent the given text.
     #[must_use]
     pub fn matches_scalar(self, value: &str) -> bool {
-        match self {
-            Self::Scalar(ScalarType::String) => true,
-            Self::Scalar(ScalarType::Float) => {
+        self.resolve_scalar(value).is_ok()
+    }
+
+    /// Resolve decoded text under an explicit core tag.
+    ///
+    /// # Errors
+    /// Rejects collection tags, mismatched spellings, and numeric overflow.
+    pub fn resolve_scalar(self, value: &str) -> Result<ScalarType, ScalarError> {
+        let Self::Scalar(kind) = self else {
+            return Err(ScalarError::WrongKind);
+        };
+        let matches = match kind {
+            ScalarType::String => true,
+            ScalarType::Float => {
                 matches!(classify(value), ScalarType::Float | ScalarType::Int)
                     && radix_digits(value).is_none()
             }
-            Self::Scalar(kind) => classify(value) == kind,
-            Self::Sequence | Self::Mapping => false,
+            _ => classify(value) == kind,
+        };
+        if !matches {
+            return Err(ScalarError::WrongSpelling);
         }
+        kind.check_range(value)
     }
 
     /// Looks up an expanded core tag, such as `tag:yaml.org,2002:str`.
@@ -140,13 +175,12 @@ pub fn resolve_scalar(
     style: ScalarStyle,
     tag: Option<&str>,
 ) -> Result<ScalarType, &'static str> {
-    let kind = match tag {
-        Some(tag) => resolve_explicit_scalar(value, CoreType::from_tag(tag))?,
-        None if style == ScalarStyle::Plain => classify(value),
-        None => ScalarType::String,
+    let implicit = if style == ScalarStyle::Plain && tag.is_none() {
+        classify(value)
+    } else {
+        ScalarType::String
     };
-    kind.check_range(value)?;
-    Ok(kind)
+    implicit.resolve(value, tag).map_err(ScalarError::message)
 }
 
 pub(crate) const TAG_KIND_MISMATCH: &str = "tag does not match node kind";
@@ -154,15 +188,24 @@ pub(crate) const TAG_KIND_MISMATCH: &str = "tag does not match node kind";
 #[doc(hidden)]
 pub const DUPLICATE_TAG: &str = "a YAML node cannot have multiple tags";
 
-pub(crate) fn resolve_explicit_scalar(
-    value: &str,
-    declared: Option<CoreType>,
-) -> Result<ScalarType, &'static str> {
-    match declared {
-        None => Ok(ScalarType::String),
-        Some(core @ CoreType::Scalar(kind)) if core.matches_scalar(value) => Ok(kind),
-        Some(CoreType::Scalar(_)) => Err("scalar does not match its tag"),
-        Some(CoreType::Sequence | CoreType::Mapping) => Err(TAG_KIND_MISMATCH),
+/// Why an explicit core tag cannot be applied to a scalar.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScalarError {
+    /// The tag requires a sequence or mapping.
+    WrongKind,
+    /// The text does not match the declared type.
+    WrongSpelling,
+    /// The spelling is valid but the number is outside the supported range.
+    OutOfRange(&'static str),
+}
+
+impl ScalarError {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::WrongKind => TAG_KIND_MISMATCH,
+            Self::WrongSpelling => "scalar does not match its tag",
+            Self::OutOfRange(message) => message,
+        }
     }
 }
 
