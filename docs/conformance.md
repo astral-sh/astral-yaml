@@ -19,15 +19,17 @@ YAML 1.2 does not include [merge keys](https://yaml.org/type/merge.html), so
 
 ### Numeric limits
 
-The parser accepts [integers](https://yaml.org/spec/1.2.2/#10213-integer)
-from −2¹²⁷ through 2¹²⁸ − 1, covering both Rust's `i128` and `u128`.
-It rejects finite [floats](https://yaml.org/spec/1.2.2/#10214-floating-point)
-that overflow `f64`. Underflow can round to zero. Explicit infinities and NaN
-are valid.
+The parser checks both keys and values, even if the application skips them.
 
-These limits apply to keys and values, including nodes the application skips.
-The resolved type determines which limit applies. For example, `1e9999` and
-`!!float "1e9999"` overflow, while `"1e9999"` and `!!str 1e9999` are strings.
+- [Integers](https://yaml.org/spec/1.2.2/#10213-integer) must fit in an
+  `i128` or `u128` (−2¹²⁷ through 2¹²⁸ − 1).
+- [Floats](https://yaml.org/spec/1.2.2/#10214-floating-point) may round to
+  zero but must not overflow double precision (`f64`). Explicit infinities
+  and NaN (`.inf`, `-.inf`, `.nan`) are valid.
+
+The scalar’s resolved type determines which limit applies. For example,
+`1e9999` and `!!float "1e9999"` overflow. To keep the text as a string,
+write `"1e9999"` or `!!str 1e9999`.
 
 ### Duplicate mapping keys
 

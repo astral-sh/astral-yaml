@@ -81,24 +81,22 @@ fn float_may_overflow(text: &str) -> bool {
         && exponent.parse::<usize>().unwrap_or(usize::MAX) > MAX_DIGITS - mantissa.len()
 }
 
-/// A core-schema integer represented as an `i128` or `u128`.
+/// A core-schema integer.
 ///
-/// The sign of zero is preserved for conversion to floating point. Mapping
-/// keys compare both representations of zero as equal.
+/// [`integer`] preserves the sign of zero for conversion to floating point.
+/// The parser treats `-0` and `0` as the same mapping key.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Integer {
-    /// A signed integer. YAML uses this variant for a leading minus sign, including `-0`.
+    /// Returned by [`integer`] for spellings with a leading minus sign, including `-0`.
     Signed(i128),
-    /// An unsigned integer. YAML uses this variant for integers without a minus sign.
+    /// Returned by [`integer`] for all other spellings.
     Unsigned(u128),
 }
 
-/// Convert a resolved core-schema integer to its native representation.
-///
-/// Call this after classifying the scalar as [`ScalarType::Int`].
+/// Convert text classified as [`ScalarType::Int`] to an [`Integer`].
 ///
 /// # Errors
-/// Returns an error if the integer cannot be represented as an `i128` or `u128`.
+/// Returns an error if the integer is out of range.
 #[inline]
 pub fn integer(value: &str) -> Result<Integer, &'static str> {
     let number = if value.starts_with('-') {
@@ -187,8 +185,8 @@ pub fn is_core_tag(tag: &str) -> bool {
 /// The non-specific `!` tag and application tags preserve the text as a string.
 ///
 /// # Errors
-/// Returns an error if an explicit core tag expects a collection or the scalar
-/// text does not match the declared type or exceeds its numeric range.
+/// Returns an error if the scalar does not match its explicit tag or if
+/// the resolved number is out of range.
 pub fn resolve_scalar(
     value: &str,
     style: ScalarStyle,
@@ -218,7 +216,7 @@ pub(crate) const TAG_KIND_MISMATCH: &str = "tag does not match node kind";
 #[doc(hidden)]
 pub const DUPLICATE_TAG: &str = "a YAML node cannot have multiple tags";
 
-/// Why an explicit core tag cannot be applied to a scalar.
+/// Why a scalar could not be resolved.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ScalarError {
     /// The tag requires a sequence or mapping.
@@ -239,7 +237,9 @@ impl ScalarError {
     }
 }
 
-/// Classifies a plain, untagged scalar without imposing machine numeric limits.
+/// Classifies a plain, untagged scalar by spelling alone.
+///
+/// Use [`resolve_scalar`] to check numeric ranges as well.
 #[must_use]
 #[inline]
 pub fn classify(value: &str) -> ScalarType {

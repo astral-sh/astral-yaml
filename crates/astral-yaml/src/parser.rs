@@ -84,10 +84,12 @@ impl Default for ParseOptions {
 /// The [YAML core schema](https://yaml.org/spec/1.2.2/#103-core-schema)
 /// determines scalar types and mapping key equality. Mapping keys must be
 /// unique. Explicit core tags must match the node kind and scalar text.
-/// Integers must fit in an `i128` or `u128`. Finite floats must not overflow `f64`.
 ///
 /// # Errors
-/// Returns a located error for invalid YAML or an exceeded resource limit.
+/// Returns a located error for invalid YAML or when the input exceeds the
+/// [numeric limits] or a resource limit in [`ParseOptions`].
+///
+/// [numeric limits]: https://github.com/astral-sh/astral-yaml/blob/main/docs/conformance.md#numeric-limits
 pub fn parse(source: &str) -> Result<Stream<'_>> {
     parse_with_options(source, ParseOptions::default())
 }

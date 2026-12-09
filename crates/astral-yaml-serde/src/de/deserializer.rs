@@ -66,6 +66,9 @@ pub struct DeserializationPolicy<'budget> {
 /// floating-point destinations. Strings, characters, scalar bytes, and enum names
 /// accept untagged scalar text, but require a string tag when explicitly tagged.
 ///
+/// The [parser](astral_yaml::parse) checks numeric limits even for fields
+/// that `T` ignores or deserializes as strings.
+///
 /// # Errors
 /// Returns an error if `source` is invalid YAML, contains more than one
 /// document, cannot be deserialized as `T`, or exceeds a resource limit.
