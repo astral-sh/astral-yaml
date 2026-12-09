@@ -1,6 +1,6 @@
 #[cfg(feature = "editable")]
 use super::INSERTED_BYTE_LIMIT;
-use super::{keys, tag};
+use super::tag;
 use crate::with::yaml_tag;
 use crate::{Error, tagged};
 use astral_yaml::CollectionStyle;
@@ -9,9 +9,9 @@ use astral_yaml::Span;
 #[cfg(feature = "editable")]
 use astral_yaml::emit::LimitedWriter;
 use astral_yaml::emit::{
-    Collection, FlowWrite, Layout, Position, SerializationPolicy, non_finite_float, separate,
+    Collection, FlowWrite, Layout, Position, SerializationPolicy, keys, non_finite_float, separate,
 };
-use astral_yaml::schema::CoreType;
+use astral_yaml::schema::{self, CoreType};
 use serde::Serialize;
 use serde::ser::{self, SerializeMap, SerializeSeq};
 use std::fmt;
@@ -234,7 +234,9 @@ impl<O: FlowWrite<Error>> Serializer<O> {
 
     #[cold]
     fn enter_compound(&mut self, kind: Collection, tag: Option<CoreType>) -> Result<()> {
-        Self::check_collection_tag(tag, kind)?;
+        if tag.is_some_and(|tag| !tag.matches_collection(kind)) {
+            return Err(Error::new(tag::MISMATCH));
+        }
         self.enter()
     }
 
@@ -269,15 +271,13 @@ impl<O: FlowWrite<Error>> Serializer<O> {
         } else {
             layout.mark_key(&mut self.output, start)?
         };
-        let signature = if self.key == KeyState::String {
-            self.keys.insert_string(self.output.as_ref(), range)
+        if self.key == KeyState::String {
+            self.keys.insert_string(scope, self.output.as_ref(), range);
         } else {
             self.policy = policy;
-            self.keys
-                .insert_canonical(&self.output.as_ref()[range], policy)?
-        };
+            self.keys.insert_node(scope, range);
+        }
         self.key = KeyState::Value;
-        scope.insert(signature);
         Ok(())
     }
 
@@ -355,23 +355,9 @@ impl<O: FlowWrite<Error>> Serializer<O> {
         Ok(())
     }
 
-    fn check_collection_tag(tag: Option<CoreType>, kind: Collection) -> Result<()> {
-        if let Some(tag) = tag {
-            let actual = match kind {
-                Collection::Sequence => CoreType::Sequence,
-                Collection::Mapping => CoreType::Mapping,
-            };
-            if tag != actual {
-                return Err(Error::new("serialized value does not match its YAML tag"));
-            }
-        }
-
-        Ok(())
-    }
-
     fn require_untagged(&self) -> Result<()> {
         if self.pending_tag.is_some() {
-            return Err(Error::new("a YAML node cannot have multiple tags"));
+            return Err(Error::new(schema::DUPLICATE_TAG));
         }
 
         Ok(())
@@ -612,7 +598,9 @@ impl<'ser, O: FlowWrite<Error>> ser::Serializer for &'ser mut Serializer<O> {
         }
         layout.close(&mut self.output)?;
         self.depth -= 1;
-        self.keys.finish(self.output.as_ref(), scope)
+        self.keys
+            .finish(self.output.as_ref(), scope)
+            .map_err(Error::new)
     }
 
     #[inline]
@@ -713,7 +701,8 @@ impl<O: FlowWrite<Error>> Compound<'_, O> {
         if self.state == CompoundState::MapKey {
             self.serializer
                 .keys
-                .finish(self.serializer.output.as_ref(), self.key_scope)?;
+                .finish(self.serializer.output.as_ref(), self.key_scope)
+                .map_err(Error::new)?;
         }
 
         if let Some(kind) = self.state.collection()? {

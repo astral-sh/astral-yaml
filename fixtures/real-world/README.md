@@ -57,12 +57,15 @@ check that root `Commented` values collect every comment in each constructible
 single-document fixture. Other assertions check shell content, YAML styles, and
 comments. Benchmark inputs stay fixed as the corpus changes.
 
-## Syntax and construction cases
+## Parsing and construction cases
 
-The manifest records syntax rejections separately from construction errors.
+The manifest records parser rejections separately from construction errors.
 `serde_error` describes construction errors when reading without tag capture.
-The `Value` round-trip tests preserve application tags and check the recorded
-duplicate-key error.
+The `Value` round-trip tests preserve application tags.
+
+The archived OpenShift controller repeats `selector` in the `spec` mapping.
+The parser rejects the second occurrence because
+[mapping keys must be unique](https://yaml.org/spec/1.2.2/#3213-node-comparison).
 
 `sentry-compose.yaml` is a syntax rejection. The closing bracket in
 `seaweedfs.healthcheck.test` is at the mapping key's indentation rather than

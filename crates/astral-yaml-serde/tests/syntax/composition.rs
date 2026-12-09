@@ -539,7 +539,7 @@ enum NestedOperation {
 }
 
 impl NestedOperation {
-    fn apply(self, editor: &mut Editor<'_>) -> Result<(), Error> {
+    fn apply(self, editor: &mut Editor<'_>, step: usize) -> Result<(), Error> {
         use astral_yaml::{CollectionStyle, ScalarStyle};
         let root_items = editor.sequence_items(editor.root())?;
         let fields = editor.mapping_entries(root_items[0])?;
@@ -562,10 +562,15 @@ impl NestedOperation {
             }
             Self::FlowItems => editor.set_collection_style(items, CollectionStyle::Flow),
             Self::PrependEntry => editor
-                .insert_entry(mapping, 0, "[left, right]", "{inner: [new]}")
+                .insert_entry(
+                    mapping,
+                    0,
+                    &format!("[left, right{step}]"),
+                    "{inner: [new]}",
+                )
                 .map(|_| ()),
             Self::AppendEntry => editor
-                .insert_entry(mapping, entries.len(), "'0123'", "'---'")
+                .insert_entry(mapping, entries.len(), &format!("'0123{step}'"), "'---'")
                 .map(|_| ()),
             Self::RemoveFirstEntry if !entries.is_empty() => editor.remove_entry(mapping, 0),
             Self::ReplaceLastValue if !entries.is_empty() => {
@@ -576,7 +581,7 @@ impl NestedOperation {
         }
     }
 
-    fn model(self, items: &mut Vec<Content>, mapping: &mut Vec<(Content, Content)>) {
+    fn model(self, step: usize, items: &mut Vec<Content>, mapping: &mut Vec<(Content, Content)>) {
         let scalar = |value: &str| Content::Scalar(value.to_owned());
         match self {
             Self::PrependItem => items.insert(0, scalar("true")),
@@ -591,14 +596,14 @@ impl NestedOperation {
             Self::PrependEntry => mapping.insert(
                 0,
                 (
-                    Content::Sequence(vec![scalar("left"), scalar("right")]),
+                    Content::Sequence(vec![scalar("left"), scalar(&format!("right{step}"))]),
                     Content::Mapping(vec![(
                         scalar("inner"),
                         Content::Sequence(vec![scalar("new")]),
                     )]),
                 ),
             ),
-            Self::AppendEntry => mapping.push((scalar("0123"), scalar("---"))),
+            Self::AppendEntry => mapping.push((scalar(&format!("0123{step}")), scalar("---"))),
             Self::RemoveFirstEntry if !mapping.is_empty() => {
                 mapping.remove(0);
             }
@@ -664,8 +669,8 @@ fn nested_edits_match_an_independent_collection_model() {
                         Content::Scalar("key".to_owned()),
                         Content::Scalar("value".to_owned()),
                     )];
-                    for operation in sequence {
-                        operation.model(&mut items, &mut mapping);
+                    for (step, operation) in sequence.into_iter().enumerate() {
+                        operation.model(step, &mut items, &mut mapping);
                     }
                     let expected = Content::Sequence(vec![
                         Content::Mapping(vec![
@@ -685,15 +690,18 @@ fn nested_edits_match_an_independent_collection_model() {
                         let mut document = original.clone();
                         let result = if combined {
                             document.edit_syntax(|editor| {
-                                for operation in sequence {
-                                    operation.apply(editor)?;
+                                for (step, operation) in sequence.into_iter().enumerate() {
+                                    operation.apply(editor, step)?;
                                 }
                                 Ok(())
                             })
                         } else {
-                            sequence.into_iter().try_for_each(|operation| {
-                                document.edit_syntax(|editor| operation.apply(editor))
-                            })
+                            sequence
+                                .into_iter()
+                                .enumerate()
+                                .try_for_each(|(step, operation)| {
+                                    document.edit_syntax(|editor| operation.apply(editor, step))
+                                })
                         };
                         result.unwrap_or_else(|error| {
                             panic!("{source:?}, {sequence:?}, combined={combined}: {error}")

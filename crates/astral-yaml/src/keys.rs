@@ -1,0 +1,475 @@
+//! Mapping key equality under the [YAML core schema](https://yaml.org/spec/1.2.2/#3213-node-comparison).
+
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
+
+use crate::schema::{self, ScalarType};
+use crate::{Budget, Collection, Error, Node, NodeId, NodeKind, ParseOptions, Span};
+
+pub(crate) const DUPLICATE: &str = "duplicate mapping key";
+const WORK_LIMIT: &str = "mapping key work limit exceeded";
+
+pub(crate) fn check_deferred(
+    nodes: &[Node<'_>],
+    mappings: &[NodeId],
+    options: ParseOptions,
+) -> Result<(), Error> {
+    let mut keys = Keys::<&str>::new(options);
+    for id in mappings {
+        let entries = nodes[id.index()]
+            .kind
+            .mapping_entries()
+            .expect("only mappings have deferred keys");
+        keys.check_mapping(&nodes, entries)
+            .map_err(|(_, error)| error)?;
+    }
+    Ok(())
+}
+
+/// Return false if a key needs general node comparison. Most mappings have
+/// just a few string keys and need no allocation.
+pub(crate) fn check_strings(nodes: &[Node<'_>], entries: &[crate::Entry]) -> Result<bool, Error> {
+    let mut small = [""; 16];
+    let mut large = (entries.len() > small.len()).then(|| HashSet::with_capacity(entries.len()));
+
+    for (index, entry) in entries.iter().enumerate() {
+        let node = &nodes[entry.key.index()];
+        let NodeKind::Scalar(scalar) = &node.kind else {
+            return Ok(false);
+        };
+        if scalar.resolved_type != ScalarType::String || node.tag.is_some() {
+            return Ok(false);
+        }
+
+        let text = scalar.value.as_ref();
+        let duplicate = if let Some(seen) = &mut large {
+            !seen.insert(text)
+        } else {
+            small[index] = text;
+            small[..index].contains(&text)
+        };
+        if duplicate {
+            return Err(Error::new(DUPLICATE, node.span));
+        }
+    }
+    Ok(true)
+}
+
+// Drafts borrow the same view of a node as the parser. The caller owns
+// resource accounting and source locations, including for newly inserted nodes.
+#[derive(Clone, Copy, Debug)]
+pub enum Kind<'input, S, E> {
+    Scalar(S),
+    Sequence { items: &'input [NodeId] },
+    Mapping { entries: &'input [E] },
+    Alias { target: NodeId },
+}
+
+pub trait Entry {
+    fn ids(&self) -> (NodeId, NodeId);
+}
+
+impl Entry for crate::Entry {
+    fn ids(&self) -> (NodeId, NodeId) {
+        (self.key, self.value)
+    }
+}
+
+impl Entry for (NodeId, NodeId) {
+    fn ids(&self) -> (NodeId, NodeId) {
+        *self
+    }
+}
+
+#[derive(Debug)]
+pub struct View<'a, E> {
+    pub tag: Option<&'a str>,
+    pub kind: Kind<'a, (&'a str, ScalarType), E>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Failure {
+    Duplicate,
+    Number(&'static str),
+    WorkLimit,
+}
+
+impl Failure {
+    #[must_use]
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Duplicate => DUPLICATE,
+            Self::Number(message) => message,
+            Self::WorkLimit => WORK_LIMIT,
+        }
+    }
+}
+
+pub trait Input<'a, E: Entry + 'a> {
+    type Error;
+
+    fn node(&self, id: NodeId, depth: usize) -> Result<View<'a, E>, Self::Error>;
+    fn span(&self, id: NodeId) -> Result<Option<Span>, Self::Error>;
+    fn error(&self, id: NodeId, failure: Failure) -> Self::Error;
+}
+
+impl<'a> Input<'a, crate::Entry> for &'a [Node<'a>] {
+    type Error = Error;
+
+    fn node(&self, id: NodeId, _: usize) -> Result<View<'a, crate::Entry>, Error> {
+        let node = &self[id.index()];
+        let kind = match &node.kind {
+            NodeKind::Alias { target, .. } => Kind::Alias { target: *target },
+            NodeKind::Scalar(scalar) => Kind::Scalar((scalar.value.as_ref(), scalar.resolved_type)),
+            NodeKind::Sequence { items, .. } => Kind::Sequence { items },
+            NodeKind::Mapping { entries, .. } => Kind::Mapping { entries },
+        };
+        Ok(View {
+            tag: node.tag.as_ref().map(|tag| tag.value.as_ref()),
+            kind,
+        })
+    }
+
+    fn span(&self, id: NodeId) -> Result<Option<Span>, Error> {
+        Ok(Some(self[id.index()].span))
+    }
+
+    fn error(&self, id: NodeId, failure: Failure) -> Error {
+        let node = &self[id.index()];
+        let span = match &node.kind {
+            NodeKind::Scalar(scalar) if matches!(failure, Failure::Number(_)) => scalar.span,
+            _ => node.span,
+        };
+        Error::new(failure.message(), span)
+    }
+}
+
+/// Pending edits can introduce duplicates in a mapping or in a mapping used as a key.
+/// Return the outer entry index so the caller can report the path through the draft.
+pub fn check_draft<'a, E: Entry + 'a, I: Input<'a, E>>(
+    input: &I,
+    entries: &[E],
+) -> Result<(), (usize, I::Error)> {
+    let mut keys = Keys::<&str> {
+        check_nested: true,
+        ..Keys::new(ParseOptions::default())
+    };
+    keys.check_mapping(input, entries)
+}
+
+// Each emitted key is a separate document. Intern its text before dropping the
+// temporary syntax tree. Node IDs belong to one document, identities to the mapping.
+pub(crate) fn check_emitted<'a>(
+    entries: impl ExactSizeIterator<Item = (bool, &'a str)>,
+) -> Result<(), &'static str> {
+    let mut keys = Keys::<Box<str>>::new(ParseOptions::default());
+    let mut seen = HashSet::with_capacity(entries.len());
+    for (string, source) in entries {
+        let identity = if string && !source.starts_with('"') {
+            // A plain string such as `---` can be a document marker in isolation.
+            keys.intern(Key::String(source.into()))
+        } else {
+            let stream = crate::parse(source).map_err(|error| error.message)?;
+            let [document] = stream.documents() else {
+                return Err("expected a single mapping key");
+            };
+            keys = Keys {
+                identities: keys.identities,
+                ..Keys::new(ParseOptions::default())
+            };
+            keys.identity(&stream.nodes(), document.root)
+                .map_err(|error| error.message)?
+        };
+        if !seen.insert(identity) {
+            return Err(DUPLICATE);
+        }
+    }
+    Ok(())
+}
+
+#[derive(Eq, Hash, PartialEq)]
+enum Key<T> {
+    Null,
+    Bool(bool),
+    String(T),
+    Integer(bool, u128),
+    Float(u64),
+    Tagged(T, T),
+    Sequence(Option<T>, Vec<usize>),
+    Mapping(Option<T>, Vec<[usize; 2]>),
+    Reference(NodeId),
+}
+
+impl<T> Key<T> {
+    /// Normalize a scalar after resolving its YAML type.
+    ///
+    /// # Errors
+    /// Returns an error if a numeric key cannot be represented.
+    fn scalar<'a>(kind: ScalarType, text: &'a str) -> Result<Self, &'static str>
+    where
+        T: From<&'a str>,
+    {
+        Ok(match kind {
+            ScalarType::Null => Key::Null,
+            ScalarType::Bool => Key::Bool(text.eq_ignore_ascii_case("true")),
+            ScalarType::String => Key::String(text.into()),
+            ScalarType::Int => {
+                let (digits, radix) = schema::radix_digits(text).unwrap_or((text, 10));
+                let magnitude = u128::from_str_radix(digits.trim_start_matches(['+', '-']), radix)
+                    .map_err(|_| "integer key out of range")?;
+                Key::Integer(text.starts_with('-') && magnitude != 0, magnitude)
+            }
+            ScalarType::Float => {
+                // The schema gives all NaN spellings the same bit pattern.
+                let value = schema::float64(text)?;
+                Key::Float(if value == 0.0 { 0 } else { value.to_bits() })
+            }
+        })
+    }
+}
+
+// Charge before scheduling children. In particular, repeated visits through
+// aliases must not grow the pending stack beyond the node budget.
+struct Limits {
+    visits: Budget,
+    tag_bytes: Budget,
+}
+
+impl Limits {
+    fn new(options: ParseOptions) -> Self {
+        Self {
+            visits: Budget::new(options.max_nodes),
+            tag_bytes: Budget::new(options.max_input_bytes),
+        }
+    }
+
+    fn charge(&self, count: usize, tag: Option<&str>) -> Option<()> {
+        self.visits.try_charge(count)?;
+        self.tag_bytes.try_charge(tag.map_or(0, str::len))
+    }
+}
+
+struct Keys<T> {
+    limits: Limits,
+    identities: HashMap<Key<T>, usize>,
+    visited: HashMap<NodeId, Visit>,
+    back_edges: usize,
+    pending: Vec<Step<T>>,
+    children: Vec<usize>,
+    check_nested: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Visit {
+    Active,
+    Complete(usize),
+}
+
+enum Step<T> {
+    Enter(NodeId, usize),
+    Finish {
+        id: NodeId,
+        tag: Option<T>,
+        kind: Collection,
+        start: usize,
+        back_edges: usize,
+        reentered: bool,
+    },
+}
+
+impl<T: Eq + Hash> Keys<T> {
+    fn new(options: ParseOptions) -> Self {
+        Self {
+            limits: Limits::new(options),
+            identities: HashMap::new(),
+            visited: HashMap::new(),
+            back_edges: 0,
+            pending: Vec::new(),
+            children: Vec::new(),
+            check_nested: false,
+        }
+    }
+
+    fn check_mapping<'a, E: Entry + 'a, I: Input<'a, E>>(
+        &mut self,
+        input: &I,
+        entries: &[E],
+    ) -> Result<(), (usize, I::Error)>
+    where
+        T: From<&'a str>,
+    {
+        let mut seen = HashSet::with_capacity(entries.len());
+        for (index, entry) in entries.iter().enumerate() {
+            let (id, _) = entry.ids();
+            let identity = self.identity(input, id).map_err(|error| (index, error))?;
+            if !seen.insert(identity) {
+                return Err((index, input.error(id, Failure::Duplicate)));
+            }
+        }
+        Ok(())
+    }
+
+    fn intern(&mut self, key: Key<T>) -> usize {
+        let next = self.identities.len();
+        *self.identities.entry(key).or_insert(next)
+    }
+
+    // The parser's depth limit counts an alias as a leaf. Following a chain
+    // of aliases can therefore require a much deeper stack.
+    fn identity<'a, E: Entry + 'a, I: Input<'a, E>>(
+        &mut self,
+        input: &I,
+        root: NodeId,
+    ) -> Result<usize, I::Error>
+    where
+        T: From<&'a str>,
+    {
+        self.pending.push(Step::Enter(root, 0));
+        while let Some(step) = self.pending.pop() {
+            match step {
+                Step::Enter(id, depth) => self.enter(input, id, depth)?,
+                Step::Finish {
+                    id,
+                    tag,
+                    kind,
+                    start,
+                    back_edges,
+                    reentered,
+                } => {
+                    let key = if kind == Collection::Mapping {
+                        let (entries, remainder) = self.children[start..].as_chunks::<2>();
+                        debug_assert_eq!(remainder, []);
+                        let mut pairs = entries.to_vec();
+                        self.children.truncate(start);
+                        pairs.sort_unstable();
+                        if self.check_nested
+                            && pairs.windows(2).any(|pair| pair[0][0] == pair[1][0])
+                        {
+                            return Err(input.error(id, Failure::Duplicate));
+                        }
+                        Key::Mapping(tag, pairs)
+                    } else {
+                        Key::Sequence(tag, self.children.split_off(start))
+                    };
+                    let identity = self.intern(key);
+                    // A back edge depends on which ancestors were active.
+                    // Only cache comparisons independent of that context.
+                    if self.back_edges == back_edges {
+                        self.visited.insert(id, Visit::Complete(identity));
+                    } else if !reentered {
+                        self.visited.remove(&id);
+                    }
+                    self.children.push(identity);
+                }
+            }
+        }
+        Ok(self.children.pop().expect("completed key"))
+    }
+
+    fn enter<'a, E: Entry + 'a, I: Input<'a, E>>(
+        &mut self,
+        input: &I,
+        id: NodeId,
+        depth: usize,
+    ) -> Result<(), I::Error>
+    where
+        T: From<&'a str>,
+    {
+        if let Some(Visit::Complete(identity)) = self.visited.get(&id) {
+            self.children.push(*identity);
+            return Ok(());
+        }
+
+        let node = input.node(id, depth)?;
+        let tag = node
+            .tag
+            .filter(|tag| !schema::is_core_tag(tag))
+            .map(T::from);
+        match node.kind {
+            Kind::Alias { target } => {
+                // Following an alias to an enclosing collection can bring us
+                // back to a key via a sibling. In `&a [&b [*a], *b]`, only
+                // `*a` closes a cycle, even when comparison starts at `&b`.
+                if matches!(self.visited.get(&target), Some(Visit::Active))
+                    && input
+                        .span(target)?
+                        .zip(input.span(id)?)
+                        .is_none_or(|(target, alias)| target.contains(alias))
+                {
+                    self.back_edges += 1;
+                    let identity = self.intern(Key::Reference(target));
+                    self.children.push(identity);
+                } else {
+                    self.pending.push(Step::Enter(target, depth + 1));
+                }
+            }
+            Kind::Scalar((text, kind)) => {
+                let key = match tag {
+                    Some(tag) => Key::Tagged(tag, text.into()),
+                    None => Key::scalar(kind, text)
+                        .map_err(|message| input.error(id, Failure::Number(message)))?,
+                };
+                let identity = self.intern(key);
+                self.visited.insert(id, Visit::Complete(identity));
+                self.children.push(identity);
+            }
+            Kind::Sequence { items } => {
+                self.limits
+                    .charge(items.len(), node.tag)
+                    .ok_or_else(|| input.error(id, Failure::WorkLimit))?;
+                self.start(id, tag, Collection::Sequence);
+                self.pending
+                    .extend(items.iter().rev().map(|&item| Step::Enter(item, depth + 1)));
+            }
+            Kind::Mapping { entries } => {
+                self.limits
+                    .charge(entries.len() * 2, node.tag)
+                    .ok_or_else(|| input.error(id, Failure::WorkLimit))?;
+                self.start(id, tag, Collection::Mapping);
+                for entry in entries.iter().rev() {
+                    let (key, value) = entry.ids();
+                    self.pending.push(Step::Enter(value, depth + 1));
+                    self.pending.push(Step::Enter(key, depth + 1));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn start(&mut self, id: NodeId, tag: Option<T>, kind: Collection) {
+        let reentered = self.visited.insert(id, Visit::Active).is_some();
+        self.pending.push(Step::Finish {
+            id,
+            tag,
+            kind,
+            start: self.children.len(),
+            back_edges: self.back_edges,
+            reentered,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_emitted;
+
+    // Anchor names are serialization details. Compare a back edge by its target.
+    // https://yaml.org/spec/1.2.2/#3222-anchors-and-aliases
+    #[test]
+    fn recursive_keys_ignore_anchor_names_and_scalar_spelling() {
+        let source = "&a [null, true, false, 1, -2, 1.5, !tag {child: *a}]";
+        let equivalent = "&b [~, TRUE, FALSE, 01, -02, 1.50, !tag {'child': *b}]";
+        let distinct = source.replace("*a", "'*a'");
+        assert_eq!(
+            check_emitted([(false, source), (false, equivalent)].into_iter()),
+            Err("duplicate mapping key")
+        );
+        check_emitted([(false, source), (false, &distinct)].into_iter()).unwrap();
+    }
+
+    #[test_case::test_case("{port: 1e9999}", "float out of range"; "numeric limit on a value in a key")]
+    #[test_case::test_case("a\n--- b", "expected a single mapping key"; "multiple documents")]
+    fn invalid_emitted_key(source: &str, message: &str) {
+        assert_eq!(check_emitted([(false, source)].into_iter()), Err(message));
+    }
+}

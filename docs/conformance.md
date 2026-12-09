@@ -1,15 +1,45 @@
 # YAML conformance
 
-astral-yaml parses [YAML 1.2.2](https://yaml.org/spec/1.2.2/).
-astral-yaml-serde uses the YAML 1.2 core schema to resolve scalar values.
+astral-yaml parses [YAML 1.2.2](https://yaml.org/spec/1.2.2/) and resolves
+scalar types using the [core schema](https://yaml.org/spec/1.2.2/#103-core-schema).
 
 ## Scalars and mapping keys
+
+The parser stores each scalar’s resolved type alongside its decoded text and
+style. For example, `!!int "01"` has type `ScalarType::Int` and text `01`.
+Explicit core tags must match the node kind and scalar text. The parser rejects
+`!!int bad` and `!!map []` even when a caller skips those nodes. Application tags
+such as `!Port` retain their tag and leave the text for the application to interpret.
 
 YAML 1.1's special scalars are not supported. In particular, the plain
 scalars `yes`, `no`, `on`, `off`, and timestamps such as `2001-01-01` resolve as strings.
 
 YAML 1.2 does not include [merge keys](https://yaml.org/type/merge.html), so
 `<<` is an ordinary string key.
+
+### Duplicate mapping keys
+
+The parser compares keys by [tag and content](https://yaml.org/spec/1.2.2/#3213-node-comparison)
+and reports a duplicate at the second occurrence. For example, `1`, `01`, and
+`0x1` are the same integer key. The float `1.0` and the string `"1"` are
+distinct from that integer and from each other.
+
+The parser compares integer keys by sign and magnitude and rejects magnitudes
+above `u128::MAX`. It compares floating-point keys as `f64` and rejects finite
+numbers that overflow that type. For example, `1.0` and `1.0000000000000001`
+round to the same key. Positive and negative zero compare equal within each
+numeric type. All spellings of NaN compare equal.
+
+These limits apply even to the only key in a mapping and to numbers anywhere
+inside a collection used as a key. For other values, the parser preserves
+the scalar text and leaves numeric limits to the application.
+
+Scalar keys with application tags compare by tag and decoded text.
+For example, `!Port 80` and `!Port 080` are distinct keys.
+
+Sequence order matters, but mapping order does not. An alias compares as
+its target. In recursive keys, aliases back to enclosing collections compare
+equal only if they refer to the same collection.
 
 ## Directives and warnings
 

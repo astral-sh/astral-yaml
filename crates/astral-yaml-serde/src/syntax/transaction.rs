@@ -246,17 +246,17 @@ impl<'doc> Editor<'doc> {
         self.mutate(id, |draft, id| draft.remove_comment(id, index))
     }
 
-    pub(crate) fn finish(self) -> Result<DocumentSyntax, Error> {
+    pub(crate) fn finish(self) -> Result<DocumentSyntax, crate::Error> {
         self.finish_rewriting([])
     }
 
     pub(super) fn finish_rewriting(
         self,
         rewrites: impl IntoIterator<Item = NodeId>,
-    ) -> Result<DocumentSyntax, Error> {
+    ) -> Result<DocumentSyntax, crate::Error> {
         let original = &self.original.source;
-        let locate = |error: Error| error.with_source(&original.text);
-        let mut candidate = self.draft.freeze().map_err(locate)?;
+        let locate = |error: crate::Error| error.with_source(&original.text);
+        let mut candidate = self.draft.freeze().map_err(|error| locate(error.into()))?;
         let mut syntax = Layout::new(&candidate);
         let mut changes = Changes::between(original, &candidate, &syntax);
         changes.roots.extend(rewrites);
@@ -289,12 +289,8 @@ fn string_key_matches<Location>(node: &Node<Location>, name: &str) -> bool {
         return false;
     };
 
-    match node.tag() {
-        Some("!" | "tag:yaml.org,2002:str") => value == name,
-        Some(_) => false,
-        None => {
-            value == name
-                && (*style != ScalarStyle::Plain || schema::classify(value) == ScalarType::String)
-        }
-    }
+    let tag = node.tag();
+    value == name
+        && tag.is_none_or(schema::is_core_tag)
+        && schema::resolve_scalar(value, *style, tag) == Ok(ScalarType::String)
 }

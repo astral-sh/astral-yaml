@@ -14,10 +14,11 @@ use std::fmt;
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ErrorKind {
-    /// A core YAML error, including decoding, parsing, and parser limit failures.
+    /// A parsing or decoding error, including invalid core tags, duplicate
+    /// mapping keys, and parser limit failures.
     Syntax,
-    /// A Serde layer error, including type mismatches, duplicate keys,
-    /// deserialization limits, and serialization or editing failures.
+    /// A Serde layer error, including type mismatches, deserialization limits,
+    /// and serialization or editing failures.
     Serde,
 }
 
@@ -64,8 +65,8 @@ impl Error {
 
     /// Resolve the diagnostic against its retained source, when available.
     ///
-    /// Editable documents retain the normalized or candidate text when
-    /// deserialization fails.
+    /// Editable documents retain the normalized input or rendered candidate
+    /// when parsing or deserialization fails, unless the input is oversized.
     #[must_use]
     pub fn source_range(&self) -> Option<SourceRange<'_>> {
         SourceMap::new(self.source.as_deref()?).range(self.location?.span)

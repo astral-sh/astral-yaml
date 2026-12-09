@@ -2,12 +2,20 @@ use test_case::test_case;
 
 use astral_yaml::ParseOptions;
 use astral_yaml_dev::{edit_diff, indoc, span_snapshot};
-use astral_yaml_serde::{Editable, Error, Spanned, Tagged};
+use astral_yaml_serde::{Editable, Error, ErrorKind, Spanned, Tagged};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
 struct Config {
     timeout: Spanned<u8>,
+}
+
+// https://yaml.org/spec/1.2.2/#51-character-set
+#[test]
+fn typed_spans_follow_escapes_inserted_when_loading() {
+    let document = Editable::<Config>::parse("label: 'a\u{80}b'\ntimeout: 30\n").unwrap();
+    let timeout = &document.value().timeout;
+    assert_eq!(timeout.span.slice(document.source()), Some("30"));
 }
 
 #[test]
@@ -84,27 +92,73 @@ fn duplicate_keys_abort_edits_even_when_the_field_handles_the_error() {
     let error = document
         .edit(|root| root.field("options")?.into_mapping()?.key_at(1)?.set("a"))
         .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Syntax);
+    assert_eq!(
+        error.source_range().unwrap().source(),
+        "options: {a: 1, a: 2}\n"
+    );
     insta::assert_snapshot!(error, @"duplicate mapping key at bytes 16..17 (line 1, column 17)");
     assert_eq!(document.source(), source);
     assert_eq!(document.value().options.0.as_ref().unwrap()["b"], 2);
 }
 
-#[test_case("[&a [*a], { *a : 0, *a : 1 }]", false; "aliases of the same recursive key")]
-#[test_case("{ ? &a [*a] : 0, ? *a : 1 }", false; "an alias and its recursive key")]
-#[test_case("{ ? &a [*a] : 0, ? &b [*b] : 1 }", true; "distinct recursive keys")]
-#[test_case("{? {{x: 0, x: 1}: ok}: a, other: b}", false; "invalid key within a mapping key")]
-#[test_case("{? {ok: {x: 0, x: 1}}: a, other: b}", false; "invalid value within a mapping key")]
-#[test_case("outer: {1: a, 01: b}", false; "unvisited equivalent integer keys")]
-fn unvisited_mappings_compare_yaml_keys(source: &str, unique: bool) {
-    // Keys compare by tag and content. Equality of distinct cyclic nodes is implementation-defined.
-    // https://yaml.org/spec/1.2.2/#3213-node-comparison
-    match Editable::<Unvisited>::parse(source) {
-        Ok(_) => assert!(unique),
-        Err(error) => {
-            assert!(!unique);
-            assert_eq!(error.message, "duplicate mapping key");
-        }
+#[test]
+fn duplicate_key_diagnostics_retain_the_normalized_input() {
+    let error = Editable::<Unvisited>::parse("key: 1\r\nkey: 2\r\n").unwrap_err();
+    let range = error.source_range().unwrap();
+    assert_eq!(range.source(), "key: 1\nkey: 2\n");
+    assert_eq!(range.text(), "key");
+}
+
+// https://yaml.org/spec/1.2.2/#911-document-prefix
+#[test]
+fn duplicate_key_diagnostics_retain_the_candidate_before_restoring_stream_marks() {
+    let source = "{a: 12, b: 34}\n\u{feff}# post\n";
+    let mut document = Editable::<Unvisited>::parse(source).unwrap();
+    let error = document
+        .edit(|mut root| {
+            root.set_collection_style(astral_yaml::CollectionStyle::Block)?;
+            root.into_mapping()?.key_at(1)?.set("a")
+        })
+        .unwrap_err();
+    let range = error.source_range().unwrap();
+    assert_eq!(range.source(), "a: 12\na: 34\n# post\n");
+    assert_eq!(range.text(), "a");
+    insta::assert_snapshot!(error, @"duplicate mapping key at bytes 6..7 (line 2, column 1)");
+    assert_eq!(document.source(), source);
+}
+
+// https://yaml.org/spec/1.2.2/#333-recognized-and-valid-tags
+#[test_case("outer: {a: x, !!int bad: y}"; "key")]
+#[test_case("outer: {a: !!int bad}"; "value")]
+fn invalid_tags_are_rejected_even_in_unvisited_mappings(source: &str) {
+    let error = Editable::<Unvisited>::parse(source).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Syntax);
+    assert_eq!(error.source_range().unwrap().text(), "bad");
+}
+
+// https://yaml.org/spec/1.2.2/#71-alias-nodes
+#[test]
+fn skipped_mappings_do_not_expand_alias_keys() {
+    use std::fmt::Write;
+
+    // Each anchor adds a sequence and an alias to the path through the key.
+    // The syntax is shallow, but expanding the key exceeds the Serde depth limit.
+    let mut source = String::from("[[&k0 [0]");
+    for index in 1..=32 {
+        write!(source, ", &k{index} [*k{}]", index - 1).unwrap();
     }
+    source.push_str("], {*k32 : 0, other: 1}]");
+
+    let mut document = Editable::<(Unvisited, Unvisited)>::parse(&source).unwrap();
+    document
+        .edit(|root| root.item(1)?.into_mapping()?.value_at(1)?.set(2))
+        .unwrap();
+
+    let error =
+        Editable::<(Unvisited, serde::de::IgnoredAny)>::parse(document.source()).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Serde);
+    assert_eq!(error.message, "deserialization resource limit exceeded");
 }
 
 #[test_case(0; "integer overflow")]
@@ -358,6 +412,27 @@ impl<'de> Deserialize<'de> for Unvisited {
     fn deserialize<D: serde::Deserializer<'de>>(_deserializer: D) -> Result<Self, D::Error> {
         Ok(Self)
     }
+}
+
+// https://yaml.org/spec/1.2.2/#3213-node-comparison
+#[test]
+fn draft_and_commit_detect_equal_keys_in_a_shared_cycle() {
+    let source = "[&a [&b [*a, 1], &c [*a, 2], *b, *c], {*b : x, *c : y}]";
+    let mut document = Editable::<Unvisited>::parse(source).unwrap();
+    let error = document
+        .edit(|mut root| {
+            root.reborrow().item(0)?.item(1)?.item(1)?.set(1)?;
+            let error = root
+                .item(1)?
+                .read::<astral_yaml_serde::Value>()
+                .unwrap_err();
+            assert_eq!(error.message, "duplicate mapping key");
+            Ok(())
+        })
+        .unwrap_err();
+    assert_eq!(error.message, "duplicate mapping key");
+    assert_eq!(error.source_range().unwrap().text(), "*c");
+    assert_eq!(document.source(), source);
 }
 
 #[test]

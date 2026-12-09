@@ -70,10 +70,6 @@ fn untagged_scalars_deserialize_as_text(source: &str, expected: &str) {
 #[test_case("[]")]
 #[test_case("{}")]
 #[test_case("!!int '42'")]
-// https://yaml.org/spec/1.2.2/#333-recognized-and-valid-tags
-#[test_case("!!int nope")]
-#[test_case("!!bool 2")]
-#[test_case("!!seq scalar")]
 #[test_case("!Local x")]
 fn non_string_tags_reject_text_destinations(source: &str) {
     assert!(from_str::<String>(source).is_err(), "{source}");
@@ -384,6 +380,18 @@ fn optional_tagged_enums() {
     assert!(from_str::<Option<Kind>>("!Unit value").is_err());
 }
 
+// https://yaml.org/spec/1.2.2/#912-document-markers
+#[test]
+fn mixed_mapping_keys_keep_document_markers_as_strings() {
+    let value = Value::Mapping(vec![
+        (Value::String("---".to_owned()), Value::Null),
+        (Value::String("...".to_owned()), Value::Null),
+        (Value::String("-".to_owned()), Value::Null),
+        (Value::Null, Value::Null),
+    ]);
+    roundtrip(&value);
+}
+
 // https://yaml.org/spec/1.2.2/#57-escaped-characters
 // https://yaml.org/spec/1.2.2/#3211-nodes
 #[test]
@@ -632,6 +640,21 @@ fn located_failures_and_document_count() {
     assert_eq!(error.message, "document index out of bounds");
 }
 
+// https://yaml.org/spec/1.2.2/#71-alias-nodes
+#[test_case("{a: 1, b: 2}", 5; "scalar keys")]
+#[test_case("{[a, b]: 1}", 5; "sequence key")]
+#[test_case("[&key a, {*key : 1}]", 6; "alias and target")]
+fn parsed_mapping_keys_charge_only_the_visits_needed_to_deserialize(source: &str, visits: usize) {
+    let stream = astral_yaml::parse(source).unwrap();
+    let budget = Budget::new(visits);
+    let policy = DeserializationPolicy {
+        work_budget: Some(&budget),
+        ..DeserializationPolicy::default()
+    };
+    from_document_with_policy::<de::IgnoredAny>(&stream, 0, policy).unwrap();
+    assert_eq!(budget.remaining(), 0);
+}
+
 #[test]
 fn serde_work_budget_shares_alias_costs_across_documents() {
     let stream = astral_yaml::parse("--- [&item value, *item]\n--- [other]\n").unwrap();
@@ -810,13 +833,46 @@ fn serialization_recursion_limit() {
 #[test_case("text", "text", true)]
 #[test_case("42", "0x2a", true)]
 #[test_case("-0.0", "0.0", true)]
-#[test_case(".nan", ".nan", true)]
-#[test_case("[1, true]", "[1, true]", true)]
+#[test_case(".NaN", ".nan", true)]
+#[test_case("!!float '1'", "1.0000000000000001", true)]
+#[test_case("!!seq [1, true]", "[1, true]", true)]
 #[test_case("{a: 1, b: 2}", "{b: 2, a: 1}", true)]
+#[test_case("{a: 1, b: 2}", "{b: 1, a: 2}", false)]
+#[test_case("!Config {a: 1, b: 2}", "!Config {b: 2, a: 01}", true)]
+#[test_case("!Port 080", "!Port '080'", true)]
+#[test_case("!Port 080", "!Port 80", false)]
+#[test_case("!Left [1]", "!Right [1]", false)]
 #[test_case("1", "1.0", false)]
 #[test_case("'null'", "null", false)]
-fn serialization_rejects_duplicate_mapping_keys(left: &str, right: &str, duplicate: bool) {
+fn mapping_key_comparison(left: &str, right: &str, duplicate: bool) {
     let key = |source| from_str::<Value>(source).unwrap();
+    let source = format!("{{{left}: 1, {right}: 2}}");
+    let parsed = from_str::<Value>(&source).map_err(|error| {
+        assert_eq!(error.kind, ErrorKind::Syntax);
+        error.message
+    });
+
+    #[cfg(feature = "editable")]
+    {
+        // Read through an alias after replacing its target, before commit reparses the source.
+        let source = format!("[&key pending, {{{left}: 1, *key : 2}}]");
+        let mut document = astral_yaml_serde::Editable::<Value>::parse(&source).unwrap();
+        document
+            .edit(|mut root| {
+                root.reborrow().item(0)?.set(key(right))?;
+                let pending = root.reborrow().item(1)?.read::<Value>();
+                assert_eq!(pending.map_err(|error| error.message), parsed);
+                root.item(0)?.set("pending")
+            })
+            .unwrap();
+    }
+
+    if duplicate {
+        assert_eq!(parsed.unwrap_err(), "duplicate mapping key");
+    } else {
+        parsed.unwrap();
+    }
+
     for preceding in [0, 30, 31] {
         let mut entries: Vec<_> = (0..preceding)
             .map(|index| (Value::String(format!("prefix-{index}")), Value::Null))
@@ -861,42 +917,33 @@ fn serialized_mapping_keys_are_scoped_to_each_mapping(width: usize) {
     roundtrip(&Value::Sequence(vec![parent.clone(), parent]));
 }
 
-// https://yaml.org/spec/1.2.2/#3213-node-comparison
-#[test]
-fn mapping_key_uniqueness_uses_core_types() {
-    for source in [
-        "{a: 1, a: 2}",
-        "{1: a, 01: b}",
-        "{0xB: a, 11: b}",
-        "{0o13: a, 11: b}",
-        "{0: a, -0: b}",
-        "{[0xB, -0]: a, [11, +0]: b}",
-        "{{0xB: 0o13}: a, {11: 11}: b}",
-        "{&key 0xB: a, *key : b}",
-        "{true: a, TRUE: b}",
-        "{null: a, ~: b}",
-        "{1.0: a, 1e0: b}",
-        "{.nan: a, .NaN: b}",
-        "{0.0: a, -0.0: b}",
-        "{[a, b]: 1, [a, b]: 2}",
-        "{{a: 1, b: 2}: x, {b: 2, a: 1}: y}",
-        "{&a key: 1, *a : 2}",
-        "{{a: 1, a: 2}: x}",
-        "{first: 0, 1: a, 01: b}",
-        "{first: 0, [a]: 1, [a]: 2}",
-        "{!!str true: a, 'true': b}",
-    ] {
-        let error = from_str::<Value>(source).unwrap_err();
-        assert_eq!(error.kind, ErrorKind::Serde);
-        assert_eq!(error.message, "duplicate mapping key", "{source}: {error}");
-        let ignored_error = from_str::<de::IgnoredAny>(source).unwrap_err();
-        assert_eq!(
-            diagnostic_snapshot(source, error),
-            diagnostic_snapshot(source, ignored_error),
-            "{source}"
-        );
-    }
+#[test_case("{340282366920938463463374607431768211456: a}", "integer key out of range"; "integer")]
+#[test_case("{[1e10000]: a}", "float out of range"; "float in sequence")]
+#[test_case("{{k: 1e10000}: x}", "float out of range"; "float in nested mapping value")]
+#[test_case("{{1e10000: v}: x}", "float out of range"; "float in nested mapping key")]
+fn numeric_key_limits_apply_to_ignored_mappings(source: &str, message: &str) {
+    let error = from_str::<de::IgnoredAny>(source).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Syntax);
+    assert_eq!(error.message, message);
+}
 
+// https://yaml.org/spec/1.2.2/#3213-node-comparison
+#[test_case("{name: foo, name: bar}"; "string")]
+#[test_case("{1: a, 01: b}"; "integer")]
+#[test_case("{1.0: a, 1.0000000000000001: b}"; "rounded float")]
+#[test_case("{!tag [1.0]: a, !tag [1.0000000000000001]: b}"; "tagged collection")]
+#[test_case("[&key 1.0, {*key : a, 1.0000000000000001: b}]"; "alias")]
+#[test_case("{nested: {[a]: 1, [a]: 2}}"; "nested sequence keys")]
+fn duplicate_yaml_keys_are_syntax_errors(source: &str) {
+    let error = from_str::<Value>(source).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Syntax);
+    assert_eq!(error.message, "duplicate mapping key");
+    assert_eq!(error.path, None);
+    assert_eq!(from_str::<de::IgnoredAny>(source).unwrap_err(), error);
+}
+
+#[test]
+fn distinct_yaml_keys_deserialize_as_the_requested_type() {
     from_str::<Value>("{1: a, '1': b, true: c, 'true': d}").unwrap();
 
     let source = "{9007199254740992: first, 9007199254740993: second}";
@@ -918,125 +965,13 @@ fn mapping_key_uniqueness_uses_core_types() {
     );
 }
 
-// https://yaml.org/spec/1.2.2/#3213-node-comparison
-#[test_case(
-    1
-    => with |errors| insta::assert_snapshot!(errors, @"
-      |
-    1 | 0: value
-    2 | 0x00: duplicate
-      | ^^^^ $.key_at(1): duplicate mapping key
-
-      |
-    1 | key0: value
-    2 | key0: duplicate
-      | ^^^^ $.key_at(1): duplicate mapping key
-    ");
-    "two entries"
-)]
-#[test_case(
-    7
-    => with |errors| insta::assert_snapshot!(errors, @"
-      |
-    6 | 5: value
-    7 | 6: value
-    8 | 0x00: duplicate
-      | ^^^^ $.key_at(7): duplicate mapping key
-
-      |
-    6 | key5: value
-    7 | key6: value
-    8 | key0: duplicate
-      | ^^^^ $.key_at(7): duplicate mapping key
-    ");
-    "eight entries"
-)]
-#[test_case(
-    8
-    => with |errors| insta::assert_snapshot!(errors, @"
-      |
-    7 | 6: value
-    8 | 7: value
-    9 | 0x00: duplicate
-      | ^^^^ $.key_at(8): duplicate mapping key
-
-      |
-    7 | key6: value
-    8 | key7: value
-    9 | key0: duplicate
-      | ^^^^ $.key_at(8): duplicate mapping key
-    ");
-    "nine entries"
-)]
-#[test_case(
-    9
-    => with |errors| insta::assert_snapshot!(errors, @"
-       |
-     8 | 7: value
-     9 | 8: value
-    10 | 0x00: duplicate
-       | ^^^^ $.key_at(9): duplicate mapping key
-
-       |
-     8 | key7: value
-     9 | key8: value
-    10 | key0: duplicate
-       | ^^^^ $.key_at(9): duplicate mapping key
-    ");
-    "ten entries"
-)]
-#[test_case(
-    64
-    => with |errors| insta::assert_snapshot!(errors, @"
-       |
-    63 | 62: value
-    64 | 63: value
-    65 | 0x00: duplicate
-       | ^^^^ $.key_at(64): duplicate mapping key
-
-       |
-    63 | key62: value
-    64 | key63: value
-    65 | key0: duplicate
-       | ^^^^ $.key_at(64): duplicate mapping key
-    ");
-    "large mapping"
-)]
-fn mapping_key_uniqueness_across_mapping_sizes(count: usize) -> String {
-    let mut source = String::new();
-
-    for key in 0..count {
-        writeln!(source, "{key}: value").unwrap();
-    }
-
-    let mapping = from_str::<BTreeMap<u64, String>>(&source).unwrap();
-    assert_eq!(mapping.len(), count);
-
-    source.push_str("0x00: duplicate\n");
-    let error = from_str::<BTreeMap<u64, String>>(&source).unwrap_err();
-    let numeric = diagnostic_snapshot(&source, error);
-
-    let mut source = String::new();
-
-    for key in 0..count {
-        writeln!(source, "key{key}: value").unwrap();
-    }
-
-    let mapping = from_str::<BTreeMap<String, String>>(&source).unwrap();
-    assert_eq!(mapping.len(), count);
-
-    source.push_str("key0: duplicate\n");
-    let error = from_str::<BTreeMap<String, String>>(&source).unwrap_err();
-    let string = diagnostic_snapshot(&source, error);
-    format!("{numeric}\n\n{string}")
-}
-
-// https://yaml.org/spec/1.2.2/#333-recognized-and-valid-tags
 #[test]
-fn collection_tags_must_match_the_requested_type() {
-    for source in ["!!str []", "!!int {}", "!!map []", "!!seq {}"] {
-        assert!(from_str::<Value>(source).is_err(), "{source}");
-    }
-
-    from_str::<Value>("!!map {a: !!seq [1]}").unwrap();
+fn a_rounded_key_collision_identifies_the_second_key() {
+    let source = "{1.0: a, 1.0000000000000001: b}";
+    let error = from_str::<de::IgnoredAny>(source).unwrap_err();
+    insta::assert_snapshot!(diagnostic_snapshot(source, error), @"
+      |
+    1 | {1.0: a, 1.0000000000000001: b}
+      |          ^^^^^^^^^^^^^^^^^^ duplicate mapping key
+    ");
 }

@@ -33,6 +33,7 @@ fn corpus_paths() -> Vec<PathBuf> {
 fn official_yaml_test_suite() {
     let mut valid = 0;
     let mut invalid = 0;
+    let mut duplicate_keys = Vec::new();
 
     for path in corpus_paths() {
         let directory = path.parent().unwrap();
@@ -50,15 +51,26 @@ fn official_yaml_test_suite() {
             continue;
         }
 
-        let stream = astral_yaml::parse(&source)
-            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let stream = match astral_yaml::parse(&source) {
+            Ok(stream) => stream,
+            // The suite records syntax events even when keys compare equal.
+            // https://yaml.org/spec/1.2.2/#3213-node-comparison
+            Err(error) if error.message == "duplicate mapping key" => {
+                let case = directory.file_name().unwrap().to_str().unwrap();
+                duplicate_keys.push(case.to_owned());
+                continue;
+            }
+            Err(error) => panic!("{}: {error}", path.display()),
+        };
         validate_spans(&stream).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         let expected = fs::read_to_string(directory.join("test.event")).unwrap();
         assert_eq!(events(&stream), expected, "{}", path.display());
         valid += 1;
     }
 
-    assert_eq!((valid, invalid), (308, 94));
+    assert_eq!((valid, invalid), (306, 94));
+    // 2JQS repeats an empty key and X38W aliases its first sequence key.
+    assert_eq!(duplicate_keys, ["2JQS", "X38W"]);
 }
 
 // The plain-scalar regressions exercise colons and flow collection indicators.

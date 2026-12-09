@@ -10,9 +10,8 @@ use serde::de::DeserializeOwned;
 /// A YAML document you can edit without defining a Rust type for the whole document.
 ///
 /// Read and write selected values using Rust types.
-/// Parsing and edits still check the document using Serde's YAML rules, including
-/// duplicate-key checks and alias limits. For application tags, use [`Editable<T>`]
-/// with an appropriate type.
+/// Parsing and edits check for duplicate YAML keys and limit alias expansion.
+/// For application tags, use [`Editable<T>`] with an appropriate type.
 ///
 /// ```
 /// use astral_yaml_serde::edit::edit_path;
@@ -85,18 +84,23 @@ impl<T: DeserializeOwned> Editable<T> {
     /// does not contain exactly one document, cannot be deserialized as `T`, or
     /// exceeds a resource limit.
     pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Self, Error> {
-        let syntax = DocumentSyntax::parse_with_options(source, options)?.escape_non_printable()?;
-        Self::from_syntax(syntax)
+        let (syntax, value) = DocumentSyntax::load(source, options, |stream| {
+            // Escaping changes source spans. In that case, deserialize the rewritten text.
+            if stream.source().contains(crate::ser::non_printable) {
+                return Ok(None);
+            }
+            crate::from_stream(stream).map(Some)
+        })?;
+        match value {
+            Some(value) => Ok(Self { value, syntax }),
+            None => Self::from_syntax(syntax.escape_non_printable()?),
+        }
     }
 
     fn from_syntax(syntax: DocumentSyntax) -> Result<Self, Error> {
         let value = astral_yaml::parse_with_options(syntax.source(), syntax.options())
             .map_err(Error::from)
-            .and_then(|stream| {
-                let value = crate::from_stream(&stream)?;
-                crate::de::check_document_keys(&stream)?;
-                Ok(value)
-            });
+            .and_then(|stream| crate::from_stream(&stream));
 
         match value {
             Ok(value) => Ok(Self { value, syntax }),
@@ -114,8 +118,8 @@ impl<T: DeserializeOwned> Editable<T> {
     /// Propagates callback and mutation errors. Also returns an error if the output
     /// cannot preserve the requested edits, cannot deserialize as `T`, contains
     /// duplicate keys, or exceeds a resource limit.
-    /// If the rendered candidate fails deserialization, the error retains that
-    /// text for [`Error::source_range`].
+    /// If parsing or deserialization fails, the error retains the rendered
+    /// candidate for [`Error::source_range`].
     pub fn edit<R>(
         &mut self,
         edit: impl FnOnce(Cursor<'_, '_>) -> Result<R, Error>,
@@ -135,7 +139,7 @@ impl<T: DeserializeOwned> Editable<T> {
     ) -> Result<R, E> {
         let mut editor = Editor::new(&self.syntax);
         let result = edit::transaction(&mut editor, edit)?;
-        let syntax = editor.finish().map_err(Error::from)?;
+        let syntax = editor.finish()?;
         *self = Self::from_syntax(syntax)?;
         Ok(result)
     }

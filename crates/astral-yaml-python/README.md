@@ -31,6 +31,12 @@ Mapping keys must be scalars and must stay unique when converted to Python.
 For example, `{true: first, 1: second}` raises `yaml.YAMLError` because
 `True == 1` in Python.
 
+Both the loader and the dumper reject integer keys with an absolute value
+greater than `2**128 - 1`, even in a single-entry mapping. You can still
+read and write larger integers as values, subject to Python's digit limit.
+The loader compares floating-point keys at double precision and treats
+all NaN keys as equal.
+
 ## Writing YAML
 
 `dumps` returns YAML as a string, and `dump` writes it to a text stream.

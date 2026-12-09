@@ -658,7 +658,8 @@
     "file": "kubernetes-examples-archived-openshift-origin-openshift-controller-0d443db5.yaml",
     "sha256": "7cdef84fac558824266e85b50fdf6bba699b4a8ea851c84fde9fee0701aebc82",
     "license": "LICENSE-kubernetes-examples",
-    "serde_error": "duplicate mapping key"
+    "valid_yaml_1_2": false,
+    "rejection": "The spec mapping repeats the selector key (YAML 1.2.2 section 3.2.1.3)."
   },
   {
     "repository": "kubernetes/examples",

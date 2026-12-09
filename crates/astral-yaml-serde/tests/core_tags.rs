@@ -3,7 +3,7 @@ use test_case::test_case;
 mod support;
 
 use astral_yaml_dev::diagnostic_snapshot;
-use astral_yaml_serde::{Spanned, Tagged, from_str};
+use astral_yaml_serde::{ErrorKind, Spanned, Tagged, from_str};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use std::collections::BTreeMap;
@@ -128,6 +128,20 @@ fn wrappers_and_aliases_preserve_tag_checks(source: &str) {
     }
 }
 
+// https://yaml.org/spec/1.2.2/#333-recognized-and-valid-tags
+#[test_case("!!bool yes"; "invalid scalar")]
+#[test_case("!!float 0xff"; "radix integer as float")]
+#[test_case("!!seq text"; "collection tag on scalar")]
+#[test_case("!!str []"; "scalar tag on collection")]
+#[test_case("!!int null"; "invalid optional payload")]
+fn invalid_core_tags_fail_before_deserialization(source: &str) {
+    let error = from_str::<IgnoredAny>(source).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Syntax);
+    assert_eq!(error.path, None);
+    assert_eq!(from_str::<Tagged<IgnoredAny>>(source).unwrap_err(), error);
+    assert_eq!(from_str::<Option<IgnoredAny>>(source).unwrap_err(), error);
+}
+
 // Explicit tags retain their meaning across quoting and alternate tag spellings.
 // https://yaml.org/spec/1.2.2/#691-node-tags
 #[test]
@@ -139,6 +153,7 @@ fn tag_mismatch_errors_retain_the_node_span() {
     ];
     let snapshots = cases.map(|source| {
         let error = from_str::<String>(source).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Serde);
         assert_eq!(from_str::<&str>(source).unwrap_err(), error);
         diagnostic_snapshot(source, error)
     });

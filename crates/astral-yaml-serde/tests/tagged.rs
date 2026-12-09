@@ -131,31 +131,6 @@ fn expanded_tags_and_core_types() {
     roundtrip(&from_str::<Tagged<Option<String>>>("!Maybe null").unwrap());
     roundtrip(&from_str::<Tagged<Vec<u32>>>("!!seq [1, 2]").unwrap());
     roundtrip(&from_str::<Tagged<BTreeMap<String, u32>>>("!!map {a: 1}").unwrap());
-    assert_eq!(
-        from_str::<Tagged<bool>>("!!bool yes").unwrap_err().message,
-        "scalar does not match its tag"
-    );
-    assert_eq!(
-        from_str::<Tagged<String>>("!!seq text")
-            .unwrap_err()
-            .message,
-        "unsupported scalar tag"
-    );
-
-    for source in [
-        "!!bool yes",
-        "!!int text",
-        "!!seq {}",
-        "!!map []",
-        "!!str []",
-        "!!seq text",
-        "!!map text",
-    ] {
-        assert!(
-            from_str::<Tagged<serde::de::IgnoredAny>>(source).is_err(),
-            "{source}"
-        );
-    }
 }
 
 #[test]
@@ -627,4 +602,20 @@ fn tag_serialization_validates_the_private_protocol() {
         fields: 2,
     };
     assert_eq!(to_string(&record).unwrap(), "- \"!Text\"\n- \"!Text\"\n");
+}
+
+#[test_case(
+    "int",
+    "340282366920938463463374607431768211456",
+    "integer key out of range"
+)]
+#[test_case("float", "1e10000", "float out of range")]
+fn serialization_checks_numeric_limits_on_tagged_keys(tag: &str, value: &str, message: &str) {
+    let key = Tagged {
+        tag: format!("tag:yaml.org,2002:{tag}"),
+        value,
+    };
+    let error = to_string(&BTreeMap::from([(key, 1)])).unwrap_err();
+    assert_eq!(error.kind, astral_yaml_serde::ErrorKind::Serde);
+    assert_eq!(error.message, message);
 }

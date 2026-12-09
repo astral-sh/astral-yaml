@@ -898,6 +898,30 @@ fn replacing_keys_preserves_compatible_quotes_and_defaults_new_scalars_to_plain(
     insta::assert_snapshot!(document.source(), @r#"{port: a, 'name': b, "true": c}"#);
 }
 
+// An explicit tag determines the type even after removing quotes.
+// https://yaml.org/spec/1.2.2/#1032-tag-resolution
+#[test_case("!!str '1e9999': ok\n", "!<tag:yaml.org,2002:str> 1e9999: ok\n"; "string")]
+#[test_case("{! '1e9999': ok}", "{! 1e9999: ok}"; "non-specific tag")]
+#[test_case("!Port '340282366920938463463374607431768211456': ok\n",
+    "!<!Port> 340282366920938463463374607431768211456: ok\n"; "application tag")]
+#[test_case("{!!float '340282366920938463463374607431768211456': ok}",
+    "{!<tag:yaml.org,2002:float> 340282366920938463463374607431768211456: ok}"; "float")]
+fn tagged_keys_can_use_plain_style_outside_the_implicit_numeric_range(
+    source: &str,
+    expected: &str,
+) {
+    let document = edit::<astral_yaml_serde::Value>(source, |root| {
+        root.into_mapping()?
+            .key_at(0)?
+            .set_scalar_style(ScalarStyle::Plain)
+    });
+    assert_eq!(document.source(), expected);
+    assert_eq!(
+        document.value(),
+        &astral_yaml_serde::from_str::<astral_yaml_serde::Value>(source).unwrap()
+    );
+}
+
 #[test]
 fn inserted_keys_can_become_plain_when_a_flow_mapping_becomes_block() {
     let document = edit::<Value>("{}\n", |root| {

@@ -1,3 +1,4 @@
+use crate::schema::{self, ScalarType};
 use crate::{Position, SourceMap};
 use std::borrow::Cow;
 
@@ -100,6 +101,15 @@ pub enum ScalarStyle {
     Folded,
 }
 
+/// The kind of a YAML collection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Collection {
+    /// A YAML sequence.
+    Sequence,
+    /// A YAML mapping.
+    Mapping,
+}
+
 /// The presentation style of a collection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CollectionStyle {
@@ -116,17 +126,31 @@ pub struct Scalar<'source> {
     pub value: Cow<'source, str>,
     /// The presentation used to spell the value in the source.
     pub style: ScalarStyle,
+    /// The type resolved by the core schema. Application tags preserve the text
+    /// as a string and remain available on [`Node::tag`].
+    pub resolved_type: ScalarType,
     /// The scalar token, including its delimiters and excluding node properties.
     /// Omitted content has a zero-width span before its trailing separation and comments.
     /// For example, in `key: # comment` the span is immediately after the colon.
     pub span: Span,
 }
 
-impl Scalar<'_> {
+impl<'source> Scalar<'source> {
+    #[inline]
+    pub(crate) fn plain(value: Cow<'source, str>, span: Span) -> Self {
+        Self {
+            resolved_type: schema::classify(&value),
+            value,
+            style: ScalarStyle::Plain,
+            span,
+        }
+    }
+
     pub(crate) fn empty(offset: usize) -> Self {
         Self {
             value: Cow::Borrowed(""),
             style: ScalarStyle::Plain,
+            resolved_type: ScalarType::Null,
             span: Span {
                 start: offset,
                 end: offset,
@@ -159,7 +183,7 @@ pub struct Entry {
 /// Node content. Aliases retain identity without expanding their targets.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NodeKind<'source> {
-    /// A scalar's text and presentation before schema resolution.
+    /// A scalar's text, presentation, and resolved type.
     Scalar(Scalar<'source>),
     /// An ordered collection of nodes.
     Sequence {
@@ -170,7 +194,7 @@ pub enum NodeKind<'source> {
     },
     /// Key-value pairs in source order.
     Mapping {
-        /// Entries as parsed, including repeated keys.
+        /// Entries in source order, with unique keys.
         entries: Vec<Entry>,
         /// The enclosing mapping's presentation.
         style: CollectionStyle,
@@ -182,6 +206,15 @@ pub enum NodeKind<'source> {
         /// The anchored node, which can be an ancestor of the alias.
         target: NodeId,
     },
+}
+
+impl NodeKind<'_> {
+    pub(crate) fn mapping_entries(&self) -> Option<&[Entry]> {
+        match self {
+            Self::Mapping { entries, .. } => Some(entries),
+            _ => None,
+        }
+    }
 }
 
 /// A syntax node, including any anchor and tag properties.

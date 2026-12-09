@@ -57,11 +57,11 @@ impl DocumentSyntax {
     pub(crate) fn edit_syntax<R>(
         &mut self,
         edit: impl FnOnce(&mut Editor<'_>) -> Result<R, Error>,
-    ) -> Result<R, Error> {
-        self.try_edit_syntax(edit)
+    ) -> Result<R, crate::Error> {
+        self.try_edit_syntax(|editor| edit(editor).map_err(crate::Error::from))
     }
 
-    pub(crate) fn try_edit_syntax<R, E: From<Error>>(
+    pub(crate) fn try_edit_syntax<R, E: From<crate::Error>>(
         &mut self,
         edit: impl FnOnce(&mut Editor<'_>) -> Result<R, E>,
     ) -> Result<R, E> {

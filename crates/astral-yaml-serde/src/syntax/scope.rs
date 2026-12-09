@@ -333,8 +333,7 @@ impl<'plan> Scopes<'plan> {
                 length_limited,
                 ..
             } => {
-                // Block keys and compact flow-pair keys count the separation
-                // before ':' toward their 1024-character limit.
+                // Replacing just the key retains the separation before ':'.
                 let padding = length_limited.then(|| {
                     let suffix = &self.original.text[old.span.end()..];
                     suffix.len() - suffix.trim_start_matches([' ', '\t']).len()

@@ -128,16 +128,16 @@ fn reads_apply_tag_resolution() {
         .edit(|mut root| {
             root.set(Tagged {
                 tag: "!label".to_owned(),
-                value: 9,
+                value: "0x10",
             })?;
-            let tagged: Tagged<u8> = root.read()?;
+            let tagged: Tagged<f64> = root.read()?;
             assert_eq!(tagged.tag, "!label");
-            assert_eq!(tagged.value, 9);
+            assert_eq!(tagged.value, 16.0);
             let value: YamlValue = root.read()?;
             root.set(value)
         })
         .unwrap();
-    insta::assert_snapshot!(document.source(), @"!<!label> 9");
+    insta::assert_snapshot!(document.source(), @r#"!<!label> "0x10""#);
 }
 
 #[test]
@@ -157,6 +157,36 @@ fn reads_bound_alias_expansion_in_an_existing_document() {
             let error = root.read::<Value>().unwrap_err();
             assert_eq!(error.message, "deserialization resource limit exceeded");
             root.set(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_pending_duplicate_can_be_read_as_an_error_and_repaired() {
+    let mut document = Editable::<Value>::parse("{a: 1, b: 2}").unwrap();
+    document
+        .edit(|root| {
+            let mut fields = root.into_mapping()?;
+            fields.key_at(1)?.set("a")?;
+            let error = fields.read::<Value>().unwrap_err();
+            assert_eq!(error.message, "duplicate mapping key");
+            fields.key_at(1)?.set("c")
+        })
+        .unwrap();
+    assert_eq!(document.value()["c"], 2);
+}
+
+// https://yaml.org/spec/1.2.2/#3213-node-comparison
+#[test]
+fn a_pending_duplicate_inside_a_mapping_key_is_rejected() {
+    let mut document = Editable::<YamlValue>::parse("{{!!float '1': 1, b: 2}: value}").unwrap();
+    document
+        .edit(|root| {
+            let mut fields = root.into_mapping()?;
+            fields.key_at(0)?.into_mapping()?.key_at(1)?.set(1.0)?;
+            let error = fields.read::<YamlValue>().unwrap_err();
+            assert_eq!(error.message, "duplicate mapping key");
+            fields.key_at(0)?.into_mapping()?.key_at(1)?.set("b")
         })
         .unwrap();
 }

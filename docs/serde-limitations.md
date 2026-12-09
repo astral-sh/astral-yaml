@@ -91,11 +91,13 @@ such as `Text { value: Option<String> }` to write a tagged mapping.
 
 ## Duplicate mapping keys
 
-astral-yaml-serde rejects duplicate YAML keys. For example, `1` and `01`
-are both the integer `1`.
+The parser rejects [duplicate and out-of-range keys](conformance.md#duplicate-mapping-keys)
+before deserialization. Both errors have kind `ErrorKind::Syntax`. For
+example, `1.0` and `1.0000000000000001` round to the same `f64`, so the
+parser reports a duplicate at the second key.
 
-However, the following mapping passes the check because
-one key is an integer and the other is a string.
+The following mapping passes the parser's check because one key is an
+integer and the other is a string.
 
 ```yaml
 1: first
@@ -134,16 +136,3 @@ fn main() -> Result<(), astral_yaml_serde::Error> {
     Ok(())
 }
 ```
-
-### YAML key comparison
-
-astral-yaml-serde uses the following rules to check for duplicate YAML
-keys, regardless of the Rust key type.
-
-- Integer keys are compared by sign and magnitude. The magnitude must
-  fit in a `u128`. Floating-point keys are compared as `f64`.
-- Scalar keys with application tags are compared by tag and decoded text.
-  For example, `!Port 80` and `!Port 080` are distinct YAML keys even if
-  your application reads both as port 80.
-- In recursive keys, aliases back to enclosing collections compare equal
-  only if they refer to the same collection.

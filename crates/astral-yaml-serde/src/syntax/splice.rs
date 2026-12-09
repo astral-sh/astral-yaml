@@ -266,7 +266,7 @@ pub(super) fn normalize(document: &DocumentSyntax, region: Span) -> Result<Strin
             }
         }
     }
-    apply(source, patches, region)
+    apply(source, patches, region, |error, _| error)
 }
 
 pub(super) fn render<'syntax, Location: Copy + Into<Option<Span>> + 'syntax>(
@@ -380,12 +380,13 @@ fn following_line_breaks(source: &str, start: usize) -> usize {
 /// Preserve stream marks crossed by a rewrite, including those between its comments.
 /// Prefix lines are counted from the start of the stream and suffix lines from the end.
 /// When an edit removes those lines, the marks stay outside the document content.
-pub(super) fn apply(
+pub(super) fn apply<E: From<Error>>(
     source: &Source,
     patches: Vec<(Span, String)>,
     span: Span,
-) -> Result<String, Error> {
-    let error = |message| Error::new(message, span);
+    parse_error: impl FnOnce(Error, String) -> E,
+) -> Result<String, E> {
+    let error = |message| E::from(Error::new(message, span));
     let marks = &source.byte_order_marks;
     let mut regions = Vec::new();
     if !marks.is_empty() {
@@ -407,7 +408,11 @@ pub(super) fn apply(
     }
 
     let output = set.apply();
-    let stream = astral_yaml::parse_with_options(&output, source.options)?;
+    // A failed parse refers to the candidate before the marks are restored.
+    let stream = match astral_yaml::parse_with_options(&output, source.options) {
+        Ok(stream) => stream,
+        Err(error) => return Err(parse_error(error, output)),
+    };
     let [document] = stream.documents() else {
         return Err(error("expected exactly one document"));
     };

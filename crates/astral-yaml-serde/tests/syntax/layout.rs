@@ -157,7 +157,7 @@ fn explicit_block_style_requests_still_require_representable_separation() {
                 Ok(()) => edit_diff(&source, document.source()),
                 Err(error) => {
                     assert_eq!(document.source(), source);
-                    error.message.to_owned()
+                    error.message
                 }
             });
         }
@@ -362,7 +362,12 @@ impl Operation {
                 }
             }
             Self::AddSibling => editor
-                .insert_entry(inner, entries.len(), "next", "sibling")
+                .insert_entry(
+                    inner,
+                    entries.len(),
+                    &format!("next{}", entries.len()),
+                    "sibling",
+                )
                 .map(|_| ()),
             Self::RemoveSibling if entries.len() > 1 => {
                 editor.remove_entry(inner, entries.len() - 1)
@@ -437,8 +442,9 @@ impl Model {
             inner[0].1
         };
         assert_eq!(scalar(value), self.value);
-        for &(key, value) in &inner[1..] {
-            assert_eq!((scalar(key), scalar(value)), ("next", "sibling"));
+        for (index, &(key, value)) in inner.iter().enumerate().skip(1) {
+            assert_eq!(scalar(key), format!("next{index}"));
+            assert_eq!(scalar(value), "sibling");
         }
         for (id, expected) in [document.root(), root[0].1].into_iter().zip(&self.comments) {
             let actual: Vec<_> = document

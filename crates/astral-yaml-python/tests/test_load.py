@@ -11,6 +11,14 @@ def test_python_scalar_construction() -> None:
     assert yaml.loads("[! 1, 010, 0x10]") == ["1", 10, 16]
 
 
+def test_explicit_core_tags() -> None:
+    values = yaml.loads(
+        "!!seq [!!str 1, !!bool 'TRUE', !!float '1', !!int '0x10', !!map {x: !!null '~'}]"
+    )
+    assert values == ["1", True, 1.0, 16, {"x": None}]
+    assert isinstance(values[2], float)
+
+
 def _loads_error(data: str | bytes) -> str:
     with pytest.raises(yaml.YAMLError) as exc:
         yaml.loads(data)
@@ -29,9 +37,33 @@ def test_loads_rejects_equal_bool_and_int_keys() -> None:
     )
 
 
+def test_loads_rejects_equal_keys_through_a_tagged_alias() -> None:
+    assert _loads_error("[&n !!float '1', {1: a, *n : b}]") == snapshot(
+        "duplicate mapping key at bytes 24..26 (line 1, column 25)"
+    )
+
+
 def test_loads_rejects_duplicate_nan_keys() -> None:
     assert _loads_error("{.nan: a, .NaN: b}") == snapshot(
         "duplicate mapping key at bytes 10..14 (line 1, column 11)"
+    )
+
+
+def test_loads_rejects_duplicate_keys_before_dict_construction() -> None:
+    assert _loads_error("{[1]: a, [1]: b}".encode("utf-16-le")) == snapshot(
+        "duplicate mapping key at bytes 18..24 (line 1, column 10)"
+    )
+
+
+def test_loads_rejects_keys_that_round_to_the_same_float() -> None:
+    assert _loads_error("{1.0: a, 1.0000000000000001: b}") == snapshot(
+        "duplicate mapping key at bytes 9..27 (line 1, column 10)"
+    )
+
+
+def test_loads_rejects_oversized_integer_key() -> None:
+    assert _loads_error(f"{2**128}: a") == snapshot(
+        "integer key out of range at bytes 0..39 (line 1, column 1)"
     )
 
 

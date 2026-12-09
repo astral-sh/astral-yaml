@@ -13,16 +13,10 @@ fn real_world_values_comments_and_serialization() {
         }
 
         let stream = astral_yaml::parse(&source).unwrap();
-        let values: Result<Vec<Value>, _> = (0..stream.documents().len())
+        let values = (0..stream.documents().len())
             .map(|index| astral_yaml_serde::from_document(&stream, index))
-            .collect();
-
-        if let Some(expected @ "duplicate mapping key") = fixture.serde_error.as_deref() {
-            assert_eq!(values.unwrap_err().message, expected, "{name}");
-            continue;
-        }
-
-        let values = values.unwrap_or_else(|error| panic!("{name}: {error}"));
+            .collect::<Result<Vec<Value>, _>>()
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
 
         if stream.documents().len() == 1 {
             let wrapped: astral_yaml_serde::Commented<'_, Value> =

@@ -58,7 +58,7 @@ fn numeric_and_type_errors_are_located() {
 
       |
     1 | !!float 0xff
-      |         ^^^^ $: invalid float
+      |         ^^^^ scalar does not match its tag
 
       |
     1 | 0xffffffffffffffffffffffffffffffffffff...ffffffffffffffffffffffffffffffffffffff
@@ -375,7 +375,7 @@ impl<'de> Deserialize<'de> for ProtocolMap {
     => with |result| insta::assert_snapshot!(Result::unwrap_err(result), @"
       |
     1 | {a: 1, a: 2}
-      |        ^ $.key_at(1): duplicate mapping key
+      |        ^ duplicate mapping key
     ");
     "duplicate key"
 )]

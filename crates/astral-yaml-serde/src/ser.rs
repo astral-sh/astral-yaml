@@ -1,7 +1,3 @@
-use astral_yaml::emit::FlowWrite;
-use std::fmt;
-
-mod keys;
 mod serializer;
 mod tag;
 
@@ -11,9 +7,11 @@ pub(crate) use astral_yaml::emit::{non_printable, requires_double_quotes};
 pub(crate) use serializer::{Fragment, quote_with_limit, serialize_fragment};
 pub use serializer::{to_string, to_string_with_policy};
 
+#[cfg(feature = "editable")]
 #[inline]
 pub(crate) fn write_quoted(output: &mut String, value: &str) {
-    FlowWrite::<fmt::Error>::quote(output, value).expect("String write");
+    use astral_yaml::emit::FlowWrite;
+    FlowWrite::<std::fmt::Error>::quote(output, value).expect("String write");
 }
 
 #[cfg(feature = "editable")]
