@@ -266,7 +266,7 @@ impl<'py, const FLOW: bool> Dumper<'py, FLOW> {
             self.mapping(dict, position, depth)
         } else {
             position.start(&mut self.output, None)?;
-            if self.scalar(value, false)? {
+            if self.scalar(value)? {
                 return Ok(());
             }
             Err(PyTypeError::new_err(format!(
@@ -287,14 +287,14 @@ impl<'py, const FLOW: bool> Dumper<'py, FLOW> {
     }
 
     #[inline(never)]
-    fn scalar(&mut self, value: &Bound<'_, PyAny>, key: bool) -> PyResult<bool> {
+    fn scalar(&mut self, value: &Bound<'_, PyAny>) -> PyResult<bool> {
         if value.is_none() {
             self.output.push_str("null")?;
         } else if let Some(boolean) = as_builtin::<PyBool>(value) {
             self.output
                 .push_str(if boolean.is_true() { "true" } else { "false" })?;
         } else if let Some(integer) = as_builtin::<PyInt>(value) {
-            self.integer(integer, key)?;
+            self.integer(integer)?;
         } else if let Some(float) = as_builtin::<PyFloat>(value) {
             write_float(&mut self.output, float.value())?;
         } else {
@@ -304,24 +304,16 @@ impl<'py, const FLOW: bool> Dumper<'py, FLOW> {
     }
 
     #[inline]
-    fn integer(&mut self, integer: &Bound<'_, PyInt>, key: bool) -> PyResult<()> {
+    fn integer(&mut self, integer: &Bound<'_, PyInt>) -> PyResult<()> {
         if let Ok(small) = integer.extract::<i64>() {
             return write_decimal(&mut self.output, small, 0);
         }
 
-        // Each decimal digit carries fewer than four bits. Bound the size of
-        // the temporary decimal string even when Python's digit limit is disabled.
-        let bits: usize = integer.call_method0("bit_length")?.extract()?;
-        if key && bits > u128::BITS as usize {
-            return Err(YAMLError::new_err("integer key out of range"));
+        // Check the bounds before asking Python to format a potentially huge integer.
+        if integer.lt(i128::MIN)? || integer.gt(u128::MAX)? {
+            return Err(YAMLError::new_err("integer out of range"));
         }
-        if bits > self.output.remaining().saturating_mul(4) {
-            return Err(output_limit());
-        }
-        let decimal = integer
-            .str()
-            .map_err(|err| crate::conversion_error(integer.py(), err))?;
-        self.output.push_str(decimal.to_str()?)
+        self.output.push_str(integer.str()?.to_str()?)
     }
 
     /// Prepare entries only on the first visit. Record the anchor site before
@@ -450,7 +442,7 @@ impl<'py, const FLOW: bool> Dumper<'py, FLOW> {
         if let Some(text) = as_builtin::<PyString>(key) {
             self.string(text, true)?;
         } else {
-            if !self.scalar(key, true)? {
+            if !self.scalar(key)? {
                 return Err(PyTypeError::new_err(
                     "mapping keys must be built-in strings, numbers, booleans, or None",
                 ));

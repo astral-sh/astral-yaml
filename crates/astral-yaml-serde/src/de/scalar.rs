@@ -1,7 +1,6 @@
 use crate::Error;
 use astral_yaml::Span;
-use astral_yaml::schema::{self, ScalarType};
-use std::num::ParseIntError;
+use astral_yaml::schema::{self, Integer, ScalarType};
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -40,125 +39,56 @@ impl<'a> ResolvedScalar<'a> {
         Ok(matches!(self.text, "true" | "True" | "TRUE"))
     }
 
-    pub(super) fn integer_parts(self) -> Result<(&'a str, u32, Option<Span>)> {
+    pub(super) fn parsed_integer(self) -> Result<Integer> {
         if self.kind != ScalarType::Int {
             return Err(Error::at("expected an integer", self.span));
         }
-        let (digits, radix) = schema::radix_digits(self.text).unwrap_or((self.text, 10));
-        Ok((digits, radix, self.span))
+
+        schema::integer(self.text).map_err(|message| Error::at(message, self.span))
     }
 
-    pub(crate) fn integer<T>(
-        self,
-        parse: impl FnOnce(&str, u32) -> std::result::Result<T, ParseIntError>,
-    ) -> Result<T> {
-        let (value, radix, span) = self.integer_parts()?;
-        let value = value
-            .strip_prefix('-')
-            .filter(|digits| digits.bytes().all(|digit| digit == b'0'))
-            .unwrap_or(value);
-        parse(value, radix).map_err(|_| Error::at("integer out of range", span))
-    }
-
-    fn radix_integer_value(self) -> Result<Option<u128>> {
-        if self.kind != ScalarType::Int {
-            return Ok(None);
-        }
-        let Some((value, radix)) = schema::radix_digits(self.text) else {
-            return Ok(None);
+    pub(crate) fn integer<T: TryFrom<i128> + TryFrom<u128>>(self) -> Result<T> {
+        let value = match self.parsed_integer()? {
+            Integer::Signed(value) => T::try_from(value).ok(),
+            Integer::Unsigned(value) => T::try_from(value).ok(),
         };
-        u128::from_str_radix(value, radix)
-            .map(Some)
-            .map_err(|_| Error::at("integer out of range", self.span))
+        value.ok_or_else(|| Error::at("integer out of range", self.span))
     }
 
-    fn wide_radix_float(self) -> Result<f64> {
-        let (digits, radix, span) = self.integer_parts()?;
-        let digit_bits = if radix == 16 { 4 } else { 3 };
-        let mut significand = 0_u64;
-        let mut significant_bits = 0;
-        let mut discarded_bits = 0;
-        let mut guard = false;
-        let mut sticky = false;
-
-        for digit in digits.bytes() {
-            let digit = char::from(digit)
-                .to_digit(radix)
-                .expect("classified integer has valid digits");
-
-            for position in (0..digit_bits).rev() {
-                let bit = (digit >> position) & 1;
-                if significant_bits == 0 && bit == 0 {
-                    continue;
-                }
-
-                if significant_bits < f64::MANTISSA_DIGITS {
-                    significand = (significand << 1) | u64::from(bit);
-                    significant_bits += 1;
-                } else {
-                    if discarded_bits == 0 {
-                        guard = bit != 0;
-                    } else {
-                        sticky |= bit != 0;
-                    }
-
-                    discarded_bits += 1;
-                    let mantissa_bits = i32::try_from(f64::MANTISSA_DIGITS)
-                        .expect("f64 mantissa width fits in i32");
-                    if discarded_bits > f64::MAX_EXP - mantissa_bits {
-                        return Err(Error::at("float out of range", span));
-                    }
-                }
-            }
-        }
-
-        // Round to nearest, ties to even, before scaling by a power of two.
-        if guard && (sticky || significand & 1 != 0) {
-            significand += 1;
-        }
-
-        #[allow(clippy::cast_precision_loss)]
-        let value = (significand as f64) * 2_f64.powi(discarded_bits);
-        if !value.is_finite() {
-            return Err(Error::at("float out of range", span));
-        }
-
-        Ok(value)
-    }
-
+    #[allow(clippy::cast_precision_loss)]
     pub(crate) fn float64(self) -> Result<f64> {
-        if !matches!(self.kind, ScalarType::Float | ScalarType::Int) {
-            return Err(Error::at("expected a number", self.span));
-        }
-
-        match self.radix_integer_value() {
-            Ok(Some(value)) => {
-                // YAML integer-to-float conversion rounds when the mantissa cannot hold every bit.
-                #[allow(clippy::cast_precision_loss)]
-                return Ok(value as f64);
+        match self.kind {
+            ScalarType::Int => Ok(match self.parsed_integer()? {
+                // Apply the sign after conversion to preserve negative zero.
+                Integer::Signed(value) => -(value.unsigned_abs() as f64),
+                Integer::Unsigned(value) => value as f64,
+            }),
+            ScalarType::Float => {
+                schema::float64(self.text).map_err(|message| Error::at(message, self.span))
             }
-            Err(_) => return self.wide_radix_float(),
-            Ok(None) => {}
+            _ => Err(Error::at("expected a number", self.span)),
         }
-
-        schema::float64(self.text).map_err(|message| Error::at(message, self.span))
     }
 
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
     pub(crate) fn float32(self) -> Result<f32> {
-        // Convert decimal text and radix integers directly to f32 to avoid
-        // double rounding through f64. Rust cannot parse YAML's .inf/.nan.
-        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-        let (value, finite_input) = if let Some(integer) = self.radix_integer_value()? {
-            (integer as f32, true)
-        } else {
-            let wide = self.float64()?;
-            (
-                self.text.parse::<f32>().unwrap_or(wide as f32),
-                wide.is_finite(),
-            )
+        // Convert directly to f32 to avoid double rounding through f64.
+        let value = match self.kind {
+            ScalarType::Int => match self.parsed_integer()? {
+                Integer::Signed(value) => -(value.unsigned_abs() as f32),
+                Integer::Unsigned(value) => value as f32,
+            },
+            ScalarType::Float => {
+                if let Some(number) = schema::special_float(self.text) {
+                    return Ok(number as f32);
+                }
+                self.text
+                    .parse::<f32>()
+                    .expect("a resolved decimal float has a valid spelling")
+            }
+            _ => return Err(Error::at("expected a number", self.span)),
         };
-
-        if finite_input && !value.is_finite() {
+        if !value.is_finite() {
             return Err(Error::at("float out of range", self.span));
         }
 

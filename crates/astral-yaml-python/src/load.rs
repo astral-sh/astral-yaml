@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
-use astral_yaml::schema::{self, ScalarType};
+use astral_yaml::schema::{self, Integer, ScalarType};
 use astral_yaml::{
     Budget, Entry, Location, NodeId, NodeKind, ParseOptions, Scalar, Source, Span, Stream,
 };
@@ -211,7 +211,7 @@ impl<'py> Loader<'py, '_> {
                 Ok(self.anchors[target].clone())
             }
             NodeKind::Scalar(scalar) => {
-                let object = self.scalar(scalar)?;
+                let object = self.scalar(scalar);
                 self.remember(id, &object);
                 Ok(object)
             }
@@ -281,35 +281,31 @@ impl<'py> Loader<'py, '_> {
         }
     }
 
-    fn scalar(&self, scalar: &Scalar<'_>) -> PyResult<Bound<'py, PyAny>> {
+    fn scalar(&self, scalar: &Scalar<'_>) -> Bound<'py, PyAny> {
         let text = scalar.value.as_ref();
-        Ok(match scalar.resolved_type {
+        match scalar.resolved_type {
             ScalarType::Null => self.py.None().into_bound(self.py),
             ScalarType::Bool => PyBool::new(self.py, text.eq_ignore_ascii_case("true"))
                 .to_owned()
                 .into_any(),
             ScalarType::String => PyString::new(self.py, text).into_any(),
             ScalarType::Int => {
-                // Base zero would reject YAML decimal integers with leading zeros.
-                let (digits, base) = schema::radix_digits(text).unwrap_or((text, 10));
-                // Short integers can be converted without constructing a Python string.
-                // Longer decimals go through int() to preserve Python's digit limit.
-                if digits.len() <= 19
-                    && let Ok(value) = i64::from_str_radix(digits, base)
-                {
-                    return Ok(value.into_pyobject(self.py)?.into_any());
-                }
-                self.py
-                    .get_type::<PyInt>()
-                    .call1((digits, base))
-                    .map_err(|err| self.error(err, scalar.span))?
+                // PyO3 builds 128-bit integers from two halves on the stable ABI.
+                let integer = if let Ok(small) = text.parse::<i64>() {
+                    PyInt::new(self.py, small)
+                } else {
+                    match schema::integer(text).expect("parser checked integer range") {
+                        Integer::Signed(value) => PyInt::new(self.py, value),
+                        Integer::Unsigned(value) => PyInt::new(self.py, value),
+                    }
+                };
+                integer.into_any()
             }
             ScalarType::Float => {
-                let value =
-                    schema::float64(text).map_err(|message| self.error(message, scalar.span))?;
+                let value = schema::float64(text).expect("parser checked float range");
                 PyFloat::new(self.py, value).into_any()
             }
-        })
+        }
     }
 }
 

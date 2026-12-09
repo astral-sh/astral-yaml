@@ -1,6 +1,7 @@
 use astral_yaml::Budget;
 use astral_yaml_serde::{
-    DeserializationPolicy, Spanned, Tagged, Value, from_str, from_str_with_policy, to_string,
+    DeserializationPolicy, ErrorKind, Spanned, Tagged, Value, from_str, from_str_with_policy,
+    to_string,
 };
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -110,6 +111,23 @@ fn tagged_value_in_a_serde_option() {
     assert_eq!(Tagged::<u8>::deserialize(&value).unwrap().value, 80);
     insta::assert_snapshot!(Tagged::<&str>::deserialize(&Value::Null).unwrap_err(), @"expected an explicit YAML tag");
     insta::assert_snapshot!(Spanned::<Value>::deserialize(&value).unwrap_err(), @"a YAML value has no source metadata");
+}
+
+#[test_case("340282366920938463463374607431768211456", "integer out of range"; "decimal")]
+#[test_case("0x100000000000000000000000000000000", "integer out of range"; "hexadecimal")]
+#[test_case("1e9999", "float out of range"; "float")]
+fn application_tags_preserve_text_until_numeric_conversion(text: &str, message: &str) {
+    let source = format!("!Number {text}");
+    let value = from_str::<Value>(&source).unwrap();
+    assert_eq!(Tagged::<&str>::deserialize(&value).unwrap().value, text);
+
+    let error = from_str::<Tagged<f64>>(&source).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Serde);
+    assert_eq!(error.message, message);
+    assert_eq!(
+        Tagged::<f64>::deserialize(&value).unwrap_err().message,
+        message
+    );
 }
 
 #[test]

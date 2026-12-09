@@ -209,6 +209,25 @@ fn typed_parse_rejects_invalid_documents(source: &str) {
     assert!(source.parse::<Editable<Config>>().is_err());
 }
 
+#[test_case(
+    "int",
+    "-170141183460469231731687303715884105729",
+    "integer out of range"
+)]
+#[test_case("float", "1e10000", "float out of range")]
+fn edits_reject_out_of_range_tagged_values(tag: &str, value: &str, message: &str) {
+    let source = "a: 1\n";
+    let mut document = Editable::<Unvisited>::parse(source).unwrap();
+    let replacement = Tagged {
+        tag: format!("tag:yaml.org,2002:{tag}"),
+        value,
+    };
+    let error = document.set_at(["a"], replacement).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Serde);
+    assert_eq!(error.message, message);
+    assert_eq!(document.source(), source);
+}
+
 #[test]
 fn tags_and_nulls_use_the_existing_deserialization_policy() {
     // The shorthand and verbatim spellings identify explicit node tags.

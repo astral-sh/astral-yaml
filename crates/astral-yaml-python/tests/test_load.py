@@ -63,8 +63,18 @@ def test_loads_rejects_keys_that_round_to_the_same_float() -> None:
 
 def test_loads_rejects_oversized_integer_key() -> None:
     assert _loads_error(f"{2**128}: a") == snapshot(
-        "integer key out of range at bytes 0..39 (line 1, column 1)"
+        "integer out of range at bytes 0..39 (line 1, column 1)"
     )
+
+
+def test_loads_rejects_oversized_integer_value() -> None:
+    assert _loads_error(f"n: {-(2**127) - 1}") == snapshot(
+        "integer out of range at bytes 3..43 (line 1, column 4)"
+    )
+
+
+def test_integer_range_ignores_leading_zeroes() -> None:
+    assert yaml.loads("0" * 5000 + str(2**128 - 1)) == 2**128 - 1
 
 
 def test_loads_rejects_sequence_key() -> None:

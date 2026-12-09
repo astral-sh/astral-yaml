@@ -18,6 +18,7 @@ impl Constraint {
     pub(super) fn check_scalar(self, value: &str) -> Result<(), Error> {
         match self {
             Self::Core(kind) if !kind.matches_scalar(value) => Err(Error::new(MISMATCH)),
+            Self::Core(CoreType::Scalar(kind)) => kind.check_range(value).map_err(Error::new),
             Self::NonNull if schema::classify(value) == ScalarType::Null => Err(Error::new(
                 "Some payload would resolve to null under its YAML tag",
             )),

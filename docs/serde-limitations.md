@@ -91,8 +91,9 @@ such as `Text { value: Option<String> }` to write a tagged mapping.
 
 ## Duplicate mapping keys
 
-The parser rejects [duplicate and out-of-range keys](conformance.md#duplicate-mapping-keys)
-before deserialization. Both errors have kind `ErrorKind::Syntax`. For
+The parser rejects [duplicate keys](conformance.md#duplicate-mapping-keys)
+and [out-of-range numbers](conformance.md#numeric-limits) anywhere in the
+document before deserialization. Both errors have kind `ErrorKind::Syntax`. For
 example, `1.0` and `1.0000000000000001` round to the same `f64`, so the
 parser reports a duplicate at the second key.
 

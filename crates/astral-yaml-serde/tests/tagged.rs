@@ -421,6 +421,9 @@ fn tag_serialization_rejects_invalid_tags_and_stacked_tags() {
 #[test_case("'42'", &["str", "int", "float"])]
 #[test_case("'0x10'", &["str", "int"])]
 #[test_case("'0o10'", &["str", "int"])]
+#[test_case("'340282366920938463463374607431768211456'", &["str", "float"])]
+#[test_case("'-170141183460469231731687303715884105729'", &["str", "float"])]
+#[test_case("'1e10000'", &["str"])]
 #[test_case("'true'", &["str", "bool"])]
 #[test_case("''", &["str", "null"])]
 #[test_case("text", &["str"])]
@@ -607,7 +610,7 @@ fn tag_serialization_validates_the_private_protocol() {
 #[test_case(
     "int",
     "340282366920938463463374607431768211456",
-    "integer key out of range"
+    "integer out of range"
 )]
 #[test_case("float", "1e10000", "float out of range")]
 fn serialization_checks_numeric_limits_on_tagged_keys(tag: &str, value: &str, message: &str) {

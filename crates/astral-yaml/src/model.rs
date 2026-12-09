@@ -1,5 +1,5 @@
 use crate::schema::{self, ScalarType};
-use crate::{Position, SourceMap};
+use crate::{Error, Position, SourceMap};
 use std::borrow::Cow;
 
 /// A half-open byte range.
@@ -144,6 +144,12 @@ impl<'source> Scalar<'source> {
             style: ScalarStyle::Plain,
             span,
         }
+    }
+
+    pub(crate) fn check_range(&self) -> Result<(), Error> {
+        self.resolved_type
+            .check_range(&self.value)
+            .map_err(|message| Error::new(message, self.span))
     }
 
     pub(crate) fn empty(offset: usize) -> Self {

@@ -21,8 +21,15 @@ use test_case::test_case;
     "%TAG !! tag:example.com,2000:app/\n--- !!int false",
     ScalarType::String
 )]
-#[test_case("!!int 340282366920938463463374607431768211456", ScalarType::Int)]
-#[test_case("!!float 1e9999", ScalarType::Float)]
+#[test_case("!!int -170141183460469231731687303715884105728", ScalarType::Int)]
+#[test_case("+340282366920938463463374607431768211455", ScalarType::Int)]
+#[test_case("!!float 340282366920938463463374607431768211456", ScalarType::Float)]
+#[test_case("1.7976931348623157e308", ScalarType::Float)]
+#[test_case("1e-9999", ScalarType::Float)]
+#[test_case("!!str 340282366920938463463374607431768211456", ScalarType::String)]
+#[test_case("'1e9999'", ScalarType::String)]
+#[test_case("! 1e9999", ScalarType::String)]
+#[test_case("!Port 1e9999", ScalarType::String)]
 fn resolved_scalar_type(source: &str, expected: ScalarType) {
     let stream = parse(source).unwrap();
     let node = stream.node(stream.documents()[0].root).unwrap();
@@ -86,4 +93,30 @@ fn wrong_node_kind_points_to_the_whole_node(source: &str) {
 #[test_case("1e9999", "float out of range")]
 fn float_conversion_rejects_invalid_or_overflowing_numbers(text: &str, message: &str) {
     assert_eq!(schema::float64(text), Err(message));
+}
+
+// https://yaml.org/spec/1.2.2/#10213-integer
+// https://yaml.org/spec/1.2.2/#10214-floating-point
+const ABOVE_U128: &str = "340282366920938463463374607431768211456";
+const BELOW_I128: &str = "-170141183460469231731687303715884105729";
+
+#[test_case("", ABOVE_U128, "", "integer out of range"; "document root")]
+#[test_case("", ABOVE_U128, ": value", "integer out of range"; "block key")]
+#[test_case("{", BELOW_I128, ": value}", "integer out of range"; "flow key")]
+#[test_case("n: ", BELOW_I128, "", "integer out of range"; "block value")]
+#[test_case("n: !!int ", "'340282366920938463463374607431768211456'", "", "integer out of range"; "tagged integer")]
+#[test_case("[", "0x100000000000000000000000000000000", "]", "integer out of range"; "hexadecimal")]
+#[test_case("[", "0o4000000000000000000000000000000000000000000", "]", "integer out of range"; "octal")]
+#[test_case("[", "1e9999", ": value]", "float out of range"; "compact flow pair")]
+#[test_case("{{x: ", "1e9999", "}: value}", "float out of range"; "mapping value in a key")]
+#[test_case("[&n ", ABOVE_U128, ", *n]", "integer out of range"; "anchored integer")]
+#[test_case("{x: ", "-1E9999", "}", "float out of range"; "flow value")]
+#[test_case("", &format!("{}.0", "9".repeat(309)), "", "float out of range"; "no exponent")]
+#[test_case("!!float ", &"9".repeat(309), "", "float out of range"; "integer spelling as a float")]
+#[test_case("{!!float ", "'1e9999'", ": value}", "float out of range"; "tagged float")]
+fn numeric_limits_point_to_the_scalar(prefix: &str, scalar: &str, suffix: &str, message: &str) {
+    let source = format!("{prefix}{scalar}{suffix}");
+    let error = parse(&source).unwrap_err();
+    assert_eq!(error.message, message);
+    assert_eq!(error.location.span.slice(&source), Some(scalar));
 }

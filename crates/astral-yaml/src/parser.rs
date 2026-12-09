@@ -84,7 +84,7 @@ impl Default for ParseOptions {
 /// The [YAML core schema](https://yaml.org/spec/1.2.2/#103-core-schema)
 /// determines scalar types and mapping key equality. Mapping keys must be
 /// unique. Explicit core tags must match the node kind and scalar text.
-/// In keys, integer magnitudes must fit in a `u128` and floats are compared as `f64`.
+/// Integers must fit in an `i128` or `u128`. Finite floats must not overflow `f64`.
 ///
 /// # Errors
 /// Returns a located error for invalid YAML or an exceeded resource limit.
@@ -387,7 +387,7 @@ impl<'source> Parser<'source> {
     fn empty(&mut self, offset: usize) -> Result<NodeId> {
         self.reserve_element()?;
         let scalar = Scalar::empty(offset);
-        Ok(self.push_node(scalar.span, NodeKind::Scalar(scalar)))
+        self.push_node(scalar.span, NodeKind::Scalar(scalar))
     }
 
     fn check_depth(&mut self, depth: usize) -> Result<()> {
@@ -1138,7 +1138,7 @@ impl<'source> Parser<'source> {
             self.pos = colon;
             let span = Span { start, end };
             let scalar = Scalar::plain(Cow::Borrowed(&self.source[start..end]), span);
-            return Ok(self.push_node(span, NodeKind::Scalar(scalar)));
+            return self.push_node(span, NodeKind::Scalar(scalar));
         }
 
         let key = self.inline(CollectionStyle::Block, signed(indent), depth)?;
@@ -1319,13 +1319,13 @@ impl<'source> Parser<'source> {
             self.reserve_element()?;
             let start = self.pos;
             let kind = self.inline_kind(context, parent, depth, start)?;
-            return Ok(self.push_node(
+            return self.push_node(
                 Span {
                     start,
                     end: self.pos,
                 },
                 kind,
-            ));
+            );
         }
 
         let id = self.empty(self.pos)?;
@@ -1335,7 +1335,10 @@ impl<'source> Parser<'source> {
     }
 
     #[inline]
-    fn push_node(&mut self, span: Span, kind: NodeKind<'source>) -> NodeId {
+    fn push_node(&mut self, span: Span, kind: NodeKind<'source>) -> Result<NodeId> {
+        if let NodeKind::Scalar(scalar) = &kind {
+            scalar.check_range()?;
+        }
         let id = NodeId(self.nodes.len());
         self.nodes.push(Node {
             span,
@@ -1343,7 +1346,7 @@ impl<'source> Parser<'source> {
             tag: None,
             kind,
         });
-        id
+        Ok(id)
     }
 
     fn finish_node(&mut self, id: NodeId, kind: NodeKind<'source>) -> Result<NodeId> {
@@ -1385,6 +1388,9 @@ impl<'source> Parser<'source> {
                     if tag.matches_collection(Collection::Mapping) => {}
                 _ => return Err(Error::new(schema::TAG_KIND_MISMATCH, node.span)),
             }
+        }
+        if let NodeKind::Scalar(scalar) = &node.kind {
+            scalar.check_range()?;
         }
         Ok(id)
     }

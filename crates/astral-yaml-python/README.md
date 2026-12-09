@@ -31,10 +31,10 @@ Mapping keys must be scalars and must stay unique when converted to Python.
 For example, `{true: first, 1: second}` raises `yaml.YAMLError` because
 `True == 1` in Python.
 
-Both the loader and the dumper reject integer keys with an absolute value
-greater than `2**128 - 1`, even in a single-entry mapping. You can still
-read and write larger integers as values, subject to Python's digit limit.
-The loader compares floating-point keys at double precision and treats
+The loader and dumper accept integers from `-(2**127)` through `2**128 - 1`
+as both keys and values. The loader rejects finite numbers that overflow
+a Python `float` and accepts explicit infinities and NaN (`.inf`, `-.inf`,
+and `.nan`). It compares floating-point keys at double precision and treats
 all NaN keys as equal.
 
 ## Writing YAML
@@ -70,8 +70,8 @@ share a list when you read them back. Aliases also preserve cycles.
 
 ## Errors
 
-- **YAML errors.** Invalid YAML, unsupported tags, and resource limits
-  (including Python's digit limit for decimal integers) raise `yaml.YAMLError`.
+- **YAML errors.** Invalid YAML, unsupported tags, out-of-range numbers,
+  and resource limits raise `yaml.YAMLError`.
   Parse errors report byte offsets in the original encoding for binary input
   and in UTF-8 for text.
 - **Unsupported Python values.** The dumper accepts `None` and exact instances

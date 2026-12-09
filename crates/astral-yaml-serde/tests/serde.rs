@@ -259,38 +259,30 @@ fn unsigned_integers_accept_negative_zero() {
     check!(u8, u16, u32, u64, u128);
 }
 
+#[test_case("-0", -0.0)]
+#[test_case("!!int '-000'", -0.0)]
+#[test_case("-123", -123.0)]
+fn signed_integers_convert_to_floats(source: &str, expected: f32) {
+    assert_eq!(
+        from_str::<f32>(source).unwrap().to_bits(),
+        expected.to_bits()
+    );
+    assert_eq!(
+        from_str::<f64>(source).unwrap().to_bits(),
+        f64::from(expected).to_bits()
+    );
+}
+
 // The core schema accepts hexadecimal and octal integer spellings.
 // https://yaml.org/spec/1.2.2/#1032-tag-resolution
-#[test]
-fn wide_radix_integers_round_to_f64() {
-    let two_to_128 = 2_f64.powi(128);
-    let halfway = format!("0x1{}8{}", "0".repeat(13), "0".repeat(18));
-    let above_halfway = format!("0x1{}8{}1", "0".repeat(13), "0".repeat(17));
-    let max_f64 = format!("0x{}8{}", "f".repeat(13), "0".repeat(242));
-    let below_overflow = format!("0x{}b{}", "f".repeat(13), "f".repeat(242));
-    let overflow = format!("0x{}c{}", "f".repeat(13), "0".repeat(242));
-
-    for (source, expected) in [
-        (format!("0x1{}", "0".repeat(32)), two_to_128),
-        (format!("0o1{}", "0".repeat(43)), 2_f64.powi(129)),
-        (format!("!!int {halfway}"), two_to_128),
-        (above_halfway, f64::from_bits(two_to_128.to_bits() + 1)),
-        (max_f64, f64::MAX),
-        (below_overflow, f64::MAX),
-        (format!("0x{}1", "0".repeat(300)), 1.0),
-    ] {
-        assert_eq!(
-            from_str::<f64>(&source).unwrap().to_bits(),
-            expected.to_bits(),
-            "{source}"
-        );
-    }
-
+#[test_case("0xffffffffffffffffffffffffffffffff", 2_f64.powi(128); "rounded maximum")]
+#[test_case("!!int 0o2000000000000000000000000000000000000000000", 2_f64.powi(127); "octal power of two")]
+#[test_case(&format!("0x{}1", "0".repeat(300)), 1.0; "leading zeros")]
+fn radix_integers_round_to_f64(source: &str, expected: f64) {
     assert_eq!(
-        from_str::<f64>(&overflow).unwrap_err().message,
-        "float out of range"
+        from_str::<f64>(source).unwrap().to_bits(),
+        expected.to_bits()
     );
-    assert!(from_str::<f32>(&format!("0x1{}", "0".repeat(32))).is_err());
 }
 
 // The supported range and precision depend on the native float type.
@@ -304,15 +296,15 @@ fn finite_float_overflow_is_an_error() {
     insta::assert_snapshot!(errors.join("\n\n"), @"
       |
     1 | 1e999
-      | ^^^^^ $: float out of range
+      | ^^^^^ float out of range
 
       |
     1 | -1e999
-      | ^^^^^^ $: float out of range
+      | ^^^^^^ float out of range
 
       |
     1 | !!float '1e999'
-      |         ^^^^^^^ $: float out of range
+      |         ^^^^^^^ float out of range
     ");
 
     for source in [
@@ -322,10 +314,9 @@ fn finite_float_overflow_is_an_error() {
         "0xffffffffffffffffffffffffffffffff",
     ] {
         assert!(from_str::<f64>(source).unwrap().is_finite());
-        assert_eq!(
-            from_str::<f32>(source).unwrap_err().message,
-            "float out of range"
-        );
+        let error = from_str::<f32>(source).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Serde);
+        assert_eq!(error.message, "float out of range");
     }
 
     for source in ["3.4028235e38", "1.0000000596046448", "1e-999", "-0.0"] {
@@ -765,9 +756,14 @@ fn deserialize_encoded_streams(encoding: Encoding) {
 // https://yaml.org/spec/1.2.2/#10213-integer
 #[test_case("340282366920938463463374607431768211456"; "unsigned overflow")]
 #[test_case("-170141183460469231731687303715884105729"; "signed overflow")]
-fn arbitrary_values_report_integer_overflow(source: &str) {
+#[test_case("0x100000000000000000000000000000000"; "hexadecimal overflow")]
+#[test_case("0o4000000000000000000000000000000000000000000"; "octal overflow")]
+fn integer_overflow_precedes_destination_conversion(source: &str) {
     let error = from_str::<Value>(source).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Syntax);
     assert_eq!(error.message, "integer out of range");
+    assert_eq!(from_str::<f64>(source).unwrap_err(), error);
+    assert_eq!(from_str::<String>(source).unwrap_err(), error);
 }
 
 #[test]
@@ -917,7 +913,7 @@ fn serialized_mapping_keys_are_scoped_to_each_mapping(width: usize) {
     roundtrip(&Value::Sequence(vec![parent.clone(), parent]));
 }
 
-#[test_case("{340282366920938463463374607431768211456: a}", "integer key out of range"; "integer")]
+#[test_case("{340282366920938463463374607431768211456: a}", "integer out of range"; "integer")]
 #[test_case("{[1e10000]: a}", "float out of range"; "float in sequence")]
 #[test_case("{{k: 1e10000}: x}", "float out of range"; "float in nested mapping value")]
 #[test_case("{{1e10000: v}: x}", "float out of range"; "float in nested mapping key")]

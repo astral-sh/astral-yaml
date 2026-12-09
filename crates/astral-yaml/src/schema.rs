@@ -9,12 +9,65 @@ pub enum ScalarType {
     Null,
     /// A core-schema spelling of `true` or `false`.
     Bool,
-    /// A decimal, octal, or hexadecimal integer of any magnitude.
+    /// A decimal, octal, or hexadecimal integer.
     Int,
     /// A floating-point spelling, including infinity and NaN.
     Float,
     /// Text that does not match another core-schema type.
     String,
+}
+
+impl ScalarType {
+    /// Check the numeric range of text that already matches this type.
+    ///
+    /// # Errors
+    /// Returns an error if an integer is outside `i128::MIN..=u128::MAX` or
+    /// a finite float overflows `f64`.
+    #[inline]
+    pub fn check_range(self, text: &str) -> Result<(), &'static str> {
+        match self {
+            Self::Int => {
+                // Even in hexadecimal, 32 digits fit in a u128. Negative integers
+                // are decimal, so they also fit in an i128 at this length.
+                if text.len() > 32 {
+                    integer(text)?;
+                }
+            }
+            Self::Float => {
+                // Without an exponent, even 308 nines fit in an f64.
+                if text.len() > f64::MAX_10_EXP as usize || text.contains(['e', 'E']) {
+                    float64(text)?;
+                }
+            }
+            Self::Null | Self::Bool | Self::String => {}
+        }
+        Ok(())
+    }
+}
+
+/// An integer in the YAML processor's supported range.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Integer {
+    /// A decimal integer with a leading minus sign, including `-0`.
+    Signed(i128),
+    /// A decimal, octal, or hexadecimal integer without a minus sign.
+    Unsigned(u128),
+}
+
+/// Convert a resolved core-schema integer to its native representation.
+///
+/// Call this after classifying the scalar as [`ScalarType::Int`].
+///
+/// # Errors
+/// Returns an error if the integer cannot be represented as an `i128` or `u128`.
+pub fn integer(value: &str) -> Result<Integer, &'static str> {
+    let number = if value.starts_with('-') {
+        value.parse().map(Integer::Signed)
+    } else {
+        let (digits, radix) = radix_digits(value).unwrap_or((value, 10));
+        u128::from_str_radix(digits, radix).map(Integer::Unsigned)
+    };
+    number.map_err(|_| "integer out of range")
 }
 
 /// A node type defined by the YAML 1.2 core schema.
@@ -38,7 +91,7 @@ impl CoreType {
         )
     }
 
-    /// Returns whether the decoded scalar text can be presented with this explicit tag.
+    /// Returns whether the scalar spelling matches this explicit tag, ignoring numeric limits.
     #[must_use]
     pub fn matches_scalar(self, value: &str) -> bool {
         match self {
@@ -81,18 +134,19 @@ pub fn is_core_tag(tag: &str) -> bool {
 ///
 /// # Errors
 /// Returns an error if an explicit core tag expects a collection or the scalar
-/// text does not match the declared type.
+/// text does not match the declared type or exceeds its numeric range.
 pub fn resolve_scalar(
     value: &str,
     style: ScalarStyle,
     tag: Option<&str>,
 ) -> Result<ScalarType, &'static str> {
-    let declared = match tag {
-        Some(tag) => CoreType::from_tag(tag),
-        None if style == ScalarStyle::Plain => return Ok(classify(value)),
-        None => None,
+    let kind = match tag {
+        Some(tag) => resolve_explicit_scalar(value, CoreType::from_tag(tag))?,
+        None if style == ScalarStyle::Plain => classify(value),
+        None => ScalarType::String,
     };
-    resolve_explicit_scalar(value, declared)
+    kind.check_range(value)?;
+    Ok(kind)
 }
 
 pub(crate) const TAG_KIND_MISMATCH: &str = "tag does not match node kind";

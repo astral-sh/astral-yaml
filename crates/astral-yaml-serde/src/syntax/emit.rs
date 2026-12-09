@@ -1097,7 +1097,7 @@ fn scalar(
     // handles plain-scalar punctuation, folding, and explicit indentation.
     let candidate = match style {
         // Core null, boolean and numeric spellings are already safe plain tokens.
-        // Probing them as untagged keys can impose numeric limits on text that
+        // Probing them as untagged scalars can impose numeric limits on text that
         // has a different type in the document, such as `!!str 1e9999`.
         ScalarStyle::Plain if schema::classify(value) != ScalarType::String => {
             return Some(value.to_owned());

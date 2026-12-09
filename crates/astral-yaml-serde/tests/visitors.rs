@@ -3,7 +3,7 @@ use test_case::test_case;
 mod support;
 
 use astral_yaml_dev::diagnostic_snapshot;
-use astral_yaml_serde::{Error, Tagged, Value, from_str, to_string};
+use astral_yaml_serde::{Error, ErrorKind, Tagged, Value, from_str, to_string};
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::ser::{self, SerializeMap, SerializeSeq};
 use serde::{Deserialize, Serialize};
@@ -42,8 +42,13 @@ fn numeric_and_type_errors_are_located() {
 
     // The core schema recognizes hexadecimal integers and decimal floats.
     // https://yaml.org/spec/1.2.2/#1032-tag-resolution
-    let overflowing_integer = format!("0x{}", "f".repeat(257));
-    let errors = ["text", "[]", "!!float 0xff", &overflowing_integer].map(|source| {
+    let errors = [
+        "text",
+        "[]",
+        "!!float 0xff",
+        "0x100000000000000000000000000000000",
+    ]
+    .map(|source| {
         let error = from_str::<f64>(source).unwrap_err();
         diagnostic_snapshot(source, error)
     });
@@ -61,13 +66,9 @@ fn numeric_and_type_errors_are_located() {
       |         ^^^^ scalar does not match its tag
 
       |
-    1 | 0xffffffffffffffffffffffffffffffffffff...ffffffffffffffffffffffffffffffffffffff
-      | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^...^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ $: float out of range
+    1 | 0x100000000000000000000000000000000
+      | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ integer out of range
     ");
-
-    let source = "{340282366920938463463374607431768211456: null}";
-    let error = from_str::<de::IgnoredAny>(source).unwrap_err();
-    assert_eq!(error.message, "integer key out of range");
 
     assert!(from_str::<Vec<u8>>("1").is_err());
     assert!(from_str::<BTreeMap<String, u8>>("1").is_err());
@@ -184,14 +185,17 @@ struct Known {
 #[test_case("1e309"; "float")]
 #[test_case("!!int '0x100000000000000000000000000000000'"; "tagged radix integer")]
 #[test_case("[&n !!float '-1e309', *n]"; "alias to tagged float")]
-fn ignored_fields_accept_numbers_outside_native_ranges(extra: &str) {
+fn ignored_fields_reject_numbers_outside_parser_limits(extra: &str) {
     let source = format!("known: 1\nextra: {extra}\n");
-    assert_eq!(from_str::<Known>(&source).unwrap(), Known { known: 1 });
+    let error = from_str::<Known>(&source).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Syntax);
+    assert_eq!(error.path, None);
 
     #[cfg(feature = "editable")]
     {
-        let document = astral_yaml_serde::EditableYaml::parse(&source).unwrap();
-        assert_eq!(document.source(), source);
+        let editable_error = astral_yaml_serde::EditableYaml::parse(&source).unwrap_err();
+        assert_eq!(editable_error.kind, error.kind);
+        assert_eq!(editable_error.location, error.location);
     }
 }
 

@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
-use crate::schema::{self, ScalarType};
+use crate::schema::{self, Integer, ScalarType};
 use crate::{Budget, Collection, Error, Node, NodeId, NodeKind, ParseOptions, Span};
 
 pub(crate) const DUPLICATE: &str = "duplicate mapping key";
@@ -90,7 +90,6 @@ pub struct View<'a, E> {
 #[derive(Clone, Copy, Debug)]
 pub enum Failure {
     Duplicate,
-    Number(&'static str),
     WorkLimit,
 }
 
@@ -99,7 +98,6 @@ impl Failure {
     pub fn message(self) -> &'static str {
         match self {
             Self::Duplicate => DUPLICATE,
-            Self::Number(message) => message,
             Self::WorkLimit => WORK_LIMIT,
         }
     }
@@ -135,12 +133,7 @@ impl<'a> Input<'a, crate::Entry> for &'a [Node<'a>] {
     }
 
     fn error(&self, id: NodeId, failure: Failure) -> Error {
-        let node = &self[id.index()];
-        let span = match &node.kind {
-            NodeKind::Scalar(scalar) if matches!(failure, Failure::Number(_)) => scalar.span,
-            _ => node.span,
-        };
-        Error::new(failure.message(), span)
+        Error::new(failure.message(), self[id.index()].span)
     }
 }
 
@@ -161,21 +154,23 @@ pub fn check_draft<'a, E: Entry + 'a, I: Input<'a, E>>(
 // temporary syntax tree. Node IDs belong to one document, identities to the mapping.
 pub(crate) fn check_emitted<'a>(
     entries: impl ExactSizeIterator<Item = (bool, &'a str)>,
+    options: ParseOptions,
 ) -> Result<(), &'static str> {
-    let mut keys = Keys::<Box<str>>::new(ParseOptions::default());
+    let mut keys = Keys::<Box<str>>::new(options);
     let mut seen = HashSet::with_capacity(entries.len());
     for (string, source) in entries {
         let identity = if string && !source.starts_with('"') {
             // A plain string such as `---` can be a document marker in isolation.
             keys.intern(Key::String(source.into()))
         } else {
-            let stream = crate::parse(source).map_err(|error| error.message)?;
+            let stream =
+                crate::parse_with_options(source, options).map_err(|error| error.message)?;
             let [document] = stream.documents() else {
                 return Err("expected a single mapping key");
             };
             keys = Keys {
                 identities: keys.identities,
-                ..Keys::new(ParseOptions::default())
+                ..Keys::new(options)
             };
             keys.identity(&stream.nodes(), document.root)
                 .map_err(|error| error.message)?
@@ -192,7 +187,7 @@ enum Key<T> {
     Null,
     Bool(bool),
     String(T),
-    Integer(bool, u128),
+    Integer(Integer),
     Float(u64),
     Tagged(T, T),
     Sequence(Option<T>, Vec<usize>),
@@ -201,30 +196,28 @@ enum Key<T> {
 }
 
 impl<T> Key<T> {
-    /// Normalize a scalar after resolving its YAML type.
-    ///
-    /// # Errors
-    /// Returns an error if a numeric key cannot be represented.
-    fn scalar<'a>(kind: ScalarType, text: &'a str) -> Result<Self, &'static str>
+    /// Normalize a scalar whose type and range were resolved during parsing.
+    fn scalar<'a>(kind: ScalarType, text: &'a str) -> Self
     where
         T: From<&'a str>,
     {
-        Ok(match kind {
+        match kind {
             ScalarType::Null => Key::Null,
             ScalarType::Bool => Key::Bool(text.eq_ignore_ascii_case("true")),
             ScalarType::String => Key::String(text.into()),
             ScalarType::Int => {
-                let (digits, radix) = schema::radix_digits(text).unwrap_or((text, 10));
-                let magnitude = u128::from_str_radix(digits.trim_start_matches(['+', '-']), radix)
-                    .map_err(|_| "integer key out of range")?;
-                Key::Integer(text.starts_with('-') && magnitude != 0, magnitude)
+                let value = schema::integer(text).expect("resolved integer is in range");
+                Key::Integer(match value {
+                    Integer::Signed(0) => Integer::Unsigned(0),
+                    other => other,
+                })
             }
             ScalarType::Float => {
                 // The schema gives all NaN spellings the same bit pattern.
-                let value = schema::float64(text)?;
+                let value = schema::float64(text).expect("resolved float is in range");
                 Key::Float(if value == 0.0 { 0 } else { value.to_bits() })
             }
-        })
+        }
     }
 }
 
@@ -406,8 +399,7 @@ impl<T: Eq + Hash> Keys<T> {
             Kind::Scalar((text, kind)) => {
                 let key = match tag {
                     Some(tag) => Key::Tagged(tag, text.into()),
-                    None => Key::scalar(kind, text)
-                        .map_err(|message| input.error(id, Failure::Number(message)))?,
+                    None => Key::scalar(kind, text),
                 };
                 let identity = self.intern(key);
                 self.visited.insert(id, Visit::Complete(identity));
@@ -452,6 +444,7 @@ impl<T: Eq + Hash> Keys<T> {
 #[cfg(test)]
 mod tests {
     use super::check_emitted;
+    use crate::ParseOptions;
 
     // Anchor names are serialization details. Compare a back edge by its target.
     // https://yaml.org/spec/1.2.2/#3222-anchors-and-aliases
@@ -461,15 +454,37 @@ mod tests {
         let equivalent = "&b [~, TRUE, FALSE, 01, -02, 1.50, !tag {'child': *b}]";
         let distinct = source.replace("*a", "'*a'");
         assert_eq!(
-            check_emitted([(false, source), (false, equivalent)].into_iter()),
+            check_emitted(
+                [(false, source), (false, equivalent)].into_iter(),
+                ParseOptions::default()
+            ),
             Err("duplicate mapping key")
         );
-        check_emitted([(false, source), (false, &distinct)].into_iter()).unwrap();
+        check_emitted(
+            [(false, source), (false, &distinct)].into_iter(),
+            ParseOptions::default(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn recursive_emitted_key_respects_the_work_limit() {
+        // Each visit to &b follows all of its aliases back to the root.
+        let source = "&a [&b [*a, *a], *b, *b, *b]";
+        let options = ParseOptions {
+            max_nodes: 10,
+            ..ParseOptions::default()
+        };
+        let error = check_emitted([(false, source)].into_iter(), options).unwrap_err();
+        assert_eq!(error, "mapping key work limit exceeded");
     }
 
     #[test_case::test_case("{port: 1e9999}", "float out of range"; "numeric limit on a value in a key")]
     #[test_case::test_case("a\n--- b", "expected a single mapping key"; "multiple documents")]
     fn invalid_emitted_key(source: &str, message: &str) {
-        assert_eq!(check_emitted([(false, source)].into_iter()), Err(message));
+        assert_eq!(
+            check_emitted([(false, source)].into_iter(), ParseOptions::default()),
+            Err(message)
+        );
     }
 }

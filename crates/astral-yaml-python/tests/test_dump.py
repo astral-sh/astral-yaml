@@ -91,12 +91,12 @@ def test_distinct_nan_keys() -> None:
         yaml.dumps({float("nan"): 1, float("nan"): 2})
 
 
-@pytest.mark.parametrize("sign", [1, -1])
-def test_integer_key_magnitude_limit(sign: int) -> None:
-    data = {sign * (2**128 - 1): sign * 2**256}
-    assert yaml.loads(yaml.dumps(data)) == data
-    with pytest.raises(yaml.YAMLError, match="integer key out of range"):
-        yaml.dumps({sign * 2**128: 0})
+@pytest.mark.parametrize("value", [-(2**127) - 1, 2**128])
+def test_integer_out_of_range(value: int) -> None:
+    with pytest.raises(yaml.YAMLError, match="integer out of range"):
+        yaml.dumps({value: 0})
+    with pytest.raises(yaml.YAMLError, match="integer out of range"):
+        yaml.dumps({"n": value})
 
 
 def test_collection_key() -> None:
