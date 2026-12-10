@@ -675,15 +675,25 @@ impl Candidate {
     }
 
     /// Reparse the rendered YAML and check it against the intended edit.
-    pub(super) fn commit(&self, output: &str) -> Result<DocumentSyntax, crate::Error> {
-        let (parsed, ()) = DocumentSyntax::load(output, self.options, |_| Ok(()))?;
-        emit::check_rendered(
+    pub(super) fn commit<T>(
+        &self,
+        output: &str,
+        read: impl FnOnce(&astral_yaml::Stream<'_>) -> Result<T, crate::Error>,
+    ) -> Result<(DocumentSyntax, T), crate::Error> {
+        // Read from the stream before its nodes move into the owned syntax.
+        // Report a rendering error first if the result differs from the draft.
+        let (parsed, value) =
+            DocumentSyntax::load(output, self.options, |stream| Ok(read(stream)))?;
+        let parsed = emit::check_rendered(
             self.into(),
             parsed,
             self.diagnostic_span,
             &self.requested_styles,
-        )
-        .map_err(crate::Error::from)
+        )?;
+        match value {
+            Ok(value) => Ok((parsed, value)),
+            Err(error) => Err(error.retain_source(parsed.into_yaml())),
+        }
     }
 }
 

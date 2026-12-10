@@ -58,7 +58,8 @@ Both editors support the same [paths and callbacks](#paths-and-callbacks).
 ## `Editable<T>`
 
 `Editable<T>` deserializes the document as `T` when you load it and
-again before committing each edit. If the edited YAML fails to deserialize,
+again before committing a change. A callback that leaves the syntax unchanged
+keeps the loaded value. If the edited YAML fails to deserialize,
 `edit()` returns an error and discards all changes made by the callback.
 
 Use one `edit()` call to append port `443` and add `retries: 3` if it's

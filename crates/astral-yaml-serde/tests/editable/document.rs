@@ -19,6 +19,30 @@ fn typed_spans_follow_escapes_inserted_when_loading() {
 }
 
 #[test]
+fn a_transaction_that_leaves_the_syntax_unchanged_keeps_the_loaded_value() {
+    #[derive(Deserialize)]
+    struct Settings {
+        port: u16,
+        #[serde(skip)]
+        loaded: std::rc::Rc<()>,
+    }
+
+    let mut settings = Editable::<Settings>::parse("port: 80\n").unwrap();
+    let loaded = settings.value().loaded.clone();
+    let port = settings
+        .edit_at(["port"], |field| field.read::<u16>())
+        .unwrap();
+    assert_eq!(port, settings.value().port);
+    settings
+        .edit_at(["port"], |mut field| {
+            field.set(443)?;
+            field.set(port)
+        })
+        .unwrap();
+    assert!(std::rc::Rc::ptr_eq(&loaded, &settings.value().loaded));
+}
+
+#[test]
 fn typed_edits_preserve_unknown_fields_and_refresh_metadata() {
     let source = indoc! {r"
         timeout: 30 # seconds

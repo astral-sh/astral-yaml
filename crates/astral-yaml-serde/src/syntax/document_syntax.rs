@@ -108,7 +108,10 @@ impl DocumentSyntax {
 
     /// JSON-compatible quoted input can contain characters that a YAML writer
     /// must escape. Rewrite just those scalars before retaining the source.
-    pub(crate) fn escape_non_printable(self) -> Result<Self, crate::Error> {
+    pub(crate) fn escape_non_printable<T>(
+        &self,
+        read: impl FnOnce(&Stream<'_>) -> Result<T, crate::Error>,
+    ) -> Result<(Self, T), crate::Error> {
         let scalars = self
             .source
             .nodes
@@ -121,7 +124,9 @@ impl DocumentSyntax {
                         .contains(crate::ser::non_printable))
                 .then(|| NodeId::from_index(i))
             });
-        super::Editor::new(&self).finish_rewriting(scalars)
+        super::Editor::new(self)
+            .finish(scalars, read)?
+            .ok_or_else(|| crate::Error::new("non-printable character outside a scalar"))
     }
 
     /// Return a copy of the YAML source.
