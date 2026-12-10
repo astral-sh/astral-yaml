@@ -59,8 +59,13 @@ Both editors support the same [paths and callbacks](#paths-and-callbacks).
 
 `Editable<T>` deserializes the document as `T` when you load it and
 again before committing a change. A callback that leaves the syntax unchanged
-keeps the loaded value. If the edited YAML fails to deserialize,
-`edit()` returns an error and discards all changes made by the callback.
+keeps the loaded value.
+
+The editor reparses the output and checks that it preserves the intended
+values, alias targets, requested styles, and comment attachments. If any
+check or deserialization fails, `edit()` leaves the document and its loaded
+value unchanged. A custom `Deserialize` implementation can run before the
+editor finishes these checks. Any side effects outside the document persist.
 
 Use one `edit()` call to append port `443` and add `retries: 3` if it's
 missing. The callback receives a cursor at the document root.
@@ -195,6 +200,11 @@ Editing a field can change spacing and scalar spelling in the surrounding
 mapping or sequence. The editor may also reindent the collection or switch
 it to flow style to keep comments attached to the same nodes. It copies
 the rest of the source verbatim.
+
+Comments attached to the same node keep their order. Comments attached to
+different nodes can move past each other when the layout changes. An inline
+comment on a flow comma stays at the corresponding gap in the collection.
+If a requested block layout cannot preserve the comment, the edit fails.
 
 ### Aliases
 
