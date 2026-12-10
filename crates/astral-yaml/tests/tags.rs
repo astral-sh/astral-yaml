@@ -118,6 +118,9 @@ fn classification_is_independent_of_numeric_limits(text: &str, kind: ScalarType,
 #[test_case("1e+999999999999999999999999"; "large positive exponent")]
 #[test_case("0e+999999999999999999999999"; "zero with a large positive exponent")]
 #[test_case("1E-999999999999999999999999"; "large negative exponent")]
+// This is exactly 1.0, but Rust can truncate the exponent and return infinity.
+// Use `schema::float64` as the reference so the test also passes with the fix.
+// https://github.com/rust-lang/rust/issues/163674
 #[test_case(&format!("1{}e-1000000", "0".repeat(1_000_000)); "long mantissa with a compensating exponent")]
 fn float_resolution_agrees_with_conversion(text: &str) {
     assert_eq!(
