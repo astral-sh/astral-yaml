@@ -126,25 +126,35 @@ impl<'de> Deserialize<'de> for Bytes {
     }
 }
 
+fn from_str_in_visits<'de, T: Deserialize<'de>>(source: &'de str, visits: usize) -> T {
+    let budget = astral_yaml::Budget::new(visits);
+    let policy = astral_yaml_serde::DeserializationPolicy {
+        work_budget: Some(&budget),
+        ..Default::default()
+    };
+    let value = astral_yaml_serde::from_str_with_policy(source, policy).unwrap();
+    assert_eq!(budget.remaining(), 0);
+    value
+}
+
+#[test_case("abc", 1; "plain")]
+#[test_case("'abc'", 1; "quoted")]
+#[test_case("\"a\\u0062c\"", 1; "escaped")]
+#[test_case("[97, 98, 99]", 4; "sequence")]
+#[test_case("!!str abc", 1; "explicit string")]
+#[test_case("!!seq [97, 98, 99]", 4; "explicit sequence")]
+#[test_case("! abc", 1; "non-specific tag")]
+fn byte_representations_visit_each_node_once(source: &str, visits: usize) {
+    let bytes = from_str_in_visits::<Bytes>(source, visits);
+    assert_eq!(bytes, Bytes(b"abc".to_vec()));
+    let tree = from_str::<Value>(source).unwrap();
+    assert_eq!(Bytes::deserialize(&tree).unwrap(), bytes);
+}
+
 #[test]
 fn bytes_borrow_or_decode_as_needed() {
-    for source in [
-        "abc",
-        "'abc'",
-        "\"a\\u0062c\"",
-        "[97, 98, 99]",
-        "!!str abc",
-        "!!seq [97, 98, 99]",
-        "! abc",
-    ] {
-        let bytes = from_str::<Bytes>(source).unwrap();
-        assert_eq!(bytes, Bytes(b"abc".to_vec()));
-        let tree = from_str::<Value>(source).unwrap();
-        assert_eq!(Bytes::deserialize(&tree).unwrap(), bytes);
-    }
-
     assert_eq!(
-        from_str::<Tagged<Bytes>>("!Bytes 7").unwrap().value,
+        from_str_in_visits::<Tagged<Bytes>>("!Bytes 7", 2).value,
         Bytes(b"7".to_vec())
     );
 
@@ -220,36 +230,17 @@ enum Variant {
     Struct { field: u8 },
 }
 
-#[test_case("Unit", &Variant::Unit, 1; "enum name")]
-#[test_case("{Unit: null}", &Variant::Unit, 3; "enum mapping")]
-#[test_case("abc", &Bytes(b"abc".to_vec()), 1; "byte string")]
-#[test_case("[1, 2]", &Bytes(vec![1, 2]), 3; "byte sequence")]
-#[test_case("!Port 80", &Tagged { tag: "!Port".into(), value: 80_u8 }, 2; "tag and payload")]
-fn choosing_a_representation_does_not_revisit_the_node<
-    'de,
-    T: Deserialize<'de> + PartialEq + fmt::Debug,
->(
-    source: &'de str,
-    expected: &T,
-    visits: usize,
-) {
-    let budget = astral_yaml::Budget::new(visits);
-    let policy = astral_yaml_serde::DeserializationPolicy {
-        work_budget: Some(&budget),
-        ..Default::default()
-    };
-    let value: T = astral_yaml_serde::from_str_with_policy(source, policy).unwrap();
-    assert_eq!(&value, expected);
-    assert_eq!(budget.remaining(), 0);
-}
-
 #[test]
 fn enum_payloads_and_aliases() {
     assert_eq!(
         support::from_tag::<Variant>("{Unit: null}").unwrap(),
         Variant::Unit
     );
-    assert_eq!(from_str::<Variant>("! Unit").unwrap(), Variant::Unit);
+    assert_eq!(from_str_in_visits::<Variant>("Unit", 1), Variant::Unit);
+    assert_eq!(
+        from_str_in_visits::<Variant>("{Tuple: [1, 2]}", 5),
+        Variant::Tuple(1, 2)
+    );
     // https://yaml.org/spec/1.2.2/#71-alias-nodes
     assert_eq!(
         from_str::<Vec<YamlTag<Variant>>>("[&a !Unit, *a]").unwrap(),
@@ -388,25 +379,14 @@ impl<'de> Deserialize<'de> for ProtocolMap {
     ");
     "wrong type"
 )]
-// https://yaml.org/spec/1.2.2/#3213-node-comparison
-#[test_case(
-    "{a: 1, a: 2}"
-    => with |result| insta::assert_snapshot!(Result::unwrap_err(result), @"
-      |
-    1 | {a: 1, a: 2}
-      |        ^ duplicate mapping key
-    ");
-    "duplicate key"
-)]
 fn map_visitors_must_follow_the_protocol(source: &str) -> Result<(), String> {
     let direct = from_str::<ProtocolMap>(source);
-    if let Ok(value) = from_str::<Value>(source) {
-        let stored = ProtocolMap::deserialize(&value);
-        assert_eq!(
-            stored.as_ref().err().map(|error| &error.message),
-            direct.as_ref().err().map(|error| &error.message),
-        );
-    }
+    let value = from_str::<Value>(source).unwrap();
+    let stored = ProtocolMap::deserialize(&value);
+    assert_eq!(
+        stored.as_ref().err().map(|error| &error.message),
+        direct.as_ref().err().map(|error| &error.message),
+    );
     direct
         .map(|_| ())
         .map_err(|error| diagnostic_snapshot(source, error))

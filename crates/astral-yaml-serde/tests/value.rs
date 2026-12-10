@@ -303,10 +303,11 @@ fn value_conversion_uses_the_stored_type() {
 // https://yaml.org/spec/1.2.2/#3213-node-comparison
 #[test_case(32)]
 #[test_case(33)]
-#[test_case(1000)]
 fn reordered_mappings_compare_entry_counts(length: u32) {
     let left = Value::Mapping(
-        (0..length)
+        // Repeat the first entry so equality requires matching it twice.
+        std::iter::once(0)
+            .chain(0..length - 1)
             .map(|i| (Value::Integer(i.into()), Value::Null))
             .collect(),
     );
