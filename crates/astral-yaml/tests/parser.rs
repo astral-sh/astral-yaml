@@ -759,6 +759,18 @@ fn implicit_key_limits_include_separation_before_the_colon(key: &str) {
 }
 
 // https://yaml.org/spec/1.2.2/#822-block-mappings
+#[test_case("[", "]")]
+#[test_case("'", "'")]
+fn implicit_block_key_lookahead_allows_four_byte_characters(open: &str, close: &str) {
+    let text = "🌍".repeat(1022);
+    parse(&format!("{open}{text}{close}: value")).unwrap();
+
+    let long = format!("{open}{text}🌍🌍🌍{close}");
+    parse(&long).unwrap();
+    assert!(parse(&format!("{long}: value")).is_err());
+}
+
+// https://yaml.org/spec/1.2.2/#822-block-mappings
 #[test_case(1019, false; "at the limit")]
 #[test_case(1020, true; "over the limit")]
 #[test_case(1023, true; "properties and padding alone exceed the limit")]

@@ -940,7 +940,11 @@ impl<'source> Parser<'source> {
     }
 
     fn find_complex_key_colon(&self, start: usize) -> Option<usize> {
-        let bytes = self.source.as_bytes();
+        // A longer quoted scalar or flow collection cannot be an implicit
+        // block key. Allow four UTF-8 bytes per character, plus the colon
+        // and its following byte, without scanning an entire JSON document.
+        let end = self.source.len().min(self.pos + 4 * IMPLICIT_KEY_LIMIT + 2);
+        let bytes = &self.source.as_bytes()[..end];
         let mut i = start;
         let mut quote = None;
         let mut level = 0usize;
