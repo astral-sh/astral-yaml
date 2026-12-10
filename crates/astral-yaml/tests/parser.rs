@@ -640,6 +640,32 @@ fn node_depth_is_independent_of_properties_and_omitted_content(source: &str, req
     }
 }
 
+// https://yaml.org/spec/1.2.2/#823-block-nodes
+#[test]
+fn multiline_properties_at_the_maximum_block_depth() {
+    use std::fmt::Write;
+
+    let options = ParseOptions {
+        max_depth: 128,
+        ..ParseOptions::default()
+    };
+    let mut source = String::new();
+    for depth in 1..options.max_depth {
+        let indent = " ".repeat(depth - 1);
+        writeln!(source, "{indent}key: &item\n{indent} !local").unwrap();
+    }
+
+    // The final tagged empty scalar is at the depth limit.
+    parse_with_options(&source, options).unwrap();
+
+    // Giving that node a child would exceed the limit.
+    writeln!(source, "{}key: value", " ".repeat(options.max_depth - 1)).unwrap();
+    assert_eq!(
+        parse_with_options(&source, options).unwrap_err().message,
+        "nesting limit exceeded"
+    );
+}
+
 #[test]
 fn budgets_and_adversarial_nesting() {
     let mut options = ParseOptions::default();
