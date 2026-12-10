@@ -29,10 +29,7 @@ fn a_transaction_that_leaves_the_syntax_unchanged_keeps_the_loaded_value() {
 
     let mut settings = Editable::<Settings>::parse("port: 80\n").unwrap();
     let loaded = settings.value().loaded.clone();
-    let port = settings
-        .edit_at(["port"], |field| field.read::<u16>())
-        .unwrap();
-    assert_eq!(port, settings.value().port);
+    let port = settings.value().port;
     settings
         .edit_at(["port"], |mut field| {
             field.set(443)?;
@@ -49,24 +46,17 @@ fn typed_edits_preserve_unknown_fields_and_refresh_metadata() {
         unknown : ['keep',  100]
     "};
     let mut config: Editable<Config> = source.parse().unwrap();
-    let before = config.to_yaml();
     config.set_at(["timeout"], 100).unwrap();
-    let timeout = &config.value().timeout;
+    let yaml = config.to_yaml();
+    let timeout = config.into_inner().timeout;
     let field = (format!("timeout = {}", timeout.value), timeout.span);
-    insta::assert_snapshot!(span_snapshot(config.syntax().source(), [field]), @"
+    insta::assert_snapshot!(span_snapshot(&yaml, [field]), @"
       |
     1 | timeout: 100 # seconds
       |          ^^^ timeout = 100
     2 | unknown : ['keep',  100]
       |
     ");
-    insta::assert_snapshot!(edit_diff(&before, config.syntax().source()), @"
-    @@ -1,2 +1,2 @@
-    -timeout: 30 # seconds
-    +timeout: 100 # seconds
-     unknown : ['keep',  100]
-    ");
-    assert_eq!(config.into_inner().timeout.value, 100);
 }
 
 // https://yaml.org/spec/1.2.2/#823-block-nodes

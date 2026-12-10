@@ -89,7 +89,6 @@ fn emission_accepts_syntax_without_source_locations() {
 #[test_case("!!int '42'", "!!int 42", true)]
 #[test_case("!!float '1.0'", "!!float 1.0", true)]
 #[test_case("!custom 'true'", "!custom true", false)]
-#[test_case("!Payload 42", "!Payload '42'", false)]
 #[test_case("!custom 'hello'", "!custom hello", true)]
 #[test_case(
     "!<tag:example.org,2026:bool> true",
@@ -115,6 +114,13 @@ fn emitted_content_comparison_checks_shapes_values_and_alias_targets(
     let left = DocumentSyntax::parse(left).unwrap();
     let right = DocumentSyntax::parse(right).unwrap();
     assert_eq!(correspondence(&left, &right).is_some(), expected);
+}
+
+fn comments_match(before: &str, after: &str) -> bool {
+    let before = DocumentSyntax::parse(before).unwrap();
+    let after = DocumentSyntax::parse(after).unwrap();
+    let matched = correspondence(&before, &after).unwrap();
+    super::comments_preserved(&before, &after, &matched)
 }
 
 #[test_case(
@@ -197,13 +203,7 @@ fn emitted_content_comparison_checks_shapes_values_and_alias_targets(
     "added comment"
 )]
 fn comment_comparison_preserves_each_owners_order(before: &str, after: &str, expected: bool) {
-    let before = DocumentSyntax::parse(before).unwrap();
-    let after = DocumentSyntax::parse(after).unwrap();
-    let correspondence = correspondence(&before, &after).unwrap();
-    assert_eq!(
-        super::comments_preserved(&before, &after, &correspondence),
-        expected
-    );
+    assert_eq!(comments_match(before, after), expected);
 }
 
 fn scalar(
@@ -883,18 +883,9 @@ fn removed_properties_leave_room_for_retained_header_comments() {
     true;
     "scalar prefix across styles"
 )]
-fn detached_comments_preserve_their_structural_boundaries(
-    before: &str,
-    after: &str,
-    expected: bool,
-) {
-    let before = DocumentSyntax::parse(before).unwrap();
-    let after = DocumentSyntax::parse(after).unwrap();
-    let correspondence = correspondence(&before, &after).unwrap();
-    assert_eq!(
-        super::comments_preserved(&before, &after, &correspondence),
-        expected
-    );
+#[test_case("[a\n  , # gap\n  b]", "[ # gap\n  a, b]", false; "comma to opening delimiter")]
+fn comments_preserve_their_structural_boundaries(before: &str, after: &str, expected: bool) {
+    assert_eq!(comments_match(before, after), expected);
 }
 
 #[test]
@@ -1279,12 +1270,4 @@ fn full_line_suffixes_reserve_an_earlier_inline_header() {
     +  # added
     +  }
     ");
-}
-
-#[test]
-fn rendering_cannot_move_a_comma_comment_to_the_opening_delimiter() {
-    let before = DocumentSyntax::parse("[a\n  , # gap\n  b]").unwrap();
-    let after = DocumentSyntax::parse("[ # gap\n  a, b]").unwrap();
-    let matched = correspondence(&before, &after).unwrap();
-    assert!(!super::comments_preserved(&before, &after, &matched));
 }

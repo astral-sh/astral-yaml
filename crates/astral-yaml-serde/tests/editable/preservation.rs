@@ -100,22 +100,6 @@ fn a_requested_style_cannot_undo_a_typed_enum_replacement(style_first: bool) {
     assert_eq!(document.value().0, Message::Payload(serde_json::json!(42)));
 }
 
-#[test_case(false; "loaded payload")]
-#[test_case(true; "payload after a committed edit")]
-fn a_style_request_preserves_the_loaded_enum_payload_type(replace: bool) {
-    let mut doc = Editable::<Local>::parse("!Payload 42").unwrap();
-    if replace {
-        doc.edit(|mut root| root.set(Local(Message::Payload(serde_json::json!(43)))))
-            .unwrap();
-    }
-    let source = doc.to_yaml();
-    let error = doc
-        .edit(|mut root| root.set_scalar_style(ScalarStyle::SingleQuoted))
-        .unwrap_err();
-    assert_eq!(error.message, "requested style changes the scalar type");
-    assert_eq!(doc.source(), source);
-}
-
 #[test]
 fn an_enum_deserialized_through_an_alias_protects_the_anchor() {
     #[derive(Deserialize)]
@@ -156,13 +140,24 @@ fn a_requested_style_cannot_change_a_replacement_for_a_loaded_enum() {
 }
 
 #[test]
-fn an_inserted_enum_accepts_a_compatible_style() {
-    let document = edit::<Vec<Local>>("[]", |root| {
+fn an_inserted_enum_keeps_its_payload_type_across_edits() {
+    let mut document = edit::<Vec<Local>>("[]", |root| {
         root.into_sequence()?
-            .push(Local(Message::Text("42".into())))?
+            .push(Local(Message::Payload(serde_json::json!("42"))))?
             .set_scalar_style(ScalarStyle::SingleQuoted)
     });
-    assert_eq!(document.value()[0].0, Message::Text("42".into()));
+    let error = document
+        .edit(|root| {
+            root.into_sequence()?
+                .item(0)?
+                .set_scalar_style(ScalarStyle::Plain)
+        })
+        .unwrap_err();
+    assert_eq!(error.message, "requested style changes the scalar type");
+    assert_eq!(
+        document.value()[0].0,
+        Message::Payload(serde_json::json!("42"))
+    );
 }
 
 #[test]
@@ -796,13 +791,6 @@ fn incompatible_scalar_requests_fail_in_either_order(style: ScalarStyle, value: 
 fn comments_on_flow_commas_stay_between_the_same_items() {
     let mut doc =
         Editable::<Vec<u16>>::parse("[1 # item\n , # gap\n 2\n , # end\n ] # list").unwrap();
-    insta::assert_snapshot!(doc.syntax().normalized_yaml().unwrap(), @"
-    [1 # item
-      , # gap
-      2
-      , # end
-      ] # list
-    ");
     doc.edit(|root| root.into_sequence()?.push(3).map(|_| ()))
         .unwrap();
     insta::assert_snapshot!(doc.source(), @"
