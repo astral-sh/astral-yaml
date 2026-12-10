@@ -87,7 +87,14 @@ fn emission_accepts_syntax_without_source_locations() {
 #[test_case("!!bool 'true'", "!!bool true", true)]
 #[test_case("!!int '42'", "!!int 42", true)]
 #[test_case("!!float '1.0'", "!!float 1.0", true)]
-#[test_case("!custom 'true'", "!custom true", true)]
+#[test_case("!custom 'true'", "!custom true", false)]
+#[test_case("!Payload 42", "!Payload '42'", false)]
+#[test_case("!custom 'hello'", "!custom hello", true)]
+#[test_case(
+    "!<tag:example.org,2026:bool> true",
+    "!<tag:example.org,2026:bool> 'true'",
+    true
+)]
 #[test_case("!custom ['true']", "!custom [true]", false)]
 #[test_case("!!str 42", "!!int 42", false)]
 #[test_case("1", "2", false)]

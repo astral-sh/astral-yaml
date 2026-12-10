@@ -1235,7 +1235,13 @@ pub(super) fn correspondence<'syntax, Location: 'syntax>(
                     style: right_style,
                 },
             ) => {
-                if a != b || !same_scalar_type(a, left.tag.as_deref(), *left_style, *right_style) {
+                // A local tag can represent a buffered enum variant. Keep
+                // its implicit payload type even during normalization. Any
+                // style explicitly requested is already in the candidate.
+                let tag = left
+                    .tag()
+                    .filter(|tag| crate::with::yaml_tag::local_name(tag).is_none());
+                if a != b || !same_scalar_type(a, tag, *left_style, *right_style) {
                     return None;
                 }
             }

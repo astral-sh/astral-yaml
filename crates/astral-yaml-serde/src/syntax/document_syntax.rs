@@ -126,7 +126,11 @@ impl DocumentSyntax {
             });
         super::Editor::new(self)
             .finish(scalars, read)?
-            .ok_or_else(|| crate::Error::new("non-printable character outside a scalar"))
+            .ok_or(Error::new(
+                "non-printable character outside a scalar",
+                self.source.nodes[self.root().index()].span,
+            ))
+            .map_err(crate::Error::from)
     }
 
     /// Return a copy of the YAML source.

@@ -67,13 +67,8 @@ impl<'de> Input<'de> for Parsed<'_, 'de> {
     #[cfg(feature = "editable")]
     fn buffered_variant(&self, id: NodeId) {
         if let Some(variants) = self.buffered_variants {
-            // An alias can read a tagged scalar as an enum even if its anchor
-            // was deserialized as ordinary tagged data.
-            let target = match self.stream.nodes()[id.index()].kind {
-                astral_yaml::NodeKind::Alias { target, .. } => target,
-                _ => id,
-            };
-            variants.borrow_mut().push(target);
+            // visit_any has already followed aliases to their target.
+            variants.borrow_mut().push(id);
         }
     }
 
