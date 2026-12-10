@@ -6,7 +6,7 @@ You can enable it with the `editable` feature:
 
 ```toml
 [dependencies]
-astral-yaml-serde = { version = "0.0.8", features = ["editable"] }
+astral-yaml-serde = { version = "0.0.9", features = ["editable"] }
 serde = { version = "1", features = ["derive"] }
 ```
 
@@ -57,15 +57,13 @@ Both editors support the same [paths and callbacks](#paths-and-callbacks).
 
 ## `Editable<T>`
 
-`Editable<T>` deserializes the document as `T` when you load it and
-again before committing a change. A callback that leaves the syntax unchanged
-keeps the loaded value.
+`Editable<T>` deserializes the document as `T` when you load it. Before
+committing a change, it reparses the edited YAML, deserializes it as `T`,
+and checks the values, alias targets, styles, and comments against the edit.
+If the syntax is unchanged, it keeps the original `T`.
 
-The editor reparses the output and checks that it preserves the intended
-values, alias targets, requested styles, and comment attachments. If any
-check or deserialization fails, `edit()` leaves the document and its loaded
-value unchanged. A custom `Deserialize` implementation can run before the
-editor finishes these checks. Any side effects outside the document persist.
+On error, `edit()` leaves both `source()` and `value()` unchanged. It can't
+undo side effects of a custom `Deserialize` implementation.
 
 Use one `edit()` call to append port `443` and add `retries: 3` if it's
 missing. The callback receives a cursor at the document root.
@@ -201,10 +199,13 @@ mapping or sequence. The editor may also reindent the collection or switch
 it to flow style to keep comments attached to the same nodes. It copies
 the rest of the source verbatim.
 
-Comments attached to the same node keep their order. Comments attached to
-different nodes can move past each other when the layout changes. An inline
-comment on a flow comma stays at the corresponding gap in the collection.
-If a requested block layout cannot preserve the comment, the edit fails.
+The editor preserves the order of comments attached to the same node.
+Changing the layout can reorder comments attached to different nodes.
+
+A comment on a comma in a flow collection stays before the next item or
+key, or at the end for a trailing comma. If you remove the preceding items,
+the comment can move to the opening `[` or `{`. Requesting block style
+fails if the comment still needs a comma.
 
 ### Aliases
 
