@@ -39,6 +39,9 @@ fn float_spelling(boundary: f64) {
         (c"{1: 2}", 1, 10, 100, "nesting limit"),
         (c"[0]", 10, 1, 100, "node limit"),
         (c"{1: 2}", 10, 2, 100, "node limit"),
+        // Reject the snapshot before visiting a child when pending siblings
+        // and the nested dictionary cannot both fit.
+        (c"{0: {0: object(), 1: 0}, 1: 0}", 10, 7, 100, "node limit"),
         (c"chr(0xd800) * 8", 10, 1, 4, "byte limit"),
         (c"2**127", 10, 1, 20, "byte limit"),
         (c"2**20000", 10, 1, 20, "integer out of range"),
