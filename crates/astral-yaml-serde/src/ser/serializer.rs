@@ -580,8 +580,12 @@ impl<'ser, O: FlowWrite<Error>> ser::Serializer for &'ser mut Serializer<O> {
         let mut iter = iter.into_iter();
         // A larger root mapping often contains nested collections. Keep the
         // initial allocation small for short maps and unknown iterator sizes.
-        if self.depth == 0 && iter.size_hint().0 > 4 {
-            self.output.reserve(8192);
+        if self.depth == 0 {
+            let entries = iter.size_hint().0;
+            if entries > 4 {
+                self.keys.reserve_root(entries);
+                self.output.reserve(8192);
+            }
         }
         let mut next = iter.next();
         let layout = self.enter_collection(Collection::Mapping, next.is_none())?;

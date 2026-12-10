@@ -34,6 +34,12 @@ impl Key {
 }
 
 impl Keys {
+    /// Reserve shared storage for a root mapping and its open descendants.
+    /// Cap the allocation because the size hint comes from the serializer.
+    pub fn reserve_root(&mut self, entries: usize) {
+        self.entries.reserve(entries.clamp(64, 4096));
+    }
+
     #[inline]
     #[must_use]
     pub fn scope(&self) -> Scope {

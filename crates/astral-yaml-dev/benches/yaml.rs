@@ -49,6 +49,26 @@ mod astral {
         });
     }
 
+    #[divan::bench(args = [8, 4096])]
+    fn parse_integer_keys(bencher: Bencher, count: usize) {
+        let source = to_string(&integer_keys(count)).unwrap();
+        bencher.bench_local(|| {
+            black_box(astral_yaml::parse(black_box(&source)).unwrap());
+        });
+    }
+
+    #[divan::bench(args = [8, 4096])]
+    fn serialize_integer_keys(bencher: Bencher, count: usize) {
+        let values = integer_keys(count);
+        bencher.bench_local(|| {
+            black_box(to_string(black_box(&values)).unwrap());
+        });
+    }
+
+    fn integer_keys(count: usize) -> std::collections::BTreeMap<usize, &'static str> {
+        (0..count).map(|n| (n, "value")).collect()
+    }
+
     #[divan::bench(args = [16_384, 65_536])]
     fn parse_documents_after_many_anchors(bencher: Bencher, count: usize) {
         use std::fmt::Write;
