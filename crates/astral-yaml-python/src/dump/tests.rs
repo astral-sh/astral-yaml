@@ -40,7 +40,8 @@ fn float_spelling(boundary: f64) {
         (c"[0]", 10, 1, 100, "node limit"),
         (c"{1: 2}", 10, 2, 100, "node limit"),
         (c"chr(0xd800) * 8", 10, 1, 4, "byte limit"),
-        (c"2**20000", 10, 1, 20, "byte limit"),
+        (c"2**127", 10, 1, 20, "byte limit"),
+        (c"2**20000", 10, 1, 20, "integer out of range"),
     ]
 )]
 fn limits(

@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use crate::ParseOptions;
 use crate::keys::{DUPLICATE, check_emitted};
 
 const LINEAR_KEYS: usize = 32;
@@ -92,6 +93,7 @@ impl Keys {
                 entries
                     .iter()
                     .map(|key| (key.signature != 0, &output[key.range.clone()])),
+                ParseOptions::default(),
             );
         }
 

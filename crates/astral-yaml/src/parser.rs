@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
 
-use crate::schema::{self, CoreType, ScalarType};
+use crate::schema::{self, CoreType, ScalarError};
 use crate::{
     Budget, Collection, CollectionStyle, Comment, Directive, Document, Entry, Error, Node, NodeId,
     NodeKind, Property, Scalar, ScalarStyle, Span, Stream,
@@ -84,10 +84,12 @@ impl Default for ParseOptions {
 /// The [YAML core schema](https://yaml.org/spec/1.2.2/#103-core-schema)
 /// determines scalar types and mapping key equality. Mapping keys must be
 /// unique. Explicit core tags must match the node kind and scalar text.
-/// In keys, integer magnitudes must fit in a `u128` and floats are compared as `f64`.
 ///
 /// # Errors
-/// Returns a located error for invalid YAML or an exceeded resource limit.
+/// Returns a located error for invalid YAML or when the input exceeds the
+/// [numeric limits] or a resource limit in [`ParseOptions`].
+///
+/// [numeric limits]: https://github.com/astral-sh/astral-yaml/blob/main/docs/conformance.md#numeric-limits
 pub fn parse(source: &str) -> Result<Stream<'_>> {
     parse_with_options(source, ParseOptions::default())
 }
@@ -180,6 +182,7 @@ enum SequenceIndent {
 }
 
 impl<'source> Parser<'source> {
+    #[cold]
     fn error(&self, message: &'static str) -> Error {
         Error::new(
             message,
@@ -371,8 +374,8 @@ impl<'source> Parser<'source> {
 
     #[inline]
     fn marker(&self, marker: &str) -> bool {
-        self.rest().starts_with(marker)
-            && self.column() == 0
+        self.column() == 0
+            && self.rest().starts_with(marker)
             && self
                 .source
                 .as_bytes()
@@ -384,6 +387,7 @@ impl<'source> Parser<'source> {
         self.document_boundary() || (self.byte() == Some(b'%') && self.column() == 0)
     }
 
+    #[inline]
     fn empty(&mut self, offset: usize) -> Result<NodeId> {
         self.reserve_element()?;
         let scalar = Scalar::empty(offset);
@@ -761,16 +765,23 @@ impl<'source> Parser<'source> {
                 return self.block_into(parent, depth, sequence_indent, Some(id));
             }
 
-            return self.finish_node(id, NodeKind::Scalar(Scalar::empty(property_end)));
+            let kind = self.empty_scalar(Some(id), property_end)?;
+            return self.finish_node(id, kind);
         }
 
         // Block scalar scanning already stops at the next content line.
         if matches!(self.byte(), Some(b'|' | b'>')) {
-            let kind = self.block_scalar(parent)?;
+            let kind = self.block_scalar(parent, id)?;
             return self.finish_node(id, kind);
         }
 
-        let kind = self.inline_kind(CollectionStyle::Block, parent, depth, property_end)?;
+        let kind = self.inline_kind(
+            CollectionStyle::Block,
+            parent,
+            depth,
+            property_end,
+            Some(id),
+        )?;
         self.finish_node(id, kind)?;
         self.finish_line()?;
         Ok(id)
@@ -833,7 +844,7 @@ impl<'source> Parser<'source> {
             let item = self.block_entry(indent, depth + 1, BlockEntry::SequenceItem)?;
             end = end.max(self.nodes[item.0].span.end);
             items.push(item);
-            if self.boundary() || self.column() != indent || !self.indicator(b'-') {
+            if self.column() != indent || !self.indicator(b'-') {
                 break;
             }
 
@@ -1091,8 +1102,8 @@ impl<'source> Parser<'source> {
                 value,
                 span: Span { start, end },
             });
-            if self.boundary()
-                || self.column() != indent
+            if self.column() != indent
+                || (indent == 0 && self.boundary())
                 || !(self.indicator(b'?') || self.indicator(b':') || self.simple_colon().is_some())
             {
                 break;
@@ -1137,8 +1148,9 @@ impl<'source> Parser<'source> {
             self.reserve_element()?;
             self.pos = colon;
             let span = Span { start, end };
-            let scalar = Scalar::plain(Cow::Borrowed(&self.source[start..end]), span);
-            return Ok(self.push_node(span, NodeKind::Scalar(scalar)));
+            let value = Cow::Borrowed(&self.source[start..end]);
+            let kind = self.scalar(None, value, ScalarStyle::Plain, span)?;
+            return Ok(self.push_node(span, kind));
         }
 
         let key = self.inline(CollectionStyle::Block, signed(indent), depth)?;
@@ -1318,7 +1330,7 @@ impl<'source> Parser<'source> {
         if !matches!(self.byte(), Some(b'!' | b'&' | b'[' | b'{')) {
             self.reserve_element()?;
             let start = self.pos;
-            let kind = self.inline_kind(context, parent, depth, start)?;
+            let kind = self.inline_kind(context, parent, depth, start, None)?;
             return Ok(self.push_node(
                 Span {
                     start,
@@ -1330,7 +1342,7 @@ impl<'source> Parser<'source> {
 
         let id = self.empty(self.pos)?;
         let property_end = self.properties(id, context, parent)?;
-        let kind = self.inline_kind(context, parent, depth, property_end)?;
+        let kind = self.inline_kind(context, parent, depth, property_end, Some(id))?;
         self.finish_node(id, kind)
     }
 
@@ -1371,22 +1383,56 @@ impl<'source> Parser<'source> {
 
         node.span.end = end;
         node.kind = kind;
-        if let Some(tag) = &node.tag {
-            let declared = CoreType::from_tag(&tag.value);
-            match (&mut node.kind, declared) {
-                (NodeKind::Scalar(scalar), None | Some(CoreType::Scalar(_))) => {
-                    scalar.resolved_type = schema::resolve_explicit_scalar(&scalar.value, declared)
-                        .map_err(|message| Error::new(message, scalar.span))?;
-                }
-                (_, None) => {}
-                (NodeKind::Sequence { .. }, Some(tag))
-                    if tag.matches_collection(Collection::Sequence) => {}
-                (NodeKind::Mapping { .. }, Some(tag))
-                    if tag.matches_collection(Collection::Mapping) => {}
-                _ => return Err(Error::new(schema::TAG_KIND_MISMATCH, node.span)),
-            }
+
+        let collection = match node.kind {
+            NodeKind::Sequence { .. } => Collection::Sequence,
+            NodeKind::Mapping { .. } => Collection::Mapping,
+            NodeKind::Scalar(_) | NodeKind::Alias { .. } => return Ok(id),
+        };
+        if let Some(tag) = &node.tag
+            && let Some(core) = CoreType::from_tag(&tag.value)
+            && !core.matches_collection(collection)
+        {
+            return Err(Error::new(schema::TAG_KIND_MISMATCH, node.span));
         }
         Ok(id)
+    }
+
+    fn empty_scalar(&self, existing: Option<NodeId>, offset: usize) -> Result<NodeKind<'source>> {
+        let empty = Scalar::empty(offset);
+        self.scalar(existing, empty.value, empty.style, empty.span)
+    }
+
+    // An anchor or tag can reserve a node before we read its content.
+    // Resolve the scalar once, with that node's tag if it has one.
+    #[inline]
+    fn scalar(
+        &self,
+        existing: Option<NodeId>,
+        value: Cow<'source, str>,
+        style: ScalarStyle,
+        span: Span,
+    ) -> Result<NodeKind<'source>> {
+        let node = existing.map(|id| &self.nodes[id.0]);
+        let tag = node
+            .and_then(|node| node.tag.as_ref())
+            .map(|tag| tag.value.as_ref());
+        let resolved_type = schema::resolve(&value, style, tag).map_err(|error| {
+            let span = match (error, node) {
+                (ScalarError::WrongKind, Some(node)) => Span {
+                    start: node.span.start,
+                    end: span.end,
+                },
+                _ => span,
+            };
+            Error::new(error.message(), span)
+        })?;
+        Ok(NodeKind::Scalar(Scalar {
+            value,
+            style,
+            resolved_type,
+            span,
+        }))
     }
 
     fn inline_kind(
@@ -1395,17 +1441,18 @@ impl<'source> Parser<'source> {
         parent: isize,
         depth: usize,
         empty_at: usize,
+        existing: Option<NodeId>,
     ) -> Result<NodeKind<'source>> {
         match self.byte() {
             None | Some(b'\r' | b'\n' | b'#' | b',' | b']' | b'}') => {
-                Ok(NodeKind::Scalar(Scalar::empty(empty_at)))
+                self.empty_scalar(existing, empty_at)
             }
             Some(b':') if context.is_node_separator(self.next_byte()) => {
-                Ok(NodeKind::Scalar(Scalar::empty(empty_at)))
+                self.empty_scalar(existing, empty_at)
             }
             Some(b'[') => self.flow_sequence(parent, depth),
             Some(b'{') => self.flow_mapping(parent, depth),
-            Some(b'\'' | b'"') => self.quoted(parent),
+            Some(b'\'' | b'"') => self.quoted(parent, existing),
             Some(b'*') => {
                 self.pos += 1;
                 let start = self.pos;
@@ -1425,7 +1472,7 @@ impl<'source> Parser<'source> {
                     .ok_or_else(|| self.error("unknown alias"))?;
                 Ok(NodeKind::Alias { name, target })
             }
-            Some(first) => self.plain(first, context, parent),
+            Some(first) => self.plain(first, context, parent, existing),
         }
     }
 
@@ -1617,6 +1664,7 @@ impl<'source> Parser<'source> {
         first: u8,
         context: CollectionStyle,
         parent: isize,
+        existing: Option<NodeId>,
     ) -> Result<NodeKind<'source>> {
         let start = self.pos;
         let is_flow_indicator = |byte| {
@@ -1647,9 +1695,9 @@ impl<'source> Parser<'source> {
                     let saved_line_start = self.line_start;
                     let breaks = self.scalar_breaks(parent);
 
-                    if self.document_boundary()
+                    if signed(self.column()) <= parent
+                        || self.document_boundary()
                         || self.byte() == Some(b'#')
-                        || signed(self.column()) <= parent
                         || (self.byte() == Some(b':') && is_separator(self.next_byte()))
                         || self.byte().is_some_and(is_flow_indicator)
                     {
@@ -1705,7 +1753,7 @@ impl<'source> Parser<'source> {
                 Cow::Owned(text)
             },
         );
-        Ok(NodeKind::Scalar(Scalar::plain(value, Span { start, end })))
+        self.scalar(existing, value, ScalarStyle::Plain, Span { start, end })
     }
 
     /// Consume folded or escaped breaks, leaving a tab in the indentation for
@@ -1744,7 +1792,7 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-    fn quoted(&mut self, parent: isize) -> Result<NodeKind<'source>> {
+    fn quoted(&mut self, parent: isize, existing: Option<NodeId>) -> Result<NodeKind<'source>> {
         // A parent of -1 allows continuation at any column.
         let parent = if self.options.allow_under_indented_flow_nodes {
             -1
@@ -1784,15 +1832,15 @@ impl<'source> Parser<'source> {
                             ScalarStyle::DoubleQuoted
                         };
 
-                        return Ok(NodeKind::Scalar(Scalar {
+                        return self.scalar(
+                            existing,
                             value,
                             style,
-                            resolved_type: ScalarType::String,
-                            span: Span {
+                            Span {
                                 start,
                                 end: self.pos,
                             },
-                        }));
+                        );
                     }
                 }
                 Some(b'\\') if quote == b'"' => {
@@ -1911,7 +1959,7 @@ impl<'source> Parser<'source> {
         Ok(value)
     }
 
-    fn block_scalar(&mut self, parent: isize) -> Result<NodeKind<'source>> {
+    fn block_scalar(&mut self, parent: isize, id: NodeId) -> Result<NodeKind<'source>> {
         let start = self.pos;
         let folded = self.byte() == Some(b'>');
         self.pos += 1;
@@ -1999,12 +2047,12 @@ impl<'source> Parser<'source> {
             ScalarStyle::Literal
         };
 
-        Ok(NodeKind::Scalar(Scalar {
-            value: Cow::Owned(content.finish(chomp)),
+        self.scalar(
+            Some(id),
+            Cow::Owned(content.finish(chomp)),
             style,
-            resolved_type: ScalarType::String,
-            span: Span { start, end },
-        }))
+            Span { start, end },
+        )
     }
 }
 
@@ -2022,7 +2070,12 @@ pub fn exceeds_implicit_key_limit(spelling: &str, extra_chars: usize) -> bool {
     let Some(remaining) = IMPLICIT_KEY_LIMIT.checked_sub(extra_chars) else {
         return true;
     };
-    spelling.len() > remaining && spelling.chars().nth(remaining).is_some()
+    spelling.len() > remaining && exceeds_char_limit(spelling, remaining)
+}
+
+#[cold]
+fn exceeds_char_limit(spelling: &str, limit: usize) -> bool {
+    spelling.chars().nth(limit).is_some()
 }
 
 #[inline]

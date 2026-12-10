@@ -1,7 +1,7 @@
 //! Construct Python values directly from the parser's node arena.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fmt;
 
 use astral_yaml::schema::{self, ScalarType};
@@ -230,7 +230,6 @@ impl<'py> Loader<'py, '_> {
     fn mapping(&mut self, id: NodeId, entries: &[Entry]) -> PyResult<Bound<'py, PyAny>> {
         let dict = PyDict::new(self.py);
         self.remember(id, dict.as_any());
-        let mut hashes = BTreeMap::new();
         let mut numeric_keys = 0;
 
         for entry in entries {
@@ -250,14 +249,10 @@ impl<'py> Loader<'py, '_> {
                 ScalarType::Bool | ScalarType::Int | ScalarType::Float
             );
             let work = if is_numeric {
-                // Distinct numeric hashes can follow overlapping probe sequences.
-                // Charge for probing every preceding key, plus scanning integer
-                // digits when hashing this key or comparing equal hashes.
-                let matches = hashes.entry(key.hash()?).or_insert(0);
-                let probes = dict.len() - *matches;
-                *matches += 1;
+                // Numeric keys have bounded size, but a lookup can probe every
+                // preceding key even when their hashes differ.
                 numeric_keys += 1;
-                probes.saturating_add(scalar.value.len().saturating_mul(*matches))
+                dict.len() + 1
             } else {
                 // String and None lookups can also probe preceding numeric keys.
                 numeric_keys
@@ -281,6 +276,38 @@ impl<'py> Loader<'py, '_> {
         }
     }
 
+    fn integer(&self, text: &str) -> PyResult<Bound<'py, PyAny>> {
+        let (digits, radix) = schema::integer_parts(text);
+        if digits.len() <= 19
+            && let Ok(small) = i64::from_str_radix(digits, radix)
+        {
+            return Ok(PyInt::new(self.py, small).into_any());
+        }
+
+        // Let Python construct larger integers directly from the validated text.
+        let int = self.py.get_type::<PyInt>();
+        if radix != 10 {
+            return int.call1((digits, radix));
+        }
+
+        // Leading zeros count toward Python's decimal digit limit, even when
+        // the value fits in the YAML integer range.
+        let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+        if !unsigned.starts_with('0') {
+            return int.call1((text,));
+        }
+        let significant = unsigned.trim_start_matches('0');
+        if significant.is_empty() {
+            return Ok(PyInt::new(self.py, 0).into_any());
+        }
+        let magnitude = int.call1((significant,))?;
+        if text.starts_with('-') {
+            magnitude.neg()
+        } else {
+            Ok(magnitude)
+        }
+    }
+
     fn scalar(&self, scalar: &Scalar<'_>) -> PyResult<Bound<'py, PyAny>> {
         let text = scalar.value.as_ref();
         Ok(match scalar.resolved_type {
@@ -289,24 +316,9 @@ impl<'py> Loader<'py, '_> {
                 .to_owned()
                 .into_any(),
             ScalarType::String => PyString::new(self.py, text).into_any(),
-            ScalarType::Int => {
-                // Base zero would reject YAML decimal integers with leading zeros.
-                let (digits, base) = schema::radix_digits(text).unwrap_or((text, 10));
-                // Short integers can be converted without constructing a Python string.
-                // Longer decimals go through int() to preserve Python's digit limit.
-                if digits.len() <= 19
-                    && let Ok(value) = i64::from_str_radix(digits, base)
-                {
-                    return Ok(value.into_pyobject(self.py)?.into_any());
-                }
-                self.py
-                    .get_type::<PyInt>()
-                    .call1((digits, base))
-                    .map_err(|err| self.error(err, scalar.span))?
-            }
+            ScalarType::Int => self.integer(text)?,
             ScalarType::Float => {
-                let value =
-                    schema::float64(text).map_err(|message| self.error(message, scalar.span))?;
+                let value = schema::float64(text).expect("parser checked float range");
                 PyFloat::new(self.py, value).into_any()
             }
         })

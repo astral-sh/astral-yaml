@@ -89,12 +89,18 @@ A `Text(Option<String>)` variant can read `!Text "null"` as
 tell the serializer which enums it buffers on read. Use a struct variant
 such as `Text { value: Option<String> }` to write a tagged mapping.
 
+## Numeric overflow
+
+Numbers outside the [parser’s range](conformance.md#numeric-limits) produce
+`ErrorKind::Syntax` even in ignored fields and fields of type `String`.
+
+A number can also overflow the destination type. For example, the parser
+accepts `256`, but deserializing it as a `u8` fails with `ErrorKind::Serde`.
+
 ## Duplicate mapping keys
 
-The parser rejects [duplicate and out-of-range keys](conformance.md#duplicate-mapping-keys)
-before deserialization. Both errors have kind `ErrorKind::Syntax`. For
-example, `1.0` and `1.0000000000000001` round to the same `f64`, so the
-parser reports a duplicate at the second key.
+The parser reports [duplicate keys](conformance.md#duplicate-mapping-keys)
+as `ErrorKind::Syntax` before deserialization.
 
 The following mapping passes the parser's check because one key is an
 integer and the other is a string.

@@ -76,43 +76,12 @@ fn rejects_repeated_key(source: &str, repeated: &str) {
 #[test_case("[&a [&b [*a, 1], &c [*a, 2], *b, *c], {*b : x, *c : y}]")]
 #[test_case("[{a: 1, b: 2}, {a: 1, b: 2}]\n--- {a: 1, b: 2}")]
 #[test_case(
-    "{340282366920938463463374607431768211455: a, -340282366920938463463374607431768211455: b}"
+    "{340282366920938463463374607431768211455: a, -170141183460469231731687303715884105728: b}"
 )]
 #[test_case("{9007199254740992: a, 9007199254740993: b}")]
 #[test_case("{-.inf: a, .inf: b, 1.0: c, 1.0000000000000002: d}")]
 fn accepts_distinct_keys(source: &str) {
     parse(source).unwrap();
-}
-
-const ABOVE_U128: &str = "340282366920938463463374607431768211456";
-
-#[test_case("", ABOVE_U128, ": value", "integer key out of range"; "block key")]
-#[test_case(
-    "{", "-340282366920938463463374607431768211456", ": value}",
-    "integer key out of range"; "negative magnitude"
-)]
-#[test_case(
-    "{", "0x100000000000000000000000000000000", ": value}",
-    "integer key out of range"; "hexadecimal magnitude"
-)]
-#[test_case("[", "1e9999", ": value]", "float out of range"; "compact flow pair")]
-#[test_case("{[", ABOVE_U128, "]: value}", "integer key out of range"; "sequence item")]
-#[test_case("{{x: ", "1e9999", "}: value}", "float out of range"; "mapping value in a key")]
-#[test_case("[&n ", ABOVE_U128, ", {*n : value}]", "integer key out of range"; "alias target")]
-#[test_case("&a {&b [*a]: ", "1e9999", ", ref: *b}", "float out of range"; "recursive key")]
-#[test_case("{!!float ", "'1e9999'", ": value}", "float out of range"; "tagged scalar")]
-fn numeric_key_limits_point_to_the_scalar(prefix: &str, scalar: &str, suffix: &str, message: &str) {
-    let source = format!("{prefix}{scalar}{suffix}");
-    let error = parse(&source).unwrap_err();
-    assert_eq!(error.message, message);
-    assert_eq!(error.location.span.slice(&source), Some(scalar));
-}
-
-#[test]
-fn numeric_limits_apply_only_to_numbers_in_keys() {
-    let source =
-        format!("integer: {ABOVE_U128}\nfloat: 1e9999\n!!str {ABOVE_U128}: x\n!Port 1e9999: y");
-    parse(&source).unwrap();
 }
 
 #[test]

@@ -86,17 +86,24 @@ def test_implicit_key_limit(
     assert yaml.loads(document.encode()) == data
 
 
+def test_nested_mapping_order() -> None:
+    # The child needs more storage while the parent's last entry is pending.
+    child = {i: i + 1 for i in range(10)}
+    policy = yaml.SerializationPolicy(collection_style="flow")
+    assert yaml.dumps({"first": child, "last": child}, policy=policy) == snapshot("""\
+{first: &id1 {0: 1, 1: 2, 2: 3, 3: 4, 4: 5, 5: 6, 6: 7, 7: 8, 8: 9, 9: 10}, last: *id1}
+""")
+
+
 def test_distinct_nan_keys() -> None:
     with pytest.raises(yaml.YAMLError, match="duplicate mapping key"):
         yaml.dumps({float("nan"): 1, float("nan"): 2})
 
 
-@pytest.mark.parametrize("sign", [1, -1])
-def test_integer_key_magnitude_limit(sign: int) -> None:
-    data = {sign * (2**128 - 1): sign * 2**256}
-    assert yaml.loads(yaml.dumps(data)) == data
-    with pytest.raises(yaml.YAMLError, match="integer key out of range"):
-        yaml.dumps({sign * 2**128: 0})
+@pytest.mark.parametrize("data", [{2**128: 0}, {"n": -(2**127) - 1}])
+def test_integer_out_of_range(data: object) -> None:
+    with pytest.raises(yaml.YAMLError, match="integer out of range"):
+        yaml.dumps(data)
 
 
 def test_collection_key() -> None:

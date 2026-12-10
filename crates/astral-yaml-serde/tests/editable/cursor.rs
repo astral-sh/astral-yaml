@@ -78,6 +78,7 @@ fn fluent_configuration_edits_keep_order_comments_and_unknown_fields() {
 }
 
 #[test_case(&json!("false"), r#""false""#; "string")]
+#[test_case(&json!("1e10000"), r#""1e10000""#; "out-of-range float spelling")]
 #[test_case(&json!(false), "false"; "boolean")]
 #[test_case(&json!(["a", "b"]), "- \"a\"\n- \"b\""; "sequence")]
 #[test_case(&json!({"a": 1}), "a: 1"; "mapping")]

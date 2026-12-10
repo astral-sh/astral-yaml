@@ -27,15 +27,9 @@ configs = yaml.loads_all("---\nmode: on\n---\nports: [80, 443]\n")
 assert configs == [{"mode": "on"}, {"ports": [80, 443]}]
 ```
 
-Mapping keys must be scalars and must stay unique when converted to Python.
-For example, `{true: first, 1: second}` raises `yaml.YAMLError` because
-`True == 1` in Python.
-
-Both the loader and the dumper reject integer keys with an absolute value
-greater than `2**128 - 1`, even in a single-entry mapping. You can still
-read and write larger integers as values, subject to Python's digit limit.
-The loader compares floating-point keys at double precision and treats
-all NaN keys as equal.
+The loader accepts only scalar keys. [Distinct YAML keys] must also be
+distinct in Python. For example, `{true: first, 1: second}` raises
+`yaml.YAMLError` because `True == 1` in Python.
 
 ## Writing YAML
 
@@ -70,8 +64,9 @@ share a list when you read them back. Aliases also preserve cycles.
 
 ## Errors
 
-- **YAML errors.** Invalid YAML, unsupported tags, and resource limits
-  (including Python's digit limit for decimal integers) raise `yaml.YAMLError`.
+- **YAML errors.** The loader and dumper raise `yaml.YAMLError` for invalid
+  YAML, unsupported tags, and inputs that exceed [numeric limits] or
+  resource limits.
   Parse errors report byte offsets in the original encoding for binary input
   and in UTF-8 for text.
 - **Unsupported Python values.** The dumper accepts `None` and exact instances
@@ -79,3 +74,6 @@ share a list when you read them back. Aliases also preserve cycles.
   raise `TypeError`.
 - **I/O errors.** Exceptions from the file's `read` or `write` method
   propagate to the caller.
+
+[Distinct YAML keys]: https://github.com/astral-sh/astral-yaml/blob/main/docs/conformance.md#duplicate-mapping-keys
+[numeric limits]: https://github.com/astral-sh/astral-yaml/blob/main/docs/conformance.md#numeric-limits

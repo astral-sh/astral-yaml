@@ -3,7 +3,7 @@ use test_case::test_case;
 mod support;
 
 use astral_yaml_dev::diagnostic_snapshot;
-use astral_yaml_serde::{Error, Tagged, Value, from_str, to_string};
+use astral_yaml_serde::{Error, ErrorKind, Tagged, Value, from_str, to_string};
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::ser::{self, SerializeMap, SerializeSeq};
 use serde::{Deserialize, Serialize};
@@ -38,12 +38,10 @@ fn every_integer_width_checks_its_boundaries() {
 #[test]
 fn numeric_and_type_errors_are_located() {
     from_str::<()>("!!null null").unwrap();
-    assert_eq!(from_str::<f64>("0o10").unwrap().to_bits(), 8.0f64.to_bits());
 
     // The core schema recognizes hexadecimal integers and decimal floats.
     // https://yaml.org/spec/1.2.2/#1032-tag-resolution
-    let overflowing_integer = format!("0x{}", "f".repeat(257));
-    let errors = ["text", "[]", "!!float 0xff", &overflowing_integer].map(|source| {
+    let errors = ["text", "[]", "!!float 0xff", "!!float '1e999'"].map(|source| {
         let error = from_str::<f64>(source).unwrap_err();
         diagnostic_snapshot(source, error)
     });
@@ -61,26 +59,27 @@ fn numeric_and_type_errors_are_located() {
       |         ^^^^ scalar does not match its tag
 
       |
-    1 | 0xffffffffffffffffffffffffffffffffffff...ffffffffffffffffffffffffffffffffffffff
-      | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^...^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ $: float out of range
+    1 | !!float '1e999'
+      |         ^^^^^^^ float out of range
     ");
-
-    let source = "{340282366920938463463374607431768211456: null}";
-    let error = from_str::<de::IgnoredAny>(source).unwrap_err();
-    assert_eq!(error.message, "integer key out of range");
 
     assert!(from_str::<Vec<u8>>("1").is_err());
     assert!(from_str::<BTreeMap<String, u8>>("1").is_err());
+    assert!(from_str::<f32>("'1.0'").is_err());
+}
 
-    for value in [0.0f32, -0.0, 42.0, f32::INFINITY, f32::NEG_INFINITY] {
-        assert_eq!(
-            from_str::<f32>(&to_string(&value).unwrap())
-                .unwrap()
-                .to_bits(),
-            value.to_bits()
-        );
-    }
+#[test_case(0.0)]
+#[test_case(-0.0)]
+#[test_case(42.0)]
+#[test_case(f32::INFINITY)]
+#[test_case(f32::NEG_INFINITY)]
+fn float32_round_trip(value: f32) {
+    let source = to_string(&value).unwrap();
+    assert_eq!(from_str::<f32>(&source).unwrap().to_bits(), value.to_bits());
+}
 
+#[test]
+fn float32_nan_round_trip() {
     assert!(
         from_str::<f32>(&to_string(&f32::NAN).unwrap())
             .unwrap()
@@ -176,22 +175,19 @@ struct Known {
     known: u8,
 }
 
-// The YAML numeric tags cover values outside the native destination ranges.
-// https://yaml.org/spec/1.2.2/#10213-integer
-// https://yaml.org/spec/1.2.2/#10214-floating-point
-#[test_case("340282366920938463463374607431768211456"; "unsigned integer")]
-#[test_case("-170141183460469231731687303715884105729"; "signed integer")]
-#[test_case("1e309"; "float")]
-#[test_case("!!int '0x100000000000000000000000000000000'"; "tagged radix integer")]
-#[test_case("[&n !!float '-1e309', *n]"; "alias to tagged float")]
-fn ignored_fields_accept_numbers_outside_native_ranges(extra: &str) {
+#[test_case("0x100000000000000000000000000000000"; "plain integer value")]
+#[test_case("{[1e309]: a}"; "float in a mapping key")]
+fn ignored_fields_reject_numbers_outside_parser_limits(extra: &str) {
     let source = format!("known: 1\nextra: {extra}\n");
-    assert_eq!(from_str::<Known>(&source).unwrap(), Known { known: 1 });
+    let error = from_str::<Known>(&source).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Syntax);
+    assert_eq!(error.path, None);
 
     #[cfg(feature = "editable")]
     {
-        let document = astral_yaml_serde::EditableYaml::parse(&source).unwrap();
-        assert_eq!(document.source(), source);
+        let editable_error = astral_yaml_serde::EditableYaml::parse(&source).unwrap_err();
+        assert_eq!(editable_error.kind, error.kind);
+        assert_eq!(editable_error.location, error.location);
     }
 }
 

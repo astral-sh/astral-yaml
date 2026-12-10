@@ -210,6 +210,20 @@ fn typed_parse_rejects_invalid_documents(source: &str) {
 }
 
 #[test]
+fn an_out_of_range_tagged_integer_leaves_the_document_unchanged() {
+    let source = "a: 1\n";
+    let mut document = Editable::<Unvisited>::parse(source).unwrap();
+    let replacement = Tagged {
+        tag: "tag:yaml.org,2002:int".into(),
+        value: "-170141183460469231731687303715884105729",
+    };
+    let error = document.set_at(["a"], replacement).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Serde);
+    assert_eq!(error.message, "integer out of range");
+    assert_eq!(document.source(), source);
+}
+
+#[test]
 fn tags_and_nulls_use_the_existing_deserialization_policy() {
     // The shorthand and verbatim spellings identify explicit node tags.
     // https://yaml.org/spec/1.2.2/#691-node-tags

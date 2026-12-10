@@ -66,6 +66,9 @@ pub struct DeserializationPolicy<'budget> {
 /// floating-point destinations. Strings, characters, scalar bytes, and enum names
 /// accept untagged scalar text, but require a string tag when explicitly tagged.
 ///
+/// The [parser](astral_yaml::parse) checks numeric limits even for fields
+/// that `T` ignores or deserializes as strings.
+///
 /// # Errors
 /// Returns an error if `source` is invalid YAML, contains more than one
 /// document, cannot be deserialized as `T`, or exceeds a resource limit.
@@ -500,24 +503,7 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
             return visitor.visit_f64(resolved.float64()?);
         }
 
-        let (value, radix, span) = resolved.integer_parts()?;
-        if value.starts_with('-') {
-            let n = i128::from_str_radix(value, radix)
-                .map_err(|_| Error::at("integer out of range", span))?;
-            if let Ok(n) = i64::try_from(n) {
-                visitor.visit_i64(n)
-            } else {
-                visitor.visit_i128(n)
-            }
-        } else {
-            let n = u128::from_str_radix(value, radix)
-                .map_err(|_| Error::at("integer out of range", span))?;
-            if let Ok(n) = u64::try_from(n) {
-                visitor.visit_u64(n)
-            } else {
-                visitor.visit_u128(n)
-            }
-        }
+        super::visit_integer(resolved.parsed_integer()?, visitor)
     }
 
     fn visit_any<const CAPTURE_TAGS: bool, V: Visitor<'de>>(

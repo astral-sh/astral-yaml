@@ -17,6 +17,20 @@ scalars `yes`, `no`, `on`, `off`, and timestamps such as `2001-01-01` resolve as
 YAML 1.2 does not include [merge keys](https://yaml.org/type/merge.html), so
 `<<` is an ordinary string key.
 
+### Numeric limits
+
+The parser checks both keys and values, even if the application skips them.
+
+- [Integers](https://yaml.org/spec/1.2.2/#10213-integer) must fit in an
+  `i128` or `u128` (−2¹²⁷ through 2¹²⁸ − 1).
+- [Floats](https://yaml.org/spec/1.2.2/#10214-floating-point) may round to
+  zero but must not overflow double precision (`f64`). Explicit infinities
+  and NaN (`.inf`, `-.inf`, `.nan`) are valid.
+
+The scalar’s resolved type determines which limit applies. For example,
+`1e9999` and `!!float "1e9999"` overflow. To keep the text as a string,
+write `"1e9999"` or `!!str 1e9999`.
+
 ### Duplicate mapping keys
 
 The parser compares keys by [tag and content](https://yaml.org/spec/1.2.2/#3213-node-comparison)
@@ -24,15 +38,10 @@ and reports a duplicate at the second occurrence. For example, `1`, `01`, and
 `0x1` are the same integer key. The float `1.0` and the string `"1"` are
 distinct from that integer and from each other.
 
-The parser compares integer keys by sign and magnitude and rejects magnitudes
-above `u128::MAX`. It compares floating-point keys as `f64` and rejects finite
-numbers that overflow that type. For example, `1.0` and `1.0000000000000001`
-round to the same key. Positive and negative zero compare equal within each
-numeric type. All spellings of NaN compare equal.
-
-These limits apply even to the only key in a mapping and to numbers anywhere
-inside a collection used as a key. For other values, the parser preserves
-the scalar text and leaves numeric limits to the application.
+The parser compares integers exactly and floating-point keys as `f64`.
+For example, `1.0` and `1.0000000000000001` round to the same key.
+Positive and negative zero compare equal within each numeric type.
+All spellings of NaN compare equal.
 
 Scalar keys with application tags compare by tag and decoded text.
 For example, `!Port 80` and `!Port 080` are distinct keys.

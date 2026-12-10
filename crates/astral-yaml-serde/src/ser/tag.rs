@@ -1,6 +1,6 @@
 use crate::Error;
 use astral_yaml::emit::{FlowWrite, TagStyle};
-use astral_yaml::schema::{self, CoreType, ScalarType};
+use astral_yaml::schema::{self, CoreType, ScalarError, ScalarType};
 use serde::{Serialize, ser};
 use std::fmt;
 
@@ -17,7 +17,13 @@ impl Constraint {
     #[cold]
     pub(super) fn check_scalar(self, value: &str) -> Result<(), Error> {
         match self {
-            Self::Core(kind) if !kind.matches_scalar(value) => Err(Error::new(MISMATCH)),
+            Self::Core(kind) => match kind.resolve_scalar(value) {
+                Ok(_) => Ok(()),
+                Err(ScalarError::OutOfRange(message)) => Err(Error::new(message)),
+                Err(ScalarError::WrongKind | ScalarError::WrongSpelling) => {
+                    Err(Error::new(MISMATCH))
+                }
+            },
             Self::NonNull if schema::classify(value) == ScalarType::Null => Err(Error::new(
                 "Some payload would resolve to null under its YAML tag",
             )),

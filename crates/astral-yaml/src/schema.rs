@@ -9,12 +9,103 @@ pub enum ScalarType {
     Null,
     /// A core-schema spelling of `true` or `false`.
     Bool,
-    /// A decimal, octal, or hexadecimal integer of any magnitude.
+    /// A decimal, octal, or hexadecimal integer.
     Int,
     /// A floating-point spelling, including infinity and NaN.
     Float,
     /// Text that does not match another core-schema type.
     String,
+}
+
+impl ScalarType {
+    #[inline]
+    fn check_range(self, text: &str) -> Result<Self, ScalarError> {
+        match self {
+            // Even in hexadecimal, 32 digits fit in a u128. Negative integers
+            // are decimal, so they also fit in an i128 at this length.
+            Self::Int if text.len() > 32 && !integer_in_range(text) => {
+                return Err(ScalarError::OutOfRange("integer out of range"));
+            }
+            Self::Float if float_may_overflow(text) => {
+                float64(text).map_err(ScalarError::OutOfRange)?;
+            }
+            _ => {}
+        }
+        Ok(self)
+    }
+}
+
+// Compare the digits directly so resolution doesn't have to build a wide
+// integer that the caller may never need. The spelling is already known.
+#[cold]
+fn integer_in_range(text: &str) -> bool {
+    const I128_MIN_MAGNITUDE: &str = "170141183460469231731687303715884105728";
+    const U128_MAX: &str = "340282366920938463463374607431768211455";
+
+    if let Some((digits, radix)) = radix_digits(text) {
+        let digits = digits.trim_start_matches('0');
+        if radix == 16 {
+            return digits.len() <= 32;
+        }
+        // 42 octal digits take 126 bits, leaving two for the leading digit.
+        return digits.len() < 43 || (digits.len() == 43 && digits.as_bytes()[0] <= b'3');
+    }
+
+    let (digits, limit) = if let Some(digits) = text.strip_prefix('-') {
+        (digits, I128_MIN_MAGNITUDE)
+    } else {
+        (text.strip_prefix('+').unwrap_or(text), U128_MAX)
+    };
+    if digits.len() < limit.len() {
+        return true;
+    }
+
+    // Only leading zeros can precede a full-width magnitude.
+    let (padding, magnitude) = digits.split_at(digits.len() - limit.len());
+    padding.bytes().all(|byte| byte == b'0') && magnitude <= limit
+}
+
+// Even 308 nines fit in an f64. Count each mantissa byte as a digit and
+// allow a positive exponent to add that many more. Always use the real
+// conversion for long inputs, even when the exponent is negative.
+#[inline(never)]
+fn float_may_overflow(text: &str) -> bool {
+    const MAX_DIGITS: usize = f64::MAX_10_EXP as usize;
+    if text.len() > MAX_DIGITS {
+        return true;
+    }
+    let Some((mantissa, exponent)) = text.split_once(['e', 'E']) else {
+        return false;
+    };
+    !exponent.starts_with('-')
+        && exponent.parse::<usize>().unwrap_or(usize::MAX) > MAX_DIGITS - mantissa.len()
+}
+
+/// A core-schema integer.
+///
+/// [`integer`] preserves the sign of zero for conversion to floating point.
+/// The parser treats `-0` and `0` as the same mapping key.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Integer {
+    /// Returned by [`integer`] for spellings with a leading minus sign, including `-0`.
+    Signed(i128),
+    /// Returned by [`integer`] for all other spellings.
+    Unsigned(u128),
+}
+
+/// Convert text classified as [`ScalarType::Int`] to an [`Integer`].
+///
+/// # Errors
+/// Returns an error if the integer is out of range.
+#[inline]
+pub fn integer(value: &str) -> Result<Integer, &'static str> {
+    let number = if value.starts_with('-') {
+        value.parse().map(Integer::Signed)
+    } else {
+        let (digits, radix) = integer_parts(value);
+        u128::from_str_radix(digits, radix).map(Integer::Unsigned)
+    };
+    number.map_err(|_| "integer out of range")
 }
 
 /// A node type defined by the YAML 1.2 core schema.
@@ -38,18 +129,32 @@ impl CoreType {
         )
     }
 
-    /// Returns whether the decoded scalar text can be presented with this explicit tag.
+    /// Whether a scalar with this tag can represent the given text.
     #[must_use]
     pub fn matches_scalar(self, value: &str) -> bool {
-        match self {
-            Self::Scalar(ScalarType::String) => true,
-            Self::Scalar(ScalarType::Float) => {
+        self.resolve_scalar(value).is_ok()
+    }
+
+    /// Resolve decoded text under an explicit core tag.
+    ///
+    /// # Errors
+    /// Rejects collection tags, mismatched spellings, and numeric overflow.
+    pub fn resolve_scalar(self, value: &str) -> Result<ScalarType, ScalarError> {
+        let Self::Scalar(kind) = self else {
+            return Err(ScalarError::WrongKind);
+        };
+        let matches = match kind {
+            ScalarType::String => true,
+            ScalarType::Float => {
                 matches!(classify(value), ScalarType::Float | ScalarType::Int)
                     && radix_digits(value).is_none()
             }
-            Self::Scalar(kind) => classify(value) == kind,
-            Self::Sequence | Self::Mapping => false,
+            _ => classify(value) == kind,
+        };
+        if !matches {
+            return Err(ScalarError::WrongSpelling);
         }
+        kind.check_range(value)
     }
 
     /// Looks up an expanded core tag, such as `tag:yaml.org,2002:str`.
@@ -80,19 +185,30 @@ pub fn is_core_tag(tag: &str) -> bool {
 /// The non-specific `!` tag and application tags preserve the text as a string.
 ///
 /// # Errors
-/// Returns an error if an explicit core tag expects a collection or the scalar
-/// text does not match the declared type.
+/// Returns an error if the scalar does not match its explicit tag or if
+/// the resolved number is out of range.
 pub fn resolve_scalar(
     value: &str,
     style: ScalarStyle,
     tag: Option<&str>,
 ) -> Result<ScalarType, &'static str> {
-    let declared = match tag {
-        Some(tag) => CoreType::from_tag(tag),
-        None if style == ScalarStyle::Plain => return Ok(classify(value)),
-        None => None,
-    };
-    resolve_explicit_scalar(value, declared)
+    resolve(value, style, tag).map_err(ScalarError::message)
+}
+
+#[inline]
+pub(crate) fn resolve(
+    value: &str,
+    style: ScalarStyle,
+    tag: Option<&str>,
+) -> Result<ScalarType, ScalarError> {
+    match tag {
+        Some(tag) => match CoreType::from_tag(tag) {
+            Some(core) => core.resolve_scalar(value),
+            None => Ok(ScalarType::String),
+        },
+        None if style == ScalarStyle::Plain => classify(value).check_range(value),
+        None => Ok(ScalarType::String),
+    }
 }
 
 pub(crate) const TAG_KIND_MISMATCH: &str = "tag does not match node kind";
@@ -100,19 +216,30 @@ pub(crate) const TAG_KIND_MISMATCH: &str = "tag does not match node kind";
 #[doc(hidden)]
 pub const DUPLICATE_TAG: &str = "a YAML node cannot have multiple tags";
 
-pub(crate) fn resolve_explicit_scalar(
-    value: &str,
-    declared: Option<CoreType>,
-) -> Result<ScalarType, &'static str> {
-    match declared {
-        None => Ok(ScalarType::String),
-        Some(core @ CoreType::Scalar(kind)) if core.matches_scalar(value) => Ok(kind),
-        Some(CoreType::Scalar(_)) => Err("scalar does not match its tag"),
-        Some(CoreType::Sequence | CoreType::Mapping) => Err(TAG_KIND_MISMATCH),
+/// Why a scalar could not be resolved.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScalarError {
+    /// The tag requires a sequence or mapping.
+    WrongKind,
+    /// The text does not match the declared type.
+    WrongSpelling,
+    /// The spelling is valid but the number is outside the supported range.
+    OutOfRange(&'static str),
+}
+
+impl ScalarError {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::WrongKind => TAG_KIND_MISMATCH,
+            Self::WrongSpelling => "scalar does not match its tag",
+            Self::OutOfRange(message) => message,
+        }
     }
 }
 
-/// Classifies a plain, untagged scalar without imposing machine numeric limits.
+/// Classifies a plain, untagged scalar by spelling alone.
+///
+/// Use [`resolve_scalar`] to check numeric ranges as well.
 #[must_use]
 #[inline]
 pub fn classify(value: &str) -> ScalarType {
@@ -132,6 +259,14 @@ pub fn classify(value: &str) -> ScalarType {
         Some(b'+' | b'-' | b'.' | b'0'..=b'9') => classify_number(value),
         _ => ScalarType::String,
     }
+}
+
+/// Return the digits and base for conversion with `from_str_radix`.
+/// Decimal integers retain their sign and any leading zeros.
+#[must_use]
+#[inline]
+pub fn integer_parts(value: &str) -> (&str, u32) {
+    radix_digits(value).unwrap_or((value, 10))
 }
 
 /// Split the digits and base of an integer with a YAML radix prefix.
@@ -174,47 +309,64 @@ pub fn float64(value: &str) -> Result<f64, &'static str> {
 }
 
 fn classify_number(value: &str) -> ScalarType {
-    if special_float(value).is_some() {
-        return ScalarType::Float;
+    if let Some((digits, radix)) = radix_digits(value) {
+        return if !digits.is_empty() && digits.bytes().all(|byte| char::from(byte).is_digit(radix))
+        {
+            ScalarType::Int
+        } else {
+            ScalarType::String
+        };
     }
 
-    let unsigned = value.strip_prefix(['+', '-']).unwrap_or(value);
+    // Scan each run of decimal digits once. A dot or exponent after the
+    // integer part can still make this a float.
+    let unsigned = value.strip_prefix(['+', '-']).unwrap_or(value).as_bytes();
+    let whole = decimal_digits(unsigned);
+    let mut rest = &unsigned[whole..];
+    if rest.is_empty() {
+        return if whole == 0 {
+            ScalarType::String
+        } else {
+            ScalarType::Int
+        };
+    }
 
-    // After an optional sign, numeric scalars begin with a digit or a dot.
-    // Other prefixes need no further numeric checks.
-    if !matches!(unsigned.as_bytes().first(), Some(b'0'..=b'9' | b'.')) {
+    if let Some(fraction) = rest.strip_prefix(b".") {
+        let digits = decimal_digits(fraction);
+        if whole == 0 && digits == 0 {
+            return if special_float(value).is_some() {
+                ScalarType::Float
+            } else {
+                ScalarType::String
+            };
+        }
+        rest = &fraction[digits..];
+    } else if whole == 0 {
         return ScalarType::String;
     }
 
-    if digits(unsigned, 10) || radix_digits(value).is_some_and(|(s, radix)| digits(s, radix)) {
-        return ScalarType::Int;
-    }
-
-    let (mantissa, exponent) = unsigned.find(['e', 'E']).map_or((unsigned, None), |i| {
-        (&unsigned[..i], Some(&unsigned[i + 1..]))
-    });
-    if exponent.is_some_and(|s| !digits(s.strip_prefix(['+', '-']).unwrap_or(s), 10)) {
-        return ScalarType::String;
-    }
-
-    let valid = mantissa.find('.').map_or_else(
-        || digits(mantissa, 10),
-        |i| {
-            let (before, after) = (&mantissa[..i], &mantissa[i + 1..]);
-            (before.is_empty() || digits(before, 10))
-                && (after.is_empty() || digits(after, 10))
-                && !(before.is_empty() && after.is_empty())
-        },
-    );
-    if valid {
-        ScalarType::Float
-    } else {
-        ScalarType::String
+    match rest {
+        [] => ScalarType::Float,
+        [b'e' | b'E', exponent @ ..] => {
+            let digits = match exponent {
+                [b'+' | b'-', digits @ ..] => digits,
+                _ => exponent,
+            };
+            if !digits.is_empty() && digits.iter().all(u8::is_ascii_digit) {
+                ScalarType::Float
+            } else {
+                ScalarType::String
+            }
+        }
+        _ => ScalarType::String,
     }
 }
 
-fn digits(value: &str, radix: u32) -> bool {
-    !value.is_empty() && value.chars().all(|c| c.is_ascii() && c.is_digit(radix))
+fn decimal_digits(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count()
 }
 
 #[cfg(test)]
@@ -238,6 +390,7 @@ mod tests {
                     "+1",
                     "012",
                     "0xFF",
+                    "0x1e2",
                     "0o77",
                     "99999999999999999999999",
                 ],
@@ -266,6 +419,8 @@ mod tests {
                     "0o8",
                     "0x",
                     ".",
+                    "+e1",
+                    ".e1",
                     "1e",
                     "1e+",
                     "1e1e2",

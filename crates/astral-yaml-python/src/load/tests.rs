@@ -31,9 +31,10 @@ fn text_reader_byte_limit(limit: usize, accepted: bool) {
 }
 
 // Python hashes -1 and -2 identically, including when the key is an alias.
-#[test_case("[&n -1, {-2: a, *n : b}]", 6; "equal hashes with an alias")]
+#[test_case("[&n -1, {-2: a, *n : b}]", 3; "equal hashes with an alias")]
 // These small integers have distinct hashes with the same low bits.
-#[test_case("{1: a, 9: b, 17: c}", 7; "distinct hashes")]
+#[test_case("{1: a, 9: b, 17: c}", 6; "distinct hashes")]
+#[test_case("{0001: a, 0009: b, 0017: c}", 6; "leading zeros do not increase probe costs")]
 #[test_case("{a: a, 1: b, z: c}", 3; "mixed key types")]
 #[test_case("{a: a, b: b, null: c}", 0; "map without numeric keys")]
 #[test_case("[{1: a}, {2: b}]", 2; "shared across mappings")]
