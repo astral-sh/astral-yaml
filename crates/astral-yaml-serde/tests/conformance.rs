@@ -1,6 +1,6 @@
 use std::fs;
-use std::path::PathBuf;
 
+use astral_yaml_dev::fixtures;
 use serde_json::Value;
 
 // JSON cannot represent YAML's non-core tags. The deserializer rejects them.
@@ -9,34 +9,12 @@ const CASES_WITH_NON_CORE_TAGS: &[&str] = &[
     "P76L", "UGM3", "Z67P", "Z9M4",
 ];
 
-fn corpus_paths() -> Vec<PathBuf> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/yaml-test-suite");
-    let mut directories = vec![root];
-    let mut inputs = Vec::new();
-
-    while let Some(directory) = directories.pop() {
-        for entry in fs::read_dir(directory).unwrap() {
-            let path = entry.unwrap().path();
-
-            if path.is_dir() {
-                directories.push(path);
-            } else if path.file_name().is_some_and(|name| name == "in.yaml") {
-                inputs.push(path);
-            }
-        }
-    }
-
-    inputs.sort();
-    assert_eq!(inputs.len(), 402);
-    inputs
-}
-
 #[test]
 fn yaml_test_suite_json_values() {
     let mut count = 0;
     let mut rejected = Vec::new();
 
-    for path in corpus_paths() {
+    for path in fixtures::yaml_test_suite() {
         let directory = path.parent().unwrap();
         let json_path = directory.join("in.json");
 
@@ -86,11 +64,11 @@ fn yaml_test_suite_json_values() {
 fn yaml_test_suite_values_round_trip() {
     use astral_yaml_serde::Value;
 
-    for path in corpus_paths() {
+    for path in fixtures::yaml_test_suite() {
         let directory = path.parent().unwrap();
         // The parser also rejects the duplicate keys in these event fixtures.
         let case = directory.file_name().unwrap().to_str().unwrap();
-        if directory.join("error").exists() || matches!(case, "2JQS" | "X38W") {
+        if directory.join("error").exists() || fixtures::DUPLICATE_KEYS.contains(&case) {
             continue;
         }
 

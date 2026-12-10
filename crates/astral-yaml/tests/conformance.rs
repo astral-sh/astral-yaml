@@ -1,43 +1,30 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use astral_yaml_dev::{events, validate_spans};
-
-fn corpus_paths() -> Vec<PathBuf> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/yaml-test-suite");
-    let mut directories = vec![root];
-    let mut inputs = Vec::new();
-
-    while let Some(directory) = directories.pop() {
-        for entry in fs::read_dir(directory).unwrap() {
-            let path = entry.unwrap().path();
-
-            if path.is_dir() {
-                directories.push(path);
-            } else if path.file_name().is_some_and(|name| name == "in.yaml") {
-                inputs.push(path);
-            }
-        }
-    }
-
-    inputs.sort();
-    assert_eq!(inputs.len(), 402);
-
-    inputs
-}
+use astral_yaml_dev::{events, fixtures, validate_spans};
+use test_case::test_case;
 
 // The upstream corpus supplies the expected events and rejections.
 // https://github.com/yaml/yaml-test-suite/tree/6ad3d2c62885d82fc349026c136ef560838fdf3d
 // https://yaml.org/spec/1.2.2/#rule-l-yaml-stream
-#[test]
-fn official_yaml_test_suite() {
+// https://yaml.org/spec/1.2.2/#54-line-break-characters
+#[test_case(None, false; "original")]
+#[test_case(Some("\r"), false; "carriage returns")]
+#[test_case(Some("\r\n"), true; "byte order mark and CRLF")]
+fn official_yaml_test_suite(line_break: Option<&str>, bom: bool) {
     let mut valid = 0;
     let mut invalid = 0;
     let mut duplicate_keys = Vec::new();
 
-    for path in corpus_paths() {
+    for path in fixtures::yaml_test_suite() {
         let directory = path.parent().unwrap();
-        let source = fs::read_to_string(&path).unwrap();
+        let mut source = fs::read_to_string(&path).unwrap();
+        if let Some(line_break) = line_break {
+            source = fixtures::with_line_breaks(&source, line_break);
+        }
+        if bom && !source.starts_with('\u{feff}') {
+            source.insert(0, '\u{feff}');
+        }
 
         if directory.join("error").exists() {
             let error = astral_yaml::parse(&source)
@@ -69,8 +56,7 @@ fn official_yaml_test_suite() {
     }
 
     assert_eq!((valid, invalid), (306, 94));
-    // 2JQS repeats an empty key and X38W aliases its first sequence key.
-    assert_eq!(duplicate_keys, ["2JQS", "X38W"]);
+    assert_eq!(duplicate_keys, fixtures::DUPLICATE_KEYS);
 }
 
 // The plain-scalar regressions exercise colons and flow collection indicators.
@@ -96,7 +82,7 @@ fn fuzz_regressions() {
 
 #[test]
 fn every_corpus_prefix_has_valid_spans() {
-    for path in corpus_paths() {
+    for path in fixtures::yaml_test_suite() {
         let source = fs::read_to_string(&path).unwrap();
 
         for end in source
