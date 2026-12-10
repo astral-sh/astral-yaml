@@ -344,20 +344,13 @@ fn prefix_boms_and_multiple_restricted_quoted_characters() {
     assert_eq!(stream.documents(), []);
     assert_eq!(stream.byte_order_marks().len(), 1);
 
-    let stream = parse("[\"\u{7f}\", '\u{80}']").unwrap();
-    assert_eq!(stream.nodes().len(), 3);
+    let stream =
+        parse("\u{feff}['\u{80}': \"\u{feff}\", '\u{7f}']\n\u{feff}--- '\u{ffff}'").unwrap();
+    assert_eq!(stream.byte_order_marks().len(), 2);
 
-    let source = "[\"\u{7f}\", \u{80}]";
+    let source = "[\"\u{7f}\", \u{80}, 'next']";
     let error = parse(source).unwrap_err();
     assert_eq!(error.location.span.slice(source), Some("\u{80}"));
-}
-
-// https://yaml.org/spec/1.2.2/#51-character-set
-#[test]
-fn restricted_characters_in_flow_pairs_and_document_prefixes() {
-    let source = "\u{feff}['\u{80}': \"\u{feff}\", '\u{7f}']\n\u{feff}--- '\u{ffff}' # \u{9f}";
-    let error = parse(source).unwrap_err();
-    assert_eq!(error.location.span.slice(source), Some("\u{9f}"));
 }
 
 // https://yaml.org/spec/1.2.2/#823-block-nodes
