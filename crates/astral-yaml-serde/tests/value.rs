@@ -299,3 +299,30 @@ fn value_conversion_uses_the_stored_type() {
     insta::assert_snapshot!(f32::deserialize(&string).unwrap_err(), @"expected a number");
     insta::assert_snapshot!(f64::deserialize(&string).unwrap_err(), @"expected a number");
 }
+
+// https://yaml.org/spec/1.2.2/#3213-node-comparison
+#[test_case(32)]
+#[test_case(33)]
+#[test_case(1000)]
+fn reordered_mappings_compare_entry_counts(length: u32) {
+    let left = Value::Mapping(
+        (0..length)
+            .map(|i| (Value::Integer(i.into()), Value::Null))
+            .collect(),
+    );
+    let mut right = left.clone();
+    assert_eq!(left, right);
+
+    right.as_mapping_mut().unwrap().last_mut().unwrap().1 = Value::Bool(true);
+    assert_ne!(left, right);
+
+    let entries = right.as_mapping_mut().unwrap();
+    entries.last_mut().unwrap().1 = Value::Null;
+    entries.reverse();
+    assert_eq!(left, right);
+
+    let entries = right.as_mapping_mut().unwrap();
+    entries[1] = entries[0].clone();
+    assert_ne!(left, right);
+    assert_ne!(right, left);
+}
