@@ -35,6 +35,28 @@ fn string_fields_do_not_match_application_tagged_keys(source: &str, name: &str) 
     assert_eq!(document.source(), source);
 }
 
+// https://yaml.org/spec/1.2.2/#733-plain-style
+#[test_case("a : value", "key:" => r#""key:" : value"#; "padded key")]
+#[test_case("a : value", "---" => r#""---" : value"#; "document marker")]
+#[test_case("{a}", "?" => r#"{"?"}"#; "omitted flow value")]
+#[test_case("{a : value}", ":" => r#"{":" : value}"#; "padded flow key")]
+fn key_edits_account_for_the_text_after_the_key(source: &str, key: &str) -> String {
+    let mut doc = EditableYaml::parse(source).unwrap();
+    doc.edit(|root| root.into_mapping()?.key_at(0)?.set(key))
+        .unwrap();
+    doc.into_yaml()
+}
+
+// https://yaml.org/spec/1.2.2/#822-block-mappings
+#[test]
+fn quotes_required_by_padding_count_toward_the_implicit_key_limit() {
+    let source = format!("a{}: value", " ".repeat(1023));
+    let mut doc = EditableYaml::parse(&source).unwrap();
+    doc.edit(|root| root.into_mapping()?.key_at(0)?.set(":"))
+        .unwrap();
+    insta::assert_snapshot!(doc.source(), @":: value");
+}
+
 #[derive(Debug, Deserialize)]
 struct Config {
     timeout: u8,

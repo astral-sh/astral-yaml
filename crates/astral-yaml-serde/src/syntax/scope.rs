@@ -392,7 +392,10 @@ impl<'plan> Scopes<'plan> {
         }
         let indent = self.indent(id, line, start);
         Start::Node(match slot.role {
-            Role::Key { length_limited, .. } if length_limited || slot.flow => {
+            // A plain key can end in ':' only when another non-space
+            // character immediately follows it. Padded keys and flow keys
+            // with omitted values must stand on their own.
+            Role::Key { .. } if self.original.text[slot.body.end()..].starts_with(':') => {
                 Context::key(indent, slot.flow)
             }
             Role::Document => Context::value(indent, slot.flow, 0),

@@ -937,8 +937,13 @@ pub(super) fn key_form<Location>(
     let position = if flow {
         ScalarPosition::Flow
     } else if *style == ScalarStyle::Plain && !value.contains('\n') {
-        // The following separator can make a final ':' plain content.
-        ScalarPosition::BlockKey
+        // Count any quotes needed before retained whitespace. In column
+        // zero the whitespace can also turn a key into a document marker.
+        if implicit_key_padding.is_some_and(|padding| padding > 0) {
+            ScalarPosition::Document
+        } else {
+            ScalarPosition::BlockKey
+        }
     } else {
         ScalarPosition::Block
     };
