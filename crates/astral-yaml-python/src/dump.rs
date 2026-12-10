@@ -403,7 +403,9 @@ impl<'py, const FLOW: bool> Dumper<'py, FLOW> {
             // Serializing a child can run Python finalizers that mutate the original dictionary.
             let len = pyo3::sync::critical_section::with_critical_section(dict, || {
                 let pairs = dict.iter();
-                if pairs.len() > nodes.remaining() / 2 {
+                // Each pending pair in this dictionary or an ancestor still
+                // needs a key node and a value node, even for aliases.
+                if pairs.len().saturating_add(entries.len()) > nodes.remaining() / 2 {
                     return Err(node_limit());
                 }
                 Ok(entries.snapshot(pairs))
