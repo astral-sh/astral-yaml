@@ -220,6 +220,29 @@ enum Variant {
     Struct { field: u8 },
 }
 
+#[test_case("Unit", &Variant::Unit, 1; "enum name")]
+#[test_case("{Unit: null}", &Variant::Unit, 3; "enum mapping")]
+#[test_case("abc", &Bytes(b"abc".to_vec()), 1; "byte string")]
+#[test_case("[1, 2]", &Bytes(vec![1, 2]), 3; "byte sequence")]
+#[test_case("!Port 80", &Tagged { tag: "!Port".into(), value: 80_u8 }, 2; "tag and payload")]
+fn choosing_a_representation_does_not_revisit_the_node<
+    'de,
+    T: Deserialize<'de> + PartialEq + fmt::Debug,
+>(
+    source: &'de str,
+    expected: &T,
+    visits: usize,
+) {
+    let budget = astral_yaml::Budget::new(visits);
+    let policy = astral_yaml_serde::DeserializationPolicy {
+        work_budget: Some(&budget),
+        ..Default::default()
+    };
+    let value: T = astral_yaml_serde::from_str_with_policy(source, policy).unwrap();
+    assert_eq!(&value, expected);
+    assert_eq!(budget.remaining(), 0);
+}
+
 #[test]
 fn enum_payloads_and_aliases() {
     assert_eq!(
