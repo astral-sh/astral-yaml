@@ -467,13 +467,15 @@ impl<'ser, O: FlowWrite<Error>> ser::Serializer for &'ser mut Serializer<O> {
     }
 
     fn serialize_none(self) -> Result<()> {
+        if let Some(tag) = &self.pending_tag {
+            tag.check_none()?;
+        }
         self.serialize_unit()
     }
 
     fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<()> {
-        // Quoting cannot distinguish Some("null") from None inside an application tag.
-        if let Some(tag::Constraint::Application) = self.pending_tag {
-            self.pending_tag = Some(tag::Constraint::NonNull);
+        if let Some(tag) = &mut self.pending_tag {
+            tag.require_some()?;
         }
         self.wrapped(value)
     }

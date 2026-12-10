@@ -38,6 +38,26 @@ fn application_tag_rejects_some_that_would_read_as_none<T: Serialize>(payload: T
     );
 }
 
+// https://yaml.org/spec/1.2.2/#1032-tag-resolution
+#[test_case("!", None; "non-specific tag requires a string")]
+#[test_case("tag:yaml.org,2002:str", None; "string tag cannot represent None")]
+#[test_case("tag:yaml.org,2002:null", Some("null"); "null tag cannot represent Some")]
+fn core_tags_must_preserve_the_optional_payload(tag: &str, payload: Option<&str>) {
+    let value = Tagged {
+        tag: tag.into(),
+        value: payload,
+    };
+    assert!(to_string(&value).is_err());
+}
+
+#[test]
+fn null_tag_can_represent_none() {
+    roundtrip(&Tagged {
+        tag: "tag:yaml.org,2002:null".into(),
+        value: None::<String>,
+    });
+}
+
 #[test_case("!", Some("null".to_owned()); "non-specific tag")]
 #[test_case("tag:yaml.org,2002:str", Some("null".to_owned()); "string tag")]
 #[test_case("!Text", Text("null".into()); "newtype without option")]

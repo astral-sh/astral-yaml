@@ -6,6 +6,8 @@ use std::fmt;
 
 pub(super) const MISMATCH: &str = "serialized value does not match its YAML tag";
 
+const SOME_NULL: &str = "Some payload would resolve to null under its YAML tag";
+
 pub(super) enum Constraint {
     NonSpecific,
     Application,
@@ -14,6 +16,25 @@ pub(super) enum Constraint {
 }
 
 impl Constraint {
+    pub(super) fn check_none(&self) -> Result<(), Error> {
+        match self {
+            Self::NonSpecific | Self::Core(CoreType::Scalar(ScalarType::String)) => Err(
+                Error::new("None would resolve to a string under its YAML tag"),
+            ),
+            _ => Ok(()),
+        }
+    }
+
+    pub(super) fn require_some(&mut self) -> Result<(), Error> {
+        match self {
+            Self::Core(CoreType::Scalar(ScalarType::Null)) => return Err(Error::new(SOME_NULL)),
+            // Application tags ignore quoting when deciding whether a scalar is null.
+            Self::Application => *self = Self::NonNull,
+            _ => {}
+        }
+        Ok(())
+    }
+
     #[cold]
     pub(super) fn check_scalar(self, value: &str) -> Result<(), Error> {
         match self {
@@ -24,9 +45,9 @@ impl Constraint {
                     Err(Error::new(MISMATCH))
                 }
             },
-            Self::NonNull if schema::classify(value) == ScalarType::Null => Err(Error::new(
-                "Some payload would resolve to null under its YAML tag",
-            )),
+            Self::NonNull if schema::classify(value) == ScalarType::Null => {
+                Err(Error::new(SOME_NULL))
+            }
             _ => Ok(()),
         }
     }

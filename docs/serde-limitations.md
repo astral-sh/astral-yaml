@@ -60,7 +60,19 @@ Use `Spanned<Devices>` to capture the span of the whole value. Similarly,
 wrap a struct with flattened fields in `Spanned` or `Commented` to capture
 its span or comments.
 
-## Optional values with application tags
+## Optional values
+
+The YAML serializer writes `None`, `Some(())`, `Some(None)`,
+and `Some(Value::Null)` as `null`. Reading any of them as an `Option` gives
+you `None`. Wrap the payload in a mapping if you need to distinguish an
+absent value from a present null.
+
+An explicit `!!null` tag also reads as `None` when the outer type is
+`Option<Tagged<T>>`. Use `Tagged<Option<T>>` to keep the tag. When writing
+an optional payload inside a tag, the serializer rejects `Some` under
+`!!null` and `None` under `!!str` or `!`.
+
+### Optional values with application tags
 
 With `Tagged<Option<String>>`, both `!Text null` and `!Text "null"` give
 you the tag `!Text` and the value `None`. The deserializer checks the
