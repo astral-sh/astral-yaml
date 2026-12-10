@@ -344,10 +344,11 @@ fn prefix_boms_and_multiple_restricted_quoted_characters() {
     assert_eq!(stream.documents(), []);
     assert_eq!(stream.byte_order_marks().len(), 1);
 
-    let stream = parse("[\"\u{7f}\", '\u{80}']").unwrap();
-    assert_eq!(stream.nodes().len(), 3);
+    let stream =
+        parse("\u{feff}['\u{80}': \"\u{feff}\", '\u{7f}']\n\u{feff}--- '\u{ffff}'").unwrap();
+    assert_eq!(stream.byte_order_marks().len(), 2);
 
-    let source = "[\"\u{7f}\", \u{80}]";
+    let source = "[\"\u{7f}\", \u{80}, 'next']";
     let error = parse(source).unwrap_err();
     assert_eq!(error.location.span.slice(source), Some("\u{80}"));
 }
@@ -748,6 +749,18 @@ fn implicit_key_limits_include_separation_before_the_colon(key: &str) {
             );
         }
     }
+}
+
+// https://yaml.org/spec/1.2.2/#822-block-mappings
+#[test_case("[", "]")]
+#[test_case("'", "'")]
+fn implicit_block_key_lookahead_allows_four_byte_characters(open: &str, close: &str) {
+    let text = "🌍".repeat(1022);
+    parse(&format!("{open}{text}{close}: value")).unwrap();
+
+    let long = format!("{open}{text}🌍🌍🌍{close}");
+    parse(&long).unwrap();
+    assert!(parse(&format!("{long}: value")).is_err());
 }
 
 // https://yaml.org/spec/1.2.2/#822-block-mappings

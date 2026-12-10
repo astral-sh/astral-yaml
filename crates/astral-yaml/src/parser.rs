@@ -538,34 +538,24 @@ impl<'source> Parser<'source> {
 
     // JSON-compatible quoted scalars admit non-C0 characters excluded elsewhere.
     fn validate_characters(&self) -> Result<()> {
-        // A full reduction lets the compiler vectorize this common ASCII check.
-        // Unicode and restricted bytes still receive the contextual checks below.
+        // Only C2 and EF can start a restricted non-ASCII character in UTF-8.
+        // A full reduction lets the compiler vectorize this common check.
+        let content = self.source.strip_prefix('\u{feff}').unwrap_or(self.source);
         #[allow(clippy::needless_bitwise_bool)]
-        let ascii = self.source.bytes().fold(true, |valid, byte| {
+        let unrestricted = content.bytes().fold(true, |valid, byte| {
             valid
-                & ((b' '..=b'~').contains(&byte)
-                    | (byte == b'\t')
-                    | (byte == b'\r')
-                    | (byte == b'\n'))
+                & ((byte >= b' ') | (byte == b'\t') | (byte == b'\r') | (byte == b'\n'))
+                & (byte != 0x7f)
+                & (byte != 0xc2)
+                & (byte != 0xef)
         });
-        if ascii {
+        if unrestricted {
             return Ok(());
         }
 
-        let mut restricted = self.source.char_indices().filter(|&(_, c)| {
-            c == '\u{feff}'
-                || !matches!(
-                    c,
-                    '\t' | '\r' | '\n' | '\u{20}'..='\u{7e}' | '\u{85}'
-                        | '\u{a0}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}'
-                        | '\u{10000}'..='\u{10ffff}'
-                )
-        });
-        let Some(first) = restricted.next() else {
-            return Ok(());
-        };
-
-        let mut allowed: Vec<_> = self
+        // Quoted scalars and document prefixes each arrive in source order.
+        // Advance only as far as the next character that needs context.
+        let mut quoted = self
             .nodes
             .iter()
             .filter_map(|node| match &node.kind {
@@ -579,22 +569,18 @@ impl<'source> Parser<'source> {
                 }
                 _ => None,
             })
-            .chain(self.byte_order_marks.iter().copied())
-            .collect();
-        allowed.sort_unstable_by_key(|span| span.start);
+            .peekable();
+        let mut marks = self.byte_order_marks.iter().peekable();
 
-        let mut index = 0;
-
-        for (offset, c) in std::iter::once(first).chain(restricted) {
-            while allowed.get(index).is_some_and(|span| span.end <= offset) {
-                index += 1;
+        for (offset, c) in self.source.char_indices() {
+            if c != '\u{feff}' && !non_printable(c) {
+                continue;
             }
-
-            if c < ' '
-                || !allowed
-                    .get(index)
-                    .is_some_and(|span| span.start <= offset && offset < span.end)
-            {
+            if c == '\u{feff}' && marks.next_if(|span| span.start == offset).is_some() {
+                continue;
+            }
+            while quoted.next_if(|span| span.end <= offset).is_some() {}
+            if c < ' ' || quoted.peek().is_none_or(|span| span.start > offset) {
                 return Err(Error::new(
                     "character is not allowed in this context",
                     Span {
@@ -954,7 +940,11 @@ impl<'source> Parser<'source> {
     }
 
     fn find_complex_key_colon(&self, start: usize) -> Option<usize> {
-        let bytes = self.source.as_bytes();
+        // A longer quoted scalar or flow collection cannot be an implicit
+        // block key. Allow four UTF-8 bytes per character, plus the colon
+        // and its following byte, without scanning an entire JSON document.
+        let end = self.source.len().min(self.pos + 4 * IMPLICIT_KEY_LIMIT + 2);
+        let bytes = &self.source.as_bytes()[..end];
         let mut i = start;
         let mut quote = None;
         let mut level = 0usize;
@@ -2075,6 +2065,15 @@ pub fn exceeds_implicit_key_limit(spelling: &str, extra_chars: usize) -> bool {
 #[cold]
 fn exceeds_char_limit(spelling: &str, limit: usize) -> bool {
     spelling.chars().nth(limit).is_some()
+}
+
+/// Whether a character is outside the [YAML printable character set].
+///
+/// [YAML printable character set]: https://yaml.org/spec/1.2.2/#51-character-set
+#[must_use]
+pub fn non_printable(c: char) -> bool {
+    (c.is_control() && !matches!(c, '\t' | '\n' | '\r' | '\u{85}'))
+        || matches!(c, '\u{fffe}' | '\u{ffff}')
 }
 
 #[inline]
