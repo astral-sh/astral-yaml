@@ -691,69 +691,65 @@ impl<'source> Parser<'source> {
         depth: usize,
         sequence_indent: SequenceIndent,
     ) -> Result<NodeId> {
-        self.block_into(parent, depth, sequence_indent, None)
-    }
-
-    fn block_into(
-        &mut self,
-        parent: isize,
-        depth: usize,
-        sequence_indent: SequenceIndent,
-        existing: Option<NodeId>,
-    ) -> Result<NodeId> {
         self.check_depth(depth)?;
 
-        let start = self.pos;
-        let indent = self.column();
-        let prefix = &self.source.as_bytes()[self.line_start..self.pos];
-        if prefix.contains(&b'\t') {
-            let block_collection = self.indicator(b'-')
-                || self.indicator(b'?')
-                || self.indicator(b':')
-                || self.simple_colon().is_some();
-            if block_collection
-                || (prefix.iter().copied().all(is_space) && signed(self.leading_spaces()) <= parent)
-            {
-                return Err(self.error("tab in block indentation"));
+        let mut existing = None;
+        let (id, property_end) = loop {
+            let start = self.pos;
+            let indent = self.column();
+            let prefix = &self.source.as_bytes()[self.line_start..self.pos];
+            if prefix.contains(&b'\t') {
+                let block_collection = self.indicator(b'-')
+                    || self.indicator(b'?')
+                    || self.indicator(b':')
+                    || self.simple_colon().is_some();
+                if block_collection
+                    || (prefix.iter().copied().all(is_space)
+                        && signed(self.leading_spaces()) <= parent)
+                {
+                    return Err(self.error("tab in block indentation"));
+                }
             }
-        }
 
-        // A property preceding a mapping key belongs to that key, not the mapping.
-        if self.indicator(b'-') {
-            return self.block_sequence(indent, depth, existing);
-        }
+            // A property preceding a mapping key belongs to that key, not the mapping.
+            if self.indicator(b'-') {
+                return self.block_sequence(indent, depth, existing);
+            }
 
-        if self.indicator(b'?') || self.indicator(b':') || self.simple_colon().is_some() {
-            return self.block_mapping(indent, depth, existing);
-        }
+            if self.indicator(b'?') || self.indicator(b':') || self.simple_colon().is_some() {
+                return self.block_mapping(indent, depth, existing);
+            }
 
-        if existing.is_none() && !matches!(self.byte(), Some(b'!' | b'&' | b'|' | b'>')) {
-            let id = self.inline(CollectionStyle::Block, parent, depth)?;
-            self.finish_line()?;
-            return Ok(id);
-        }
+            if existing.is_none() && !matches!(self.byte(), Some(b'!' | b'&' | b'|' | b'>')) {
+                let id = self.inline(CollectionStyle::Block, parent, depth)?;
+                self.finish_line()?;
+                return Ok(id);
+            }
 
-        let id = if let Some(id) = existing {
-            id
-        } else {
-            self.empty(start)?
-        };
+            let id = if let Some(id) = existing {
+                id
+            } else {
+                self.empty(start)?
+            };
 
-        let property_end = self.properties(id, CollectionStyle::Block, parent)?;
-        if self.byte() == Some(b'#') {
-            self.comment()?;
-        }
+            let property_end = self.properties(id, CollectionStyle::Block, parent)?;
+            if self.byte() == Some(b'#') {
+                self.comment()?;
+            }
 
-        if self.newline() {
+            if !self.newline() {
+                break (id, property_end);
+            }
+
             self.block_space()?;
-            if self.starts_nested_block(parent, sequence_indent) {
-                // Properties and content belong to the same node.
-                return self.block_into(parent, depth, sequence_indent, Some(id));
+            if !self.starts_nested_block(parent, sequence_indent) {
+                let kind = self.empty_scalar(Some(id), property_end)?;
+                return self.finish_node(id, kind);
             }
 
-            let kind = self.empty_scalar(Some(id), property_end)?;
-            return self.finish_node(id, kind);
-        }
+            // The next line continues this node's properties or begins its content.
+            existing = Some(id);
+        };
 
         // Block scalar scanning already stops at the next content line.
         if matches!(self.byte(), Some(b'|' | b'>')) {
