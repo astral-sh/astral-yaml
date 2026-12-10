@@ -146,23 +146,31 @@ pub fn from_document_with_policy<'de, T: Deserialize<'de>>(
         .map_err(|error| error.with_source(stream.source()))
 }
 
+/// Scalar IDs interpreted as enum payloads when reading a proposed edit.
 #[cfg(feature = "editable")]
-impl<T: de::DeserializeOwned> crate::editable::Loaded<T> {
-    /// Deserialize a single editable document, remembering which tagged scalars
-    /// Serde interpreted as implicitly typed enum payloads.
-    pub(crate) fn read(stream: &Stream<'_>) -> Result<Self> {
-        let budget = Budget::new(DEFAULT_WORK_LIMIT);
-        let mut input = Parsed::new(stream, 0);
-        let variants = std::cell::RefCell::new(Vec::new());
-        input.buffered_variants = Some(&variants);
-        let value = Context::new(input, &budget)
-            .deserialize(stream.documents()[0].root)
-            .map_err(|error| error.with_source(stream.source()))?;
-        Ok(Self {
-            value,
-            buffered_variants: variants.into_inner(),
-        })
+#[derive(Default)]
+pub(crate) struct BufferedVariants(std::cell::RefCell<std::collections::HashSet<NodeId>>);
+
+#[cfg(feature = "editable")]
+impl BufferedVariants {
+    pub(crate) fn contains(&self, id: NodeId) -> bool {
+        self.0.borrow().contains(&id)
     }
+}
+
+#[cfg(feature = "editable")]
+pub(crate) fn read_edit<T: de::DeserializeOwned>(
+    stream: &Stream<'_>,
+    buffered: Option<&BufferedVariants>,
+) -> Result<T> {
+    let budget = Budget::new(DEFAULT_WORK_LIMIT);
+    let context = Context {
+        buffered,
+        ..Context::new(Parsed::new(stream, 0), &budget)
+    };
+    context
+        .deserialize(stream.documents()[0].root)
+        .map_err(|error| error.with_source(stream.source()))
 }
 
 #[cfg(feature = "editable")]
@@ -173,6 +181,8 @@ impl<'de> crate::syntax::ValueRef<'de> {
 }
 
 struct Context<'budget, I> {
+    #[cfg(feature = "editable")]
+    buffered: Option<&'budget BufferedVariants>,
     input: I,
     budget: &'budget Budget,
     // Shared by expanded scalar text, enum names, and tags used as mapping keys.
@@ -185,6 +195,8 @@ impl<'budget, I> Context<'budget, I> {
             input,
             budget,
             scalar_budget: Budget::new(64 * 1024 * 1024),
+            #[cfg(feature = "editable")]
+            buffered: None,
         }
     }
 
@@ -328,8 +340,11 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         visitor: V,
     ) -> Result<V::Value> {
         #[cfg(feature = "editable")]
-        if matches!(node.kind(), NodeKind::Scalar(_)) {
-            self.context.input.buffered_variant(self.id);
+        if let Some(variants) = self.context.buffered
+            && matches!(node.kind(), NodeKind::Scalar(_))
+        {
+            // visit_any has already followed aliases to the target.
+            variants.0.borrow_mut().insert(self.id);
         }
 
         // Serde's untagged-enum buffer accepts maps but rejects enum input.
@@ -1190,10 +1205,10 @@ mod tests {
         use serde::Deserializer as _;
 
         let stream = astral_yaml::parse("!Text hello").unwrap();
+        let visits = Budget::new(visits);
         let context = Context {
-            input: super::Parsed::new(&stream, 0),
-            budget: &Budget::new(visits),
             scalar_budget: Budget::new(100),
+            ..Context::new(super::Parsed::new(&stream, 0), &visits)
         };
         let de = Deserializer {
             context: &context,
@@ -1215,10 +1230,10 @@ mod tests {
         let stream = astral_yaml::parse("!long-tag x").unwrap();
 
         for bytes in [7, 8] {
+            let visits = Budget::new(10);
             let context = Context {
-                input: super::Parsed::new(&stream, 0),
-                budget: &Budget::new(10),
                 scalar_budget: Budget::new(bytes),
+                ..Context::new(super::Parsed::new(&stream, 0), &visits)
             };
             let de = Deserializer {
                 context: &context,
@@ -1257,10 +1272,10 @@ mod tests {
     #[test]
     fn spans_do_not_index_comments() {
         let stream = astral_yaml::parse("# before\n42 # after").unwrap();
+        let visits = Budget::new(2);
         let context = Context {
-            input: super::Parsed::new(&stream, 0),
-            budget: &Budget::new(2),
             scalar_budget: Budget::new(100),
+            ..Context::new(super::Parsed::new(&stream, 0), &visits)
         };
         let de = Deserializer {
             context: &context,
@@ -1282,9 +1297,8 @@ mod tests {
             let bytes = Budget::new(100);
             let de = Deserializer {
                 context: &Context {
-                    input: super::Parsed::new(&stream, 0),
-                    budget: &visits,
                     scalar_budget: bytes,
+                    ..Context::new(super::Parsed::new(&stream, 0), &visits)
                 },
                 id: stream.documents()[0].root,
                 depth: 0,
@@ -1395,9 +1409,8 @@ mod tests {
         let bytes = Budget::new(3);
         let de = Deserializer {
             context: &Context {
-                input: super::Parsed::new(&stream, 0),
-                budget: &visits,
                 scalar_budget: bytes,
+                ..Context::new(super::Parsed::new(&stream, 0), &visits)
             },
             id: stream.documents()[0].root,
             depth: 0,
@@ -1438,9 +1451,8 @@ mod tests {
         let bytes = Budget::new(6);
         let de = Deserializer {
             context: &Context {
-                input: super::Parsed::new(&stream, 0),
-                budget: &visits,
                 scalar_budget: bytes,
+                ..Context::new(super::Parsed::new(&stream, 0), &visits)
             },
             id: alias.unwrap(),
             depth: 0,

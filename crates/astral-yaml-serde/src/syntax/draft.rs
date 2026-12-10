@@ -11,12 +11,31 @@ use std::collections::HashMap;
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, Copy, Debug)]
+enum StyleRequest {
+    // The style of the current payload before any explicit restyling.
+    Scalar(ScalarStyle),
+    Collection,
+}
+
+impl StyleRequest {
+    fn changes_variant_type(self, node: &Node<Option<Span>>) -> bool {
+        let (Self::Scalar(previous), NodeKind::Scalar { value, style }) = (self, &node.kind) else {
+            return false;
+        };
+        node.tag()
+            .and_then(crate::with::yaml_tag::local_name)
+            .is_some()
+            && !emit::same_scalar_type(value, None, previous, *style)
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Membership {
     parent: Option<NodeId>,
     is_key: bool,
-    requested_style: bool,
-    // The payload must retain its implicit type for Serde enum buffering.
+    requested_style: Option<StyleRequest>,
+    // The current value was serialized as a YAML enum variant.
     enum_variant: bool,
 }
 
@@ -35,7 +54,7 @@ impl Slot {
             membership: Some(Membership {
                 parent,
                 is_key: false,
-                requested_style: false,
+                requested_style: None,
                 enum_variant,
             }),
         }
@@ -59,6 +78,8 @@ pub(super) struct Candidate {
     root: NodeId,
     parents: Vec<Option<NodeId>>,
     requested_styles: Vec<NodeId>,
+    // Local tags whose payload would change type if Serde buffers it.
+    retyped: Vec<NodeId>,
     options: ParseOptions,
     diagnostic_span: Span,
     work: Budget,
@@ -115,10 +136,6 @@ enum Destination {
 }
 
 impl Draft {
-    pub(super) fn protect_buffered_variant(&mut self, id: NodeId) {
-        self.membership_mut(id).enum_variant = true;
-    }
-
     pub(super) fn root(&self) -> NodeId {
         self.root
     }
@@ -270,14 +287,20 @@ impl Draft {
         if let Destination::Insert(parent) = destination {
             self.slots.push(Slot::live(node, Some(parent), variant));
         } else {
-            let requested = generated && self.preserve_style(root, &mut node, variant)?;
-            let local_tag = node
-                .tag()
-                .and_then(crate::with::yaml_tag::local_name)
-                .is_some();
+            let requested = if generated {
+                self.preserve_style(root, &mut node, variant)?
+            } else {
+                None
+            };
+            // An identity update through Value retains the variant's type.
+            let old = self.node(root);
+            let variant = variant
+                || (self.membership(root).enum_variant
+                    && node.tag == old.tag
+                    && node.kind == old.kind);
             let membership = self.membership_mut(root);
             membership.requested_style = requested;
-            membership.enum_variant = variant || (local_tag && membership.enum_variant);
+            membership.enum_variant = variant;
             let old = &mut self.slots[root.index()].node;
             node.anchor = old.anchor.take();
             node.comments = std::mem::take(&mut old.comments);
@@ -302,8 +325,9 @@ impl Draft {
         id: NodeId,
         replacement: &mut Node<Option<Span>>,
         variant: bool,
-    ) -> Result<bool, Error> {
+    ) -> Result<Option<StyleRequest>, Error> {
         let membership = self.membership(id);
+        let mut requested = membership.requested_style;
         if membership.is_key {
             prefer_plain_key(&mut replacement.kind);
         }
@@ -319,17 +343,21 @@ impl Draft {
                 // Serde can buffer a local enum variant as an untagged value.
                 // An enum can switch between 42 and "42" without changing the
                 // tag or text. In Value, the same tag and text mean an identity edit.
-                let resolution_tag = replacement.tag.as_deref().filter(|&tag| {
+                let identity = !variant && old.tag == replacement.tag && old_value == value;
+                let resolution_tag = replacement.tag.as_deref().filter(|tag| {
                     !variant
-                        && ((membership.requested_style && !membership.enum_variant)
-                            || crate::with::yaml_tag::local_name(tag).is_none()
-                            || (old.tag() == Some(tag) && old_value == value))
+                        && (identity
+                            || requested.is_some()
+                            || crate::with::yaml_tag::local_name(tag).is_none())
                 });
                 if !emit::same_scalar_type(value, resolution_tag, *previous, *style) {
-                    if membership.requested_style {
+                    if requested.is_some() {
                         return Err(self.error("requested style changes the scalar type"));
                     }
-                    return Ok(false);
+                    return Ok(None);
+                }
+                if !identity && requested.is_some() {
+                    requested = Some(StyleRequest::Scalar(*style));
                 }
                 *style = *previous;
             }
@@ -347,9 +375,9 @@ impl Draft {
             ) => {
                 *style = *previous;
             }
-            _ => return Ok(false),
+            _ => return Ok(None),
         }
-        Ok(membership.requested_style)
+        Ok(requested)
     }
 
     /// Collect all nodes to remove before retiring any of them.
@@ -503,8 +531,10 @@ impl Draft {
         if !emit::same_scalar_type(value, resolution_tag, *current, style) {
             return Err(self.error("requested style changes the scalar type"));
         }
-        *current = style;
-        self.membership_mut(id).requested_style = true;
+        let previous = std::mem::replace(current, style);
+        self.membership_mut(id)
+            .requested_style
+            .get_or_insert(StyleRequest::Scalar(previous));
         Ok(())
     }
 
@@ -518,7 +548,7 @@ impl Draft {
             | NodeKind::Mapping { style: current, .. } => *current = style,
             _ => return Err(self.error("expected a collection")),
         }
-        self.membership_mut(id).requested_style = true;
+        self.membership_mut(id).requested_style = Some(StyleRequest::Collection);
         Ok(())
     }
 
@@ -603,20 +633,25 @@ impl Draft {
         let mut nodes = Vec::with_capacity(self.slots.len());
         let mut parents = Vec::with_capacity(self.slots.len());
         let mut requested_styles = Vec::new();
+        let mut retyped = Vec::new();
         for (index, mut slot) in self.slots.into_iter().enumerate() {
             if let Some(style) = empty_collection_style(&mut slot.node.kind) {
                 *style = CollectionStyle::Flow;
             }
             slot.node.resolve_commas();
-            nodes.push(slot.node);
             let parent = if let Some(membership) = slot.membership {
-                if membership.requested_style {
-                    requested_styles.push(NodeId::from_index(index));
+                if let Some(request) = membership.requested_style {
+                    let id = NodeId::from_index(index);
+                    requested_styles.push(id);
+                    if request.changes_variant_type(&slot.node) {
+                        retyped.push(id);
+                    }
                 }
                 membership.parent
             } else {
                 None
             };
+            nodes.push(slot.node);
             parents.push(parent);
         }
         Ok(Candidate {
@@ -624,6 +659,7 @@ impl Draft {
             root: self.root,
             parents,
             requested_styles,
+            retyped,
             options: self.options,
             diagnostic_span: self.diagnostic_span,
             work: self.work,
@@ -684,22 +720,43 @@ impl Candidate {
         &self.work
     }
 
+    pub(super) fn needs_variant_check(&self) -> bool {
+        !self.retyped.is_empty()
+    }
+
     /// Reparse the rendered YAML and check it against the intended edit.
     pub(super) fn commit<T>(
         &self,
         output: &str,
-        read: impl FnOnce(&astral_yaml::Stream<'_>) -> Result<T, crate::Error>,
+        read: super::ReadEdit<T>,
     ) -> Result<(DocumentSyntax, T), crate::Error> {
         // Read from the stream before its nodes move into the owned syntax.
         // Report a rendering error first if the result differs from the draft.
-        let (parsed, value) =
-            DocumentSyntax::load(output, self.options, |stream| Ok(read(stream)))?;
-        let parsed = emit::check_rendered(
+        let buffered = self
+            .needs_variant_check()
+            .then(crate::de::BufferedVariants::default);
+        let (parsed, value) = DocumentSyntax::load(output, self.options, |stream| {
+            Ok(read(stream, buffered.as_ref()))
+        })?;
+        let matched = emit::check_rendered(
             self.into(),
-            parsed,
+            &parsed,
             self.diagnostic_span,
             &self.requested_styles,
         )?;
+        if let Some(buffered) = buffered {
+            for &id in &self.retyped {
+                let target = matched[id.index()].expect("requested style has a matching node");
+                if buffered.contains(target) {
+                    return Err(crate::Error::at(
+                        "requested style changes the scalar type",
+                        parsed.source.contents[target.index()],
+                    )
+                    .with_source(parsed.source())
+                    .retain_source(parsed.into_yaml()));
+                }
+            }
+        }
         match value {
             Ok(value) => Ok((parsed, value)),
             Err(error) => Err(error.retain_source(parsed.into_yaml())),

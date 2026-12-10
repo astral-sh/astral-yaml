@@ -19,7 +19,7 @@ fn render_draft(original: &DocumentSyntax, draft: Draft) -> String {
         rendered.text,
         &source.text[rendered.span.end()..]
     );
-    candidate.commit(&output, |_| Ok(())).unwrap();
+    candidate.commit(&output, |_, _| Ok(())).unwrap();
     output
 }
 

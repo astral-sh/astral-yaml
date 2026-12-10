@@ -13,6 +13,8 @@ pub use deserializer::{
     from_str_with_policy, from_stream,
 };
 
+#[cfg(feature = "editable")]
+pub(crate) use deserializer::{BufferedVariants, read_edit};
 pub(crate) use scalar::ResolvedScalar;
 
 // Serde visitors may only implement the 64-bit methods.

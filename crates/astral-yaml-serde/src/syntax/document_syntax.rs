@@ -101,7 +101,7 @@ impl DocumentSyntax {
     /// must escape. Rewrite just those scalars before retaining the source.
     pub(crate) fn escape_non_printable<T>(
         &self,
-        read: impl FnOnce(&Stream<'_>) -> Result<T, crate::Error>,
+        read: super::ReadEdit<T>,
     ) -> Result<(Self, T), crate::Error> {
         let scalars = self
             .source
@@ -150,9 +150,8 @@ impl DocumentSyntax {
         let locate = |error: Error| error.with_source(self.source());
         let output = splice::normalize(self, region).map_err(locate)?;
         let parsed = Self::parse_with_options(&output, self.source.options).map_err(locate)?;
-        emit::check_rendered(self.into(), parsed, region, &[])
-            .map(Self::into_yaml)
-            .map_err(locate)
+        emit::check_rendered(self.into(), &parsed, region, &[]).map_err(locate)?;
+        Ok(parsed.into_yaml())
     }
 
     /// Return the YAML source, with LF line endings.

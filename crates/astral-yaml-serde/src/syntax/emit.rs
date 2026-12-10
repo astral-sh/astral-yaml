@@ -1212,12 +1212,12 @@ fn scalar(
 /// Require the intended content, alias targets, styles, and comments after reparsing.
 pub(super) fn check_rendered<Location: Copy>(
     expected: Syntax<'_, Location>,
-    parsed: DocumentSyntax,
+    parsed: &DocumentSyntax,
     span: Span,
     requested_styles: &[NodeId],
-) -> Result<DocumentSyntax, Error> {
+) -> Result<Vec<Option<NodeId>>, Error> {
     let error = |message| Error::new(message, span);
-    let matched = correspondence(expected, &parsed)
+    let matched = correspondence(expected, parsed)
         .ok_or_else(|| error("emission changed YAML content or alias identity"))?;
 
     for &id in requested_styles {
@@ -1230,10 +1230,10 @@ pub(super) fn check_rendered<Location: Copy>(
             ));
         }
     }
-    if !comments_preserved(expected, &parsed, &matched) {
+    if !comments_preserved(expected, parsed, &matched) {
         return Err(error("emission changed comment ownership or placement"));
     }
-    Ok(parsed)
+    Ok(matched)
 }
 
 /// Match nodes by traversal order and check that aliases reach matching targets.

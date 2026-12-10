@@ -67,7 +67,7 @@ impl DocumentSyntax {
     ) -> Result<R, E> {
         let mut editor = Editor::new(self);
         let result = edit(&mut editor)?;
-        if let Some((syntax, ())) = editor.finish([], |_| Ok(()))? {
+        if let Some((syntax, ())) = editor.finish([], |_, _| Ok(()))? {
             *self = syntax;
         }
         Ok(result)

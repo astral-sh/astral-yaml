@@ -56,12 +56,6 @@ impl<'doc> Editor<'doc> {
         }
     }
 
-    pub(crate) fn protect_buffered_variants(&mut self, ids: &[NodeId]) {
-        for &id in ids {
-            self.draft.protect_buffered_variant(id);
-        }
-    }
-
     pub(crate) fn root(&self) -> NodeId {
         self.draft.root()
     }
@@ -256,7 +250,7 @@ impl<'doc> Editor<'doc> {
     pub(crate) fn finish<T>(
         self,
         rewrites: impl IntoIterator<Item = NodeId>,
-        read: impl FnOnce(&astral_yaml::Stream<'_>) -> Result<T, crate::Error>,
+        read: super::ReadEdit<T>,
     ) -> Result<Option<(DocumentSyntax, T)>, crate::Error> {
         let original = &self.original.source;
         let locate = |error: crate::Error| error.with_source(&original.text);
@@ -265,6 +259,11 @@ impl<'doc> Editor<'doc> {
         let mut changes = Changes::between(original, &candidate, &syntax);
         changes.roots.extend(rewrites);
         if changes.is_empty() {
+            // A replacement and a style request can reproduce the original
+            // text while changing the replacement's implicit type.
+            if candidate.needs_variant_check() {
+                candidate.commit(&original.text, read).map_err(locate)?;
+            }
             return Ok(None);
         }
 

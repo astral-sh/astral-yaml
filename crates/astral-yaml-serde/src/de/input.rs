@@ -20,9 +20,6 @@ pub(super) trait Input<'de> {
         'de: 'input;
     type Entry: Entry;
 
-    #[cfg(feature = "editable")]
-    fn buffered_variant(&self, _id: NodeId) {}
-
     fn node(&self, id: NodeId) -> Result<Self::Node<'_>, Error>;
     fn comments(&self, id: NodeId, budget: &Budget) -> Result<Vec<AttachedComment<'de>>, Error>;
 }
@@ -39,8 +36,6 @@ pub(super) trait Node<'input, 'de>: Copy {
 pub(super) struct Parsed<'input, 'de> {
     stream: &'input Stream<'de>,
     comments: CommentCache<'de>,
-    #[cfg(feature = "editable")]
-    pub(super) buffered_variants: Option<&'input std::cell::RefCell<Vec<NodeId>>>,
 }
 
 impl<'input, 'de> Parsed<'input, 'de> {
@@ -48,8 +43,6 @@ impl<'input, 'de> Parsed<'input, 'de> {
         Self {
             stream,
             comments: CommentCache::new(document),
-            #[cfg(feature = "editable")]
-            buffered_variants: None,
         }
     }
 }
@@ -63,14 +56,6 @@ impl<'de> Input<'de> for Parsed<'_, 'de> {
         Self: 'input,
         'de: 'input;
     type Entry = astral_yaml::Entry;
-
-    #[cfg(feature = "editable")]
-    fn buffered_variant(&self, id: NodeId) {
-        if let Some(variants) = self.buffered_variants {
-            // visit_any has already followed aliases to their target.
-            variants.borrow_mut().push(id);
-        }
-    }
 
     #[inline]
     fn node(&self, id: NodeId) -> Result<Self::Node<'_>, Error> {

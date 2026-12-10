@@ -53,7 +53,7 @@ fn a_rendering_copy_cannot_redefine_the_committed_edit() {
     let output = plan(source, &candidate, planned)
         .render(&Layout::new(planned))
         .unwrap();
-    let error = candidate.commit(&output, |_| Ok(())).unwrap_err();
+    let error = candidate.commit(&output, |_, _| Ok(())).unwrap_err();
     insta::assert_snapshot!(
         format!("{}\nCommit: {}", edit_diff(&source.text, &output), error.message),
         @"
@@ -360,7 +360,12 @@ fn enclosing_trailing_comments_require_a_nested_closing_boundary(value: &str, re
         .insert_comment(inner, 0, " detached", CommentPlacement::Detached)
         .unwrap();
     assert_eq!(
-        editor.finish([], |_| Ok(())).unwrap().unwrap().0.source(),
+        editor
+            .finish([], |_, _| Ok(()))
+            .unwrap()
+            .unwrap()
+            .0
+            .source(),
         format!("outer: {{value: {rendered},\n  \n  # detached\n  }}\n# trailing\n")
     );
 }
@@ -397,5 +402,5 @@ fn indented_root_suffixes_share_the_body_rewrite_context() {
             )
         )]
     );
-    editor.finish([], |_| Ok(())).unwrap().unwrap();
+    editor.finish([], |_, _| Ok(())).unwrap().unwrap();
 }

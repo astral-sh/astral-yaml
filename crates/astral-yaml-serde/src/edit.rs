@@ -251,12 +251,14 @@ impl<'edit, 'doc> Cursor<'edit, 'doc> {
 
     /// Request a style for the selected scalar.
     ///
-    /// For a [`crate::with::yaml_tag`] variant buffered when the typed document
-    /// was loaded or serialized in this transaction, the style must preserve
-    /// the payload's implicit type.
+    /// Serde can read `!Port 80` and `!Port '80'` as different payloads of
+    /// a [`crate::with::yaml_tag`] enum. If the serializer writes a variant
+    /// or Serde buffers one when reading the edited document, the style must
+    /// preserve the payload's implicit type.
     ///
     /// # Errors
     /// Returns an error if the node is not a scalar or the style changes its YAML type.
+    /// A type change in a buffered enum payload can also fail the edit at commit.
     /// The edit fails at commit if the requested style cannot represent the final value.
     pub fn set_scalar_style(&mut self, style: ScalarStyle) -> Result<(), Error> {
         self.context
