@@ -148,6 +148,23 @@ struct Comments<'comments, Location> {
 }
 
 impl<'comments, Location> Comments<'comments, Location> {
+    fn comma_before(&self, child: NodeId) -> bool {
+        self.remaining
+            .iter()
+            .take_while(|comment| comment.position == CommentPosition::BeforeChild(child))
+            .any(|comment| comment.on_comma)
+    }
+
+    /// Normally the comma precedes the current child's inline comment. A
+    /// comma with its own comment must instead start a separate line.
+    fn flow_suffix(&self, next: Option<NodeId>) -> &'static str {
+        if next.is_some_and(|child| !self.comma_before(child)) {
+            ","
+        } else {
+            ""
+        }
+    }
+
     fn at_opening(&self) -> bool {
         self.remaining
             .first()
@@ -161,7 +178,7 @@ impl<'comments, Location> Comments<'comments, Location> {
     }
 
     fn take(&mut self, placement: CommentPlacement) -> Option<&'comments Comment<Location>> {
-        self.take_if(|comment| comment.placement == placement)
+        self.take_if(|comment| comment.placement == placement && !comment.on_comma)
     }
 
     fn take_if(
@@ -227,7 +244,9 @@ impl<'comments, Location> Comments<'comments, Location> {
             || self
                 .remaining
                 .iter()
-                .filter(|comment| comment.placement == CommentPlacement::Inline)
+                .filter(|comment| {
+                    comment.placement == CommentPlacement::Inline && !comment.on_comma
+                })
                 .count()
                 > 1
     }
@@ -498,6 +517,12 @@ impl<'syntax, Location: Copy + Into<Option<Span>>> Emitter<'syntax, '_, Location
             comments.take_if(|comment| comment.position == CommentPosition::BeforeChild(child))
         {
             self.line(indent)?;
+            if comment.on_comma {
+                self.push(", ")?;
+                self.comment_text(&comment.text)?;
+                self.line(indent)?;
+                continue;
+            }
             if !matches!(self.ending, EmitterEnding::BlockScalar) {
                 self.push("\n")?;
             }
@@ -563,12 +588,15 @@ impl<'syntax, Location: Copy + Into<Option<Span>>> Emitter<'syntax, '_, Location
                 .into()
                 .zip(node_span)
                 .is_some_and(|(comment, node)| comment.end() <= node.end());
-            full_line && (id != self.document.root || inside)
+            comment.on_comma || (full_line && (id != self.document.root || inside))
         }) {
             // Close the last entry before emitting a collection-owned suffix.
             // In particular, an omitted value otherwise starts at the closing
             // delimiter and captures the intervening comments as its prefix.
             if needs_separator {
+                if comment.on_comma {
+                    self.line(indent)?;
+                }
                 self.push(",")?;
                 needs_separator = false;
             }
@@ -649,7 +677,7 @@ impl<'syntax, Location: Copy + Into<Option<Span>>> Emitter<'syntax, '_, Location
                     self.line(indent)?;
                 }
                 for (index, &(key, value)) in entries.iter().enumerate() {
-                    if index != 0 {
+                    if index != 0 && !comments.comma_before(key) {
                         if is_flow {
                             self.push(" ")?;
                         } else {
@@ -670,8 +698,8 @@ impl<'syntax, Location: Copy + Into<Option<Span>>> Emitter<'syntax, '_, Location
                     )?;
                     self.key(key, Context::value(indent, is_flow, indent), depth + 1)?;
                     self.push(":")?;
-                    let suffix = if is_flow && index + 1 != entries.len() {
-                        ","
+                    let suffix = if is_flow {
+                        comments.flow_suffix(entries.get(index + 1).map(|&(key, _)| key))
                     } else {
                         ""
                     };
@@ -708,14 +736,14 @@ impl<'syntax, Location: Copy + Into<Option<Span>>> Emitter<'syntax, '_, Location
         if context.in_flow() {
             self.flow_start("[", id, comments, indent + 2)?;
             for (index, &item) in items.iter().enumerate() {
-                if index != 0 {
+                if index != 0 && !comments.comma_before(item) {
                     self.push(" ")?;
                 }
                 self.between(comments, item, indent + 2)?;
                 self.node(
                     item,
                     Context::flow(indent + 2),
-                    if index + 1 == items.len() { "" } else { "," },
+                    comments.flow_suffix(items.get(index + 1).copied()),
                     depth + 1,
                 )?;
             }
@@ -1291,7 +1319,10 @@ pub(super) fn comments_preserved<'syntax, Location: 'syntax>(
                 if left.text != right.text || left.placement != right.placement {
                     return false;
                 }
-                if left.placement != CommentPlacement::Detached {
+                if left.on_comma != right.on_comma {
+                    return false;
+                }
+                if !left.on_comma && left.placement != CommentPlacement::Detached {
                     return true;
                 }
                 let left = detached_position(&left_node.kind, left.position);

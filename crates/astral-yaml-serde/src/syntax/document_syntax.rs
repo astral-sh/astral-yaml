@@ -1,6 +1,6 @@
 use super::source::{self, Source};
 use super::splice::{self, OuterComments};
-use super::{Comment, CommentPosition, Node, emit};
+use super::{Comment, Node, emit};
 use astral_yaml::comments::CommentIndex;
 use astral_yaml::{Error, NodeId, ParseOptions, SourceMap, Stream};
 use std::borrow::Cow;
@@ -76,18 +76,9 @@ impl DocumentSyntax {
             .map(Node::from_parsed)
             .collect();
         for (owner, attached) in comments.direct() {
-            let position = CommentPosition::for_comment(
-                &nodes,
-                owner,
-                attached,
-                contents[owner.index()].start(),
-            );
-            nodes[owner.index()].comments.push(Comment {
-                text: attached.comment.text.to_owned(),
-                placement: attached.placement,
-                position,
-                span: attached.comment.span,
-            });
+            let comment =
+                Comment::from_attached(&nodes, owner, attached, contents[owner.index()].start());
+            nodes[owner.index()].comments.push(comment);
         }
         let syntax = Self {
             source: Source {
@@ -153,7 +144,7 @@ impl DocumentSyntax {
     ///
     /// # Errors
     /// Returns an error if rendering exceeds a resource limit or changes scalar
-    /// content, alias targets, or comment ownership, placement, or order.
+    /// content, alias targets, or comment ownership, placement, or order within a node.
     pub fn normalized_yaml(&self) -> Result<String, Error> {
         let region = splice::region(&self.source, self.source.root, OuterComments::Exclude);
         let locate = |error: Error| error.with_source(self.source());

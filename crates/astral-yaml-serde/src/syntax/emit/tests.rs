@@ -48,6 +48,7 @@ fn emission_accepts_syntax_without_source_locations() {
             text: " generated".to_owned(),
             placement: CommentPlacement::Inline,
             position: CommentPosition::After,
+            on_comma: false,
         }],
     }];
     let syntax = Syntax::<Option<astral_yaml::Span>> {
@@ -1278,4 +1279,12 @@ fn full_line_suffixes_reserve_an_earlier_inline_header() {
     +  # added
     +  }
     ");
+}
+
+#[test]
+fn rendering_cannot_move_a_comma_comment_to_the_opening_delimiter() {
+    let before = DocumentSyntax::parse("[a\n  , # gap\n  b]").unwrap();
+    let after = DocumentSyntax::parse("[ # gap\n  a, b]").unwrap();
+    let matched = correspondence(&before, &after).unwrap();
+    assert!(!super::comments_preserved(&before, &after, &matched));
 }

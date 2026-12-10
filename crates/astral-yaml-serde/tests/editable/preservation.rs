@@ -790,3 +790,54 @@ fn incompatible_scalar_requests_fail_in_either_order(style: ScalarStyle, value: 
     assert_eq!(before.message, after.message);
     assert_eq!(document.source(), "'old'");
 }
+
+// https://yaml.org/spec/1.2.2/#74-flow-collection-styles
+#[test]
+fn comments_on_flow_commas_stay_between_the_same_items() {
+    let mut doc =
+        Editable::<Vec<u16>>::parse("[1 # item\n , # gap\n 2\n , # end\n ] # list").unwrap();
+    insta::assert_snapshot!(doc.syntax().normalized_yaml().unwrap(), @"
+    [1 # item
+      , # gap
+      2
+      , # end
+      ] # list
+    ");
+    doc.edit(|root| root.into_sequence()?.push(3).map(|_| ()))
+        .unwrap();
+    insta::assert_snapshot!(doc.source(), @"
+    [1 # item
+      , # gap
+      2, 3
+      , # end
+      ] # list
+    ");
+    let error = doc
+        .edit(|mut root| root.set_collection_style(CollectionStyle::Block))
+        .unwrap_err();
+    assert_eq!(
+        error.message,
+        "requested style is not representable in this context"
+    );
+}
+
+#[test]
+fn a_comment_before_the_first_remaining_key_moves_to_the_opening_brace() {
+    let mut doc = Editable::<Value>::parse("{a: 1 # item\n , # gap\n b: 2}").unwrap();
+    insta::assert_snapshot!(doc.syntax().normalized_yaml().unwrap(), @"
+    {a: 1 # item
+      , # gap
+      b: 2}
+    ");
+    doc.edit(|root| root.into_mapping()?.remove_at(0)).unwrap();
+    insta::assert_snapshot!(doc.source(), @"
+    { # gap
+      b: 2}
+    ");
+}
+
+#[test]
+fn replacing_a_collection_with_a_scalar_keeps_the_separator_comment() {
+    let doc = edit::<Value>("[a\n , # gap\n b]", |mut root| root.set(42));
+    insta::assert_snapshot!(doc.source(), @"42 # gap");
+}

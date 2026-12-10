@@ -558,6 +558,7 @@ impl Draft {
                 text: text.to_owned(),
                 placement,
                 position,
+                on_comma: false,
                 span: None,
             },
         );
@@ -606,6 +607,7 @@ impl Draft {
             if let Some(style) = empty_collection_style(&mut slot.node.kind) {
                 *style = CollectionStyle::Flow;
             }
+            slot.node.resolve_commas();
             nodes.push(slot.node);
             let parent = if let Some(membership) = slot.membership {
                 if membership.requested_style {
