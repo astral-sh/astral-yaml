@@ -25,6 +25,10 @@ pub(crate) use transaction::{Editor, ValueRef};
 
 use astral_yaml::{Budget, Error, Span};
 
+/// Read the proposed document and, when requested, record buffered enum payloads.
+type ReadEdit<T> =
+    fn(&astral_yaml::Stream<'_>, Option<&crate::de::BufferedVariants>) -> Result<T, crate::Error>;
+
 fn span(start: usize, end: usize) -> Span {
     Span::new(start, end).expect("ordered source range")
 }

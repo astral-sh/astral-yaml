@@ -102,6 +102,7 @@ impl Layout {
                     .is_some_and(|child| emit::needs_slot_prefix(&document.nodes[child.index()]));
             if emit::block_collection(&node.kind, false)
                 && (needs_prefix
+                    || node.comments.iter().any(|comment| comment.on_comma)
                     || (id != document.root
                         && !emit::block_headers_cover_comments(node, prefix_before_slot)))
             {

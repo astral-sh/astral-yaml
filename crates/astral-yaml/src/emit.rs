@@ -11,6 +11,8 @@ pub use crate::Collection;
 pub use crate::parser::{exceeds_implicit_key_limit, non_printable};
 pub use flow::{FlowWrite, LimitedWriter};
 pub use layout::{Layout, Position, separate};
+#[doc(hidden)]
+pub use policy::plain as plain_string;
 pub use policy::{ListIndentation, QuotingStyle, SerializationPolicy};
 pub use tag::TagStyle;
 

@@ -246,14 +246,12 @@ impl<'doc> Editor<'doc> {
         self.mutate(id, |draft, id| draft.remove_comment(id, index))
     }
 
-    pub(crate) fn finish(self) -> Result<DocumentSyntax, crate::Error> {
-        self.finish_rewriting([])
-    }
-
-    pub(super) fn finish_rewriting(
+    /// Return a replacement only when the final syntax differs from the original.
+    pub(crate) fn finish<T>(
         self,
         rewrites: impl IntoIterator<Item = NodeId>,
-    ) -> Result<DocumentSyntax, crate::Error> {
+        read: super::ReadEdit<T>,
+    ) -> Result<Option<(DocumentSyntax, T)>, crate::Error> {
         let original = &self.original.source;
         let locate = |error: crate::Error| error.with_source(&original.text);
         let mut candidate = self.draft.freeze().map_err(|error| locate(error.into()))?;
@@ -261,7 +259,12 @@ impl<'doc> Editor<'doc> {
         let mut changes = Changes::between(original, &candidate, &syntax);
         changes.roots.extend(rewrites);
         if changes.is_empty() {
-            return candidate.commit(&original.text).map_err(locate);
+            // A replacement and a style request can reproduce the original
+            // text while changing the replacement's implicit type.
+            if candidate.needs_variant_check() {
+                candidate.commit(&original.text, read).map_err(locate)?;
+            }
+            return Ok(None);
         }
 
         syntax.preserve_items(original, (&candidate).into());
@@ -280,7 +283,7 @@ impl<'doc> Editor<'doc> {
         }
         .render(&syntax)
         .map_err(|error| error.with_source(&source.text))?;
-        candidate.commit(&output).map_err(locate)
+        candidate.commit(&output, read).map(Some).map_err(locate)
     }
 }
 

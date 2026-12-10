@@ -19,7 +19,7 @@ fn render_draft(original: &DocumentSyntax, draft: Draft) -> String {
         rendered.text,
         &source.text[rendered.span.end()..]
     );
-    candidate.commit(&output).unwrap();
+    candidate.commit(&output, |_, _| Ok(())).unwrap();
     output
 }
 
@@ -48,6 +48,7 @@ fn emission_accepts_syntax_without_source_locations() {
             text: " generated".to_owned(),
             placement: CommentPlacement::Inline,
             position: CommentPosition::After,
+            on_comma: false,
         }],
     }];
     let syntax = Syntax::<Option<astral_yaml::Span>> {
@@ -87,7 +88,13 @@ fn emission_accepts_syntax_without_source_locations() {
 #[test_case("!!bool 'true'", "!!bool true", true)]
 #[test_case("!!int '42'", "!!int 42", true)]
 #[test_case("!!float '1.0'", "!!float 1.0", true)]
-#[test_case("!custom 'true'", "!custom true", true)]
+#[test_case("!custom 'true'", "!custom true", false)]
+#[test_case("!custom 'hello'", "!custom hello", true)]
+#[test_case(
+    "!<tag:example.org,2026:bool> true",
+    "!<tag:example.org,2026:bool> 'true'",
+    true
+)]
 #[test_case("!custom ['true']", "!custom [true]", false)]
 #[test_case("!!str 42", "!!int 42", false)]
 #[test_case("1", "2", false)]
@@ -107,6 +114,13 @@ fn emitted_content_comparison_checks_shapes_values_and_alias_targets(
     let left = DocumentSyntax::parse(left).unwrap();
     let right = DocumentSyntax::parse(right).unwrap();
     assert_eq!(correspondence(&left, &right).is_some(), expected);
+}
+
+fn comments_match(before: &str, after: &str) -> bool {
+    let before = DocumentSyntax::parse(before).unwrap();
+    let after = DocumentSyntax::parse(after).unwrap();
+    let matched = correspondence(&before, &after).unwrap();
+    super::comments_preserved(&before, &after, &matched)
 }
 
 #[test_case(
@@ -189,13 +203,7 @@ fn emitted_content_comparison_checks_shapes_values_and_alias_targets(
     "added comment"
 )]
 fn comment_comparison_preserves_each_owners_order(before: &str, after: &str, expected: bool) {
-    let before = DocumentSyntax::parse(before).unwrap();
-    let after = DocumentSyntax::parse(after).unwrap();
-    let correspondence = correspondence(&before, &after).unwrap();
-    assert_eq!(
-        super::comments_preserved(&before, &after, &correspondence),
-        expected
-    );
+    assert_eq!(comments_match(before, after), expected);
 }
 
 fn scalar(
@@ -204,7 +212,9 @@ fn scalar(
     position: super::ScalarPosition,
     indent: usize,
 ) -> String {
-    super::scalar(value, style, position, indent, usize::MAX).unwrap()
+    super::scalar(value, style, position, indent, usize::MAX)
+        .unwrap()
+        .into_owned()
 }
 
 #[test_case(ScalarStyle::Plain)]
@@ -873,18 +883,9 @@ fn removed_properties_leave_room_for_retained_header_comments() {
     true;
     "scalar prefix across styles"
 )]
-fn detached_comments_preserve_their_structural_boundaries(
-    before: &str,
-    after: &str,
-    expected: bool,
-) {
-    let before = DocumentSyntax::parse(before).unwrap();
-    let after = DocumentSyntax::parse(after).unwrap();
-    let correspondence = correspondence(&before, &after).unwrap();
-    assert_eq!(
-        super::comments_preserved(&before, &after, &correspondence),
-        expected
-    );
+#[test_case("[a\n  , # gap\n  b]", "[ # gap\n  a, b]", false; "comma to opening delimiter")]
+fn comments_preserve_their_structural_boundaries(before: &str, after: &str, expected: bool) {
+    assert_eq!(comments_match(before, after), expected);
 }
 
 #[test]

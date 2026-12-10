@@ -91,21 +91,11 @@ impl<T: DeserializeOwned> Editable<T> {
             }
             crate::from_stream(stream).map(Some)
         })?;
-        match value {
-            Some(value) => Ok(Self { value, syntax }),
-            None => Self::from_syntax(syntax.escape_non_printable()?),
-        }
-    }
-
-    fn from_syntax(syntax: DocumentSyntax) -> Result<Self, Error> {
-        let value = astral_yaml::parse_with_options(syntax.source(), syntax.options())
-            .map_err(Error::from)
-            .and_then(|stream| crate::from_stream(&stream));
-
-        match value {
-            Ok(value) => Ok(Self { value, syntax }),
-            Err(error) => Err(error.retain_source(syntax.into_yaml())),
-        }
+        let (syntax, value) = match value {
+            Some(value) => (syntax, value),
+            None => syntax.escape_non_printable(crate::de::read_edit)?,
+        };
+        Ok(Self { value, syntax })
     }
 
     /// Edit the document starting at its root, and return the callback's result.
@@ -139,8 +129,9 @@ impl<T: DeserializeOwned> Editable<T> {
     ) -> Result<R, E> {
         let mut editor = Editor::new(&self.syntax);
         let result = edit::transaction(&mut editor, edit)?;
-        let syntax = editor.finish()?;
-        *self = Self::from_syntax(syntax)?;
+        if let Some((syntax, value)) = editor.finish([], crate::de::read_edit)? {
+            *self = Self { value, syntax };
+        }
         Ok(result)
     }
 

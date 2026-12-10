@@ -97,6 +97,9 @@ pub struct Comment<Location = Span> {
     pub(crate) text: String,
     pub(crate) placement: CommentPlacement,
     pub(crate) position: CommentPosition,
+    // Distinguishes an inline comment on a comma (including a trailing
+    // comma) from one on a property or closing delimiter.
+    pub(super) on_comma: bool,
     pub(crate) span: Location,
 }
 
@@ -121,8 +124,8 @@ pub enum CommentPosition {
     After,
 }
 
-impl CommentPosition {
-    pub(super) fn for_comment(
+impl Comment {
+    pub(super) fn from_attached(
         nodes: &[Node],
         owner: NodeId,
         attached: &AttachedComment<'_>,
@@ -130,40 +133,52 @@ impl CommentPosition {
     ) -> Self {
         let node = &nodes[owner.index()];
         let at = attached.comment.span.start();
-        if at < node.span.start() || (node.span.is_empty() && at < content_start) {
+        let mut on_comma = false;
+        let position = if at < node.span.start() || (node.span.is_empty() && at < content_start) {
             CommentPosition::Before
         } else if at < content_start {
             CommentPosition::Header
-        } else if attached.placement == CommentPlacement::Inline
-            && at < node.span.end()
-            && matches!(
-                node.kind,
-                NodeKind::Sequence {
-                    style: CollectionStyle::Flow,
-                    ..
-                } | NodeKind::Mapping {
-                    style: CollectionStyle::Flow,
-                    ..
-                }
-            )
+        } else if attached.placement == CommentPlacement::Detached
+            || (attached.placement == CommentPlacement::Inline
+                && at < node.span.end()
+                && matches!(
+                    node.kind,
+                    NodeKind::Sequence {
+                        style: CollectionStyle::Flow,
+                        ..
+                    } | NodeKind::Mapping {
+                        style: CollectionStyle::Flow,
+                        ..
+                    }
+                ))
         {
-            CommentPosition::Opening
-        } else if attached.placement == CommentPlacement::Detached {
-            let following = match &node.kind {
+            let (index, following) = match &node.kind {
                 NodeKind::Sequence { items, .. } => {
                     let index = items.partition_point(|id| nodes[id.index()].span.start() <= at);
-                    items.get(index).copied()
+                    (index, items.get(index).copied())
                 }
                 NodeKind::Mapping { entries, .. } => {
                     let index =
                         entries.partition_point(|&(key, _)| nodes[key.index()].span.start() <= at);
-                    entries.get(index).map(|&(key, _)| key)
+                    (index, entries.get(index).map(|&(key, _)| key))
                 }
-                _ => None,
+                _ => (0, None),
             };
-            following.map_or(CommentPosition::After, CommentPosition::BeforeChild)
+            if attached.placement == CommentPlacement::Inline && index == 0 {
+                CommentPosition::Opening
+            } else {
+                on_comma = attached.placement == CommentPlacement::Inline;
+                following.map_or(CommentPosition::After, CommentPosition::BeforeChild)
+            }
         } else {
             CommentPosition::After
+        };
+        Self {
+            text: attached.comment.text.to_owned(),
+            placement: attached.placement,
+            position,
+            on_comma,
+            span: attached.comment.span,
         }
     }
 }
@@ -215,6 +230,7 @@ impl<Location> Node<Location> {
                     text: comment.text,
                     placement: comment.placement,
                     position: comment.position,
+                    on_comma: comment.on_comma,
                 })
                 .collect(),
         }
@@ -226,6 +242,25 @@ impl<Location> Node<Location> {
             if comment.position == CommentPosition::BeforeChild(removed) {
                 comment.position =
                     following.map_or(CommentPosition::After, CommentPosition::BeforeChild);
+            }
+        }
+    }
+
+    /// A separator before the first surviving child has no preceding token.
+    /// Its comment can use the opening delimiter instead.
+    pub(super) fn resolve_commas(&mut self) {
+        for comment in self.comments.iter_mut().filter(|comment| comment.on_comma) {
+            let first = match &self.kind {
+                NodeKind::Sequence { items, .. } => items.first().copied(),
+                NodeKind::Mapping { entries, .. } => entries.first().map(|&(key, _)| key),
+                _ => {
+                    comment.on_comma = false;
+                    continue;
+                }
+            };
+            if first.is_none_or(|id| comment.position == CommentPosition::BeforeChild(id)) {
+                comment.on_comma = false;
+                comment.position = CommentPosition::Opening;
             }
         }
     }
@@ -270,8 +305,8 @@ impl<Location> Node<Location> {
 
 impl<Location> Comment<Location> {
     /// The text, placement, and position compared across edits, independent of source spans.
-    pub(super) fn attachment(&self) -> (&str, CommentPlacement, CommentPosition) {
-        (&self.text, self.placement, self.position)
+    pub(super) fn attachment(&self) -> (&str, CommentPlacement, CommentPosition, bool) {
+        (&self.text, self.placement, self.position, self.on_comma)
     }
 
     /// Return the comment text, excluding `#` and the line break.

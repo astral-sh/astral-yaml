@@ -101,13 +101,104 @@ fn a_requested_style_cannot_undo_a_typed_enum_replacement(style_first: bool) {
 }
 
 #[test]
-fn an_inserted_enum_accepts_a_compatible_style() {
-    let document = edit::<Vec<Local>>("[]", |root| {
+fn an_enum_deserialized_through_an_alias_protects_the_anchor() {
+    #[derive(Deserialize)]
+    struct Settings {
+        value: Tagged<String>,
+        copy: Option<Local>,
+    }
+
+    let mut doc = Editable::<Settings>::parse("value: &a !Payload '42'\ncopy: *a").unwrap();
+    let error = doc
+        .edit_at(["value"], |mut value| {
+            value.update(|value: Value| value)?;
+            value.set_scalar_style(ScalarStyle::Plain)
+        })
+        .unwrap_err();
+    assert_eq!(error.message, "requested style changes the scalar type");
+    assert_eq!(
+        doc.value().copy.as_ref().unwrap().0,
+        Message::Payload(serde_json::json!("42"))
+    );
+
+    doc.edit(|root| {
+        let mut map = root.into_mapping()?;
+        map.remove("copy")?;
+        map.value_at(0)?.set_scalar_style(ScalarStyle::Plain)
+    })
+    .unwrap();
+    assert_eq!(doc.value().value.value, "42");
+}
+
+#[test_case(true, "null"; "style before replacement")]
+#[test_case(false, "42"; "style after replacement recreates the original syntax")]
+fn a_requested_style_cannot_change_a_replacement_for_a_loaded_enum(style_first: bool, value: &str) {
+    let mut doc = Editable::<Local>::parse("!Payload 42").unwrap();
+    let error = doc
+        .edit(|mut root| {
+            root.set(123)?;
+            if style_first {
+                root.set_scalar_style(ScalarStyle::Plain)?;
+            }
+            root.set(Tagged {
+                tag: "!Payload".to_owned(),
+                value,
+            })?;
+            if !style_first {
+                root.set_scalar_style(ScalarStyle::Plain)?;
+            }
+            Ok(())
+        })
+        .unwrap_err();
+    assert_eq!(error.message, "requested style changes the scalar type");
+    assert_eq!(doc.source(), "!Payload 42");
+}
+
+#[test]
+fn a_new_tagged_scalar_is_checked_as_a_variant_of_the_destination_type() {
+    let mut document = edit::<Vec<Local>>("[]", |root| {
         root.into_sequence()?
-            .push(Local(Message::Text("42".into())))?
+            .push(Local(Message::Payload(serde_json::json!("42"))))?
             .set_scalar_style(ScalarStyle::SingleQuoted)
     });
-    assert_eq!(document.value()[0].0, Message::Text("42".into()));
+    let error = document
+        .edit(|root| {
+            let mut items = root.into_sequence()?;
+            items.remove(0)?;
+            items
+                .push(Tagged {
+                    tag: "!Payload".to_owned(),
+                    value: "43",
+                })?
+                .set_scalar_style(ScalarStyle::Plain)
+        })
+        .unwrap_err();
+    assert_eq!(error.message, "requested style changes the scalar type");
+    assert_eq!(error.source_range().unwrap().text(), "43");
+    assert_eq!(
+        document.value()[0].0,
+        Message::Payload(serde_json::json!("42"))
+    );
+}
+
+#[test_case(true; "style before replacement")]
+#[test_case(false; "style after replacement")]
+fn replacing_a_serialized_variant_with_a_data_tag_allows_restyling(style_first: bool) {
+    let doc = edit::<Value>("null", |mut root| {
+        root.set(Local(Message::Text("text".into())))?;
+        if style_first {
+            root.set_scalar_style(ScalarStyle::SingleQuoted)?;
+        }
+        root.set(Tagged {
+            tag: "!Port".to_owned(),
+            value: 42,
+        })?;
+        if !style_first {
+            root.set_scalar_style(ScalarStyle::SingleQuoted)?;
+        }
+        Ok(())
+    });
+    assert_eq!(doc.source(), "!<!Port> '42'");
 }
 
 #[test]
@@ -125,6 +216,7 @@ fn nested_variants_and_data_tags_with_the_same_name_have_distinct_style_rules() 
 
             items.item(0)?.set_scalar_style(ScalarStyle::SingleQuoted)?;
             assert_eq!(items.item(0)?.read::<Tagged<u16>>()?.value, 42);
+            items.item(1)?.update(|variant: Value| variant)?;
             items.item(1)?.set_scalar_style(ScalarStyle::SingleQuoted)
         })
         .unwrap_err();
@@ -734,4 +826,51 @@ fn incompatible_scalar_requests_fail_in_either_order(style: ScalarStyle, value: 
     assert!(before.message.contains("requested style"));
     assert_eq!(before.message, after.message);
     assert_eq!(document.source(), "'old'");
+}
+
+// https://yaml.org/spec/1.2.2/#74-flow-collection-styles
+#[test]
+fn comments_on_flow_commas_stay_between_the_same_items() {
+    let source = "[1 # item\n , # gap\n 2\n\n # detached\n\n , # end\n ] # list";
+    let mut doc = Editable::<Vec<u16>>::parse(source).unwrap();
+    doc.edit(|root| root.into_sequence()?.push(3).map(|_| ()))
+        .unwrap();
+    insta::assert_snapshot!(doc.source(), @"
+    [1 # item
+      , # gap
+      2, 3
+    \x20\x20
+      # detached
+      , # end
+      ]
+    ... # list
+    ");
+    let error = doc
+        .edit(|mut root| root.set_collection_style(CollectionStyle::Block))
+        .unwrap_err();
+    assert_eq!(
+        error.message,
+        "requested style is not representable in this context"
+    );
+}
+
+#[test]
+fn a_comment_before_the_first_remaining_key_moves_to_the_opening_brace() {
+    let mut doc = Editable::<Value>::parse("{a: 1 # item\n , # gap\n b: 2}").unwrap();
+    insta::assert_snapshot!(doc.syntax().normalized_yaml().unwrap(), @"
+    {a: 1 # item
+      , # gap
+      b: 2}
+    ");
+    doc.edit(|root| root.into_mapping()?.remove_at(0)).unwrap();
+    insta::assert_snapshot!(doc.source(), @"
+    { # gap
+      b: 2}
+    ");
+}
+
+#[test]
+fn replacing_a_collection_with_a_scalar_keeps_the_separator_comment() {
+    let doc = edit::<Value>("[a\n , # gap\n b]", |mut root| root.set(42));
+    insta::assert_snapshot!(doc.source(), @"42 # gap");
 }

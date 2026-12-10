@@ -148,6 +148,23 @@ struct Comments<'comments, Location> {
 }
 
 impl<'comments, Location> Comments<'comments, Location> {
+    fn comma_before(&self, child: NodeId) -> bool {
+        self.remaining
+            .iter()
+            .take_while(|comment| comment.position == CommentPosition::BeforeChild(child))
+            .any(|comment| comment.on_comma)
+    }
+
+    /// Normally the comma precedes the current child's inline comment. A
+    /// comma with its own comment must instead start a separate line.
+    fn flow_suffix(&self, next: Option<NodeId>) -> &'static str {
+        if next.is_some_and(|child| !self.comma_before(child)) {
+            ","
+        } else {
+            ""
+        }
+    }
+
     fn at_opening(&self) -> bool {
         self.remaining
             .first()
@@ -161,7 +178,7 @@ impl<'comments, Location> Comments<'comments, Location> {
     }
 
     fn take(&mut self, placement: CommentPlacement) -> Option<&'comments Comment<Location>> {
-        self.take_if(|comment| comment.placement == placement)
+        self.take_if(|comment| comment.placement == placement && !comment.on_comma)
     }
 
     fn take_if(
@@ -227,7 +244,9 @@ impl<'comments, Location> Comments<'comments, Location> {
             || self
                 .remaining
                 .iter()
-                .filter(|comment| comment.placement == CommentPlacement::Inline)
+                .filter(|comment| {
+                    comment.placement == CommentPlacement::Inline && !comment.on_comma
+                })
                 .count()
                 > 1
     }
@@ -498,6 +517,12 @@ impl<'syntax, Location: Copy + Into<Option<Span>>> Emitter<'syntax, '_, Location
             comments.take_if(|comment| comment.position == CommentPosition::BeforeChild(child))
         {
             self.line(indent)?;
+            if comment.on_comma {
+                self.push(", ")?;
+                self.comment_text(&comment.text)?;
+                self.line(indent)?;
+                continue;
+            }
             if !matches!(self.ending, EmitterEnding::BlockScalar) {
                 self.push("\n")?;
             }
@@ -552,6 +577,7 @@ impl<'syntax, Location: Copy + Into<Option<Span>>> Emitter<'syntax, '_, Location
         has_entries: bool,
     ) -> Result<(), Error> {
         let mut needs_separator = has_entries;
+        let commented_comma = comments.remaining.iter().any(|comment| comment.on_comma);
         let node_span = self.document.nodes[id.index()].span.into();
         while let Some(comment) = comments.take_if(|comment| {
             // Without a last entry, full-line comments inside the delimiters
@@ -563,12 +589,16 @@ impl<'syntax, Location: Copy + Into<Option<Span>>> Emitter<'syntax, '_, Location
                 .into()
                 .zip(node_span)
                 .is_some_and(|(comment, node)| comment.end() <= node.end());
-            full_line && (id != self.document.root || inside)
+            comment.on_comma || (full_line && (id != self.document.root || inside))
         }) {
             // Close the last entry before emitting a collection-owned suffix.
             // In particular, an omitted value otherwise starts at the closing
             // delimiter and captures the intervening comments as its prefix.
-            if needs_separator {
+            // If the comma has its own comment, keep earlier comments before it.
+            if needs_separator && (!commented_comma || comment.on_comma) {
+                if comment.on_comma {
+                    self.line(indent)?;
+                }
                 self.push(",")?;
                 needs_separator = false;
             }
@@ -649,7 +679,7 @@ impl<'syntax, Location: Copy + Into<Option<Span>>> Emitter<'syntax, '_, Location
                     self.line(indent)?;
                 }
                 for (index, &(key, value)) in entries.iter().enumerate() {
-                    if index != 0 {
+                    if index != 0 && !comments.comma_before(key) {
                         if is_flow {
                             self.push(" ")?;
                         } else {
@@ -670,8 +700,8 @@ impl<'syntax, Location: Copy + Into<Option<Span>>> Emitter<'syntax, '_, Location
                     )?;
                     self.key(key, Context::value(indent, is_flow, indent), depth + 1)?;
                     self.push(":")?;
-                    let suffix = if is_flow && index + 1 != entries.len() {
-                        ","
+                    let suffix = if is_flow {
+                        comments.flow_suffix(entries.get(index + 1).map(|&(key, _)| key))
                     } else {
                         ""
                     };
@@ -708,14 +738,14 @@ impl<'syntax, Location: Copy + Into<Option<Span>>> Emitter<'syntax, '_, Location
         if context.in_flow() {
             self.flow_start("[", id, comments, indent + 2)?;
             for (index, &item) in items.iter().enumerate() {
-                if index != 0 {
+                if index != 0 && !comments.comma_before(item) {
                     self.push(" ")?;
                 }
                 self.between(comments, item, indent + 2)?;
                 self.node(
                     item,
                     Context::flow(indent + 2),
-                    if index + 1 == items.len() { "" } else { "," },
+                    comments.flow_suffix(items.get(index + 1).copied()),
                     depth + 1,
                 )?;
             }
@@ -937,8 +967,13 @@ pub(super) fn key_form<Location>(
     let position = if flow {
         ScalarPosition::Flow
     } else if *style == ScalarStyle::Plain && !value.contains('\n') {
-        // The following separator can make a final ':' plain content.
-        ScalarPosition::BlockKey
+        // Count any quotes needed before retained whitespace. In column
+        // zero the whitespace can also turn a key into a document marker.
+        if implicit_key_padding.is_some_and(|padding| padding > 0) {
+            ScalarPosition::Document
+        } else {
+            ScalarPosition::BlockKey
+        }
     } else {
         ScalarPosition::Block
     };
@@ -1092,17 +1127,27 @@ fn scalar(
     position: ScalarPosition,
     indent: usize,
     limit: usize,
-) -> Option<String> {
+) -> Option<Cow<'_, str>> {
     // Check the generated scalar in its actual flow/block context. This also
     // handles plain-scalar punctuation, folding, and explicit indentation.
     let candidate = match style {
         // Core null, boolean and numeric spellings are already safe plain tokens.
         // Probing them as untagged scalars can impose numeric limits on text that
         // has a different type in the document, such as `!!str 1e9999`.
-        ScalarStyle::Plain if schema::classify(value) != ScalarType::String => {
-            return Some(value.to_owned());
+        ScalarStyle::Plain => {
+            let (collection, key) = match position {
+                ScalarPosition::Block | ScalarPosition::Document => (CollectionStyle::Block, false),
+                ScalarPosition::BlockKey => (CollectionStyle::Block, true),
+                ScalarPosition::Flow => (CollectionStyle::Flow, false),
+                ScalarPosition::FlowKey => (CollectionStyle::Flow, true),
+            };
+            if schema::classify(value) != ScalarType::String
+                || astral_yaml::emit::plain_string(value, collection, key)
+            {
+                return Some(Cow::Borrowed(value));
+            }
+            flow_scalar(value, indent, limit)?
         }
-        ScalarStyle::Plain => flow_scalar(value, indent, limit)?,
         ScalarStyle::SingleQuoted if !value.chars().any(crate::ser::requires_double_quotes) => {
             format!(
                 "'{}'",
@@ -1118,7 +1163,7 @@ fn scalar(
         | ScalarStyle::DoubleQuoted
         | ScalarStyle::Literal
         | ScalarStyle::Folded => {
-            return Some(quoted(value));
+            return Some(Cow::Owned(quoted(value)));
         }
     };
     let source = match position {
@@ -1161,18 +1206,18 @@ fn scalar(
             && node.anchor.is_none()
             && stream.comments().is_empty()
     });
-    Some(if matches { candidate } else { quoted(value) })
+    Some(Cow::Owned(if matches { candidate } else { quoted(value) }))
 }
 
 /// Require the intended content, alias targets, styles, and comments after reparsing.
 pub(super) fn check_rendered<Location: Copy>(
     expected: Syntax<'_, Location>,
-    parsed: DocumentSyntax,
+    parsed: &DocumentSyntax,
     span: Span,
     requested_styles: &[NodeId],
-) -> Result<DocumentSyntax, Error> {
+) -> Result<Vec<Option<NodeId>>, Error> {
     let error = |message| Error::new(message, span);
-    let matched = correspondence(expected, &parsed)
+    let matched = correspondence(expected, parsed)
         .ok_or_else(|| error("emission changed YAML content or alias identity"))?;
 
     for &id in requested_styles {
@@ -1185,10 +1230,10 @@ pub(super) fn check_rendered<Location: Copy>(
             ));
         }
     }
-    if !comments_preserved(expected, &parsed, &matched) {
+    if !comments_preserved(expected, parsed, &matched) {
         return Err(error("emission changed comment ownership or placement"));
     }
-    Ok(parsed)
+    Ok(matched)
 }
 
 /// Match nodes by traversal order and check that aliases reach matching targets.
@@ -1220,7 +1265,13 @@ pub(super) fn correspondence<'syntax, Location: 'syntax>(
                     style: right_style,
                 },
             ) => {
-                if a != b || !same_scalar_type(a, left.tag.as_deref(), *left_style, *right_style) {
+                // A local tag can represent a buffered enum variant. Keep
+                // its implicit payload type even during normalization. Any
+                // style explicitly requested is already in the candidate.
+                let tag = left
+                    .tag()
+                    .filter(|tag| crate::with::yaml_tag::local_name(tag).is_none());
+                if a != b || !same_scalar_type(a, tag, *left_style, *right_style) {
                     return None;
                 }
             }
@@ -1270,7 +1321,10 @@ pub(super) fn comments_preserved<'syntax, Location: 'syntax>(
                 if left.text != right.text || left.placement != right.placement {
                     return false;
                 }
-                if left.placement != CommentPlacement::Detached {
+                if left.on_comma != right.on_comma {
+                    return false;
+                }
+                if !left.on_comma && left.placement != CommentPlacement::Detached {
                     return true;
                 }
                 let left = detached_position(&left_node.kind, left.position);

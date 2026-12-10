@@ -470,6 +470,7 @@ impl InlineLayout {
             .enumerate()
             .filter_map(|(index, comment)| {
                 (comment.placement == CommentPlacement::Inline
+                    && !comment.on_comma
                     && comment.span.is_none_or(|span| body.contains(span)))
                 .then_some(index)
             })
