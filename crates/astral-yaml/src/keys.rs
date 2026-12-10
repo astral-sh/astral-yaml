@@ -34,7 +34,7 @@ pub(crate) fn check_immediate(nodes: &[Node<'_>], entries: &[crate::Entry]) -> R
     }
 
     let mut small = [""; 16];
-    let mut large = (entries.len() > small.len()).then(|| HashSet::with_capacity(entries.len()));
+    let mut large = None;
 
     for (index, entry) in entries.iter().enumerate() {
         let node = &nodes[entry.key.index()];
@@ -47,11 +47,12 @@ pub(crate) fn check_immediate(nodes: &[Node<'_>], entries: &[crate::Entry]) -> R
         }
 
         let text = scalar.value.as_ref();
-        let duplicate = if let Some(seen) = &mut large {
-            !seen.insert(text)
-        } else {
+        let duplicate = if entries.len() <= small.len() {
             small[index] = text;
             small[..index].contains(&text)
+        } else {
+            let seen = large.get_or_insert_with(|| HashSet::with_capacity(entries.len()));
+            !seen.insert(text)
         };
         if duplicate {
             return Err(Error::new(DUPLICATE, node.span));
@@ -173,8 +174,8 @@ pub fn check_draft<'a, E: Entry + 'a, I: Input<'a, E>>(
     keys.check_mapping(input, entries)
 }
 
-// Each emitted key is a separate document. Intern its text before dropping the
-// temporary syntax tree. Node IDs belong to one document, identities to the mapping.
+// Keys that need parsing get separate syntax trees. Intern their text so the
+// identities outlive those trees and can be compared across the mapping.
 pub(crate) fn check_emitted<'a>(
     entries: impl ExactSizeIterator<Item = (bool, &'a str)>,
     options: ParseOptions,
@@ -183,7 +184,11 @@ pub(crate) fn check_emitted<'a>(
     keys.identities.reserve(entries.len());
     let mut seen = HashSet::with_capacity(entries.len());
     for (string, source) in entries {
-        let kind = schema::resolve_scalar(source, crate::ScalarStyle::Plain, None)?;
+        let kind = if string {
+            ScalarType::String
+        } else {
+            schema::resolve_scalar(source, crate::ScalarStyle::Plain, None)?
+        };
         let identity = if string && !source.starts_with('"') {
             // A plain string such as `---` can be a document marker in isolation.
             keys.intern(Key::String(source.into()))
