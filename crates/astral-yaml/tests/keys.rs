@@ -54,9 +54,8 @@ use test_case::test_case;
 #[test_case("[&a [&b [*a]], {*b : x, [*a]: y}]", "[*a]")]
 #[test_case("{{a: 1, a: 2}: x}", "a")]
 #[test_case("{? {ok: {x: 0, x: 1}}: a, other: b}", "x")]
-#[test_case("{first: 0, 1: a, 01: b}", "01")]
+#[test_case("{first: 0, 1: a, [2]: b, 01: c}", "01")]
 #[test_case("{first: 0, [a]: 1, [a]: 2}", "[a]")]
-#[test_case("{1: a, [2]: b, 01: c}", "01")]
 #[test_case("--- {a: 0}\n--- {b: 1, b: 2}", "b")]
 #[test_case(
     "{0xffffffffffffffffffffffffffffffff: a, +340282366920938463463374607431768211455: b}",
@@ -128,23 +127,19 @@ fn deeply_shared_keys_do_not_expand_aliases() {
     assert_eq!(error.location.span.slice(&source), Some("[*a4095, *a4095]"));
 }
 
-#[test_case("[&a [*a, *a], &b [*a, *a], &c [*b, *b], &d [*c, *c], {*d : x, other: y}]"; "sequence")]
-#[test_case("[&a {x: *a, y: *a}, &b [*a, *a], &c [*b, *b], &d [*c, *c], {*d : x, other: y}]"; "mapping")]
-fn recursive_keys_bound_repeated_comparisons(source: &str) {
+#[test_case("[*a, *a]", "{*d : x}" => Ok(()); "single key needs no comparison")]
+#[test_case("[*a, *a]", "{*d : x, other: y}" => Err("mapping key work limit exceeded"); "sequence")]
+#[test_case("{x: *a, y: *a}", "{*d : x, other: y}" => Err("mapping key work limit exceeded"); "mapping")]
+fn recursive_key_comparisons_obey_the_work_limit(
+    recursive: &str,
+    mapping: &str,
+) -> Result<(), &'static str> {
+    let source = format!("[&a {recursive}, &b [*a, *a], &c [*b, *b], &d [*c, *c], {mapping}]");
     let options = ParseOptions {
         max_nodes: 20,
         ..ParseOptions::default()
     };
-    let error = parse_with_options(source, options).unwrap_err();
-    assert_eq!(error.message, "mapping key work limit exceeded");
-}
-
-#[test]
-fn a_single_key_needs_no_comparison() {
-    let source = "[&a [*a, *a], &b [*a, *a], &c [*b, *b], &d [*c, *c], {*d : x}]";
-    let options = ParseOptions {
-        max_nodes: 16,
-        ..ParseOptions::default()
-    };
-    parse_with_options(source, options).unwrap();
+    parse_with_options(&source, options)
+        .map(|_| ())
+        .map_err(|error| error.message)
 }
