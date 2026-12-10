@@ -147,6 +147,25 @@ pub fn from_document_with_policy<'de, T: Deserialize<'de>>(
 }
 
 #[cfg(feature = "editable")]
+impl<T: de::DeserializeOwned> crate::editable::Loaded<T> {
+    /// Deserialize a single editable document, remembering which tagged scalars
+    /// Serde interpreted as implicitly typed enum payloads.
+    pub(crate) fn read(stream: &Stream<'_>) -> Result<Self> {
+        let budget = Budget::new(DEFAULT_WORK_LIMIT);
+        let mut input = Parsed::new(stream, 0);
+        let variants = std::cell::RefCell::new(Vec::new());
+        input.buffered_variants = Some(&variants);
+        let value = Context::new(input, &budget)
+            .deserialize(stream.documents()[0].root)
+            .map_err(|error| error.with_source(stream.source()))?;
+        Ok(Self {
+            value,
+            buffered_variants: variants.into_inner(),
+        })
+    }
+}
+
+#[cfg(feature = "editable")]
 impl<'de> crate::syntax::ValueRef<'de> {
     pub(crate) fn deserialize<T: Deserialize<'de>>(self) -> Result<T> {
         Context::new(self, &Budget::new(DEFAULT_WORK_LIMIT)).deserialize(self.root())
@@ -308,6 +327,11 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         variant: &'input str,
         visitor: V,
     ) -> Result<V::Value> {
+        #[cfg(feature = "editable")]
+        if matches!(node.kind(), NodeKind::Scalar(_)) {
+            self.context.input.buffered_variant(self.id);
+        }
+
         // Serde's untagged-enum buffer accepts maps but rejects enum input.
         // Keep this conversion confined to the explicitly opted-in node.
         let mut map = TagMapping {

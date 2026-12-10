@@ -56,6 +56,12 @@ impl<'doc> Editor<'doc> {
         }
     }
 
+    pub(crate) fn protect_buffered_variants(&mut self, ids: &[NodeId]) {
+        for &id in ids {
+            self.draft.protect_buffered_variant(id);
+        }
+    }
+
     pub(crate) fn root(&self) -> NodeId {
         self.draft.root()
     }

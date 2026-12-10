@@ -50,8 +50,14 @@ pub type EditableYaml = Editable<serde::de::IgnoredAny>;
 /// ```
 #[derive(Debug)]
 pub struct Editable<T> {
-    value: T,
     syntax: DocumentSyntax,
+    loaded: Loaded<T>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Loaded<T> {
+    pub(crate) value: T,
+    pub(crate) buffered_variants: Vec<astral_yaml::NodeId>,
 }
 
 impl<T: DeserializeOwned> FromStr for Editable<T> {
@@ -84,18 +90,18 @@ impl<T: DeserializeOwned> Editable<T> {
     /// does not contain exactly one document, cannot be deserialized as `T`, or
     /// exceeds a resource limit.
     pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Self, Error> {
-        let (syntax, value) = DocumentSyntax::load(source, options, |stream| {
+        let (syntax, loaded) = DocumentSyntax::load(source, options, |stream| {
             // Escaping changes source spans. In that case, deserialize the rewritten text.
             if stream.source().contains(crate::ser::non_printable) {
                 return Ok(None);
             }
-            crate::from_stream(stream).map(Some)
+            Loaded::read(stream).map(Some)
         })?;
-        let (syntax, value) = match value {
-            Some(value) => (syntax, value),
-            None => syntax.escape_non_printable(|stream| crate::from_stream(stream))?,
+        let (syntax, loaded) = match loaded {
+            Some(loaded) => (syntax, loaded),
+            None => syntax.escape_non_printable(Loaded::read)?,
         };
-        Ok(Self { value, syntax })
+        Ok(Self { syntax, loaded })
     }
 
     /// Edit the document starting at its root, and return the callback's result.
@@ -128,9 +134,10 @@ impl<T: DeserializeOwned> Editable<T> {
         edit: impl FnOnce(Cursor<'_, '_>) -> Result<R, E>,
     ) -> Result<R, E> {
         let mut editor = Editor::new(&self.syntax);
+        editor.protect_buffered_variants(&self.loaded.buffered_variants);
         let result = edit::transaction(&mut editor, edit)?;
-        if let Some((syntax, value)) = editor.finish([], |stream| crate::from_stream(stream))? {
-            *self = Self { value, syntax };
+        if let Some((syntax, loaded)) = editor.finish([], Loaded::read)? {
+            *self = Self { syntax, loaded };
         }
         Ok(result)
     }
@@ -182,7 +189,7 @@ impl<T> Editable<T> {
     /// Return the value from the last successful parse or edit.
     #[must_use]
     pub fn value(&self) -> &T {
-        &self.value
+        &self.loaded.value
     }
 
     /// Return the document's syntax and source.
@@ -212,6 +219,6 @@ impl<T> Editable<T> {
     /// Consume the document and return its deserialized value.
     #[must_use]
     pub fn into_inner(self) -> T {
-        self.value
+        self.loaded.value
     }
 }

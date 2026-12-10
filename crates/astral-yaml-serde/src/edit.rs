@@ -251,9 +251,9 @@ impl<'edit, 'doc> Cursor<'edit, 'doc> {
 
     /// Request a style for the selected scalar.
     ///
-    /// For a variant written with [`crate::with::yaml_tag`] in this transaction,
-    /// the style must preserve the payload's implicit type. Serde can buffer
-    /// the payload before selecting the variant.
+    /// For a [`crate::with::yaml_tag`] variant buffered when the typed document
+    /// was loaded or serialized in this transaction, the style must preserve
+    /// the payload's implicit type.
     ///
     /// # Errors
     /// Returns an error if the node is not a scalar or the style changes its YAML type.

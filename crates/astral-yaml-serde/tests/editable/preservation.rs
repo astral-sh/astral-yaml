@@ -100,6 +100,61 @@ fn a_requested_style_cannot_undo_a_typed_enum_replacement(style_first: bool) {
     assert_eq!(document.value().0, Message::Payload(serde_json::json!(42)));
 }
 
+#[test_case(false; "loaded payload")]
+#[test_case(true; "payload after a committed edit")]
+fn a_style_request_preserves_the_loaded_enum_payload_type(replace: bool) {
+    let mut doc = Editable::<Local>::parse("!Payload 42").unwrap();
+    if replace {
+        doc.edit(|mut root| root.set(Local(Message::Payload(serde_json::json!(43)))))
+            .unwrap();
+    }
+    let source = doc.to_yaml();
+    let error = doc
+        .edit(|mut root| root.set_scalar_style(ScalarStyle::SingleQuoted))
+        .unwrap_err();
+    assert_eq!(error.message, "requested style changes the scalar type");
+    assert_eq!(doc.source(), source);
+}
+
+#[test]
+fn an_enum_deserialized_through_an_alias_protects_the_anchor() {
+    #[derive(Deserialize)]
+    struct Settings {
+        value: Tagged<String>,
+        copy: Local,
+    }
+
+    let mut doc = Editable::<Settings>::parse("value: &a !Payload '42'\ncopy: *a").unwrap();
+    let error = doc
+        .edit_at(["value"], |mut value| {
+            value.update(|value: Value| value)?;
+            value.set_scalar_style(ScalarStyle::Plain)
+        })
+        .unwrap_err();
+    assert_eq!(error.message, "requested style changes the scalar type");
+    assert_eq!(doc.value().value.value, "42");
+    assert_eq!(
+        doc.value().copy.0,
+        Message::Payload(serde_json::json!("42"))
+    );
+}
+
+#[test]
+fn a_requested_style_cannot_change_a_replacement_for_a_loaded_enum() {
+    let mut doc = Editable::<Local>::parse("!Payload 42").unwrap();
+    let error = doc
+        .edit(|mut root| {
+            root.set_scalar_style(ScalarStyle::Plain)?;
+            root.set(Tagged {
+                tag: "!Payload".to_owned(),
+                value: "null",
+            })
+        })
+        .unwrap_err();
+    assert_eq!(error.message, "requested style changes the scalar type");
+    assert_eq!(doc.source(), "!Payload 42");
+}
+
 #[test]
 fn an_inserted_enum_accepts_a_compatible_style() {
     let document = edit::<Vec<Local>>("[]", |root| {

@@ -16,7 +16,7 @@ struct Membership {
     parent: Option<NodeId>,
     is_key: bool,
     requested_style: bool,
-    // This transaction serialized the tag for an enum variant.
+    // The payload must retain its implicit type for Serde enum buffering.
     enum_variant: bool,
 }
 
@@ -115,6 +115,10 @@ enum Destination {
 }
 
 impl Draft {
+    pub(super) fn protect_buffered_variant(&mut self, id: NodeId) {
+        self.membership_mut(id).enum_variant = true;
+    }
+
     pub(super) fn root(&self) -> NodeId {
         self.root
     }
@@ -267,9 +271,13 @@ impl Draft {
             self.slots.push(Slot::live(node, Some(parent), variant));
         } else {
             let requested = generated && self.preserve_style(root, &mut node, variant)?;
+            let local_tag = node
+                .tag()
+                .and_then(crate::with::yaml_tag::local_name)
+                .is_some();
             let membership = self.membership_mut(root);
             membership.requested_style = requested;
-            membership.enum_variant = variant;
+            membership.enum_variant = variant || (local_tag && membership.enum_variant);
             let old = &mut self.slots[root.index()].node;
             node.anchor = old.anchor.take();
             node.comments = std::mem::take(&mut old.comments);
@@ -313,7 +321,7 @@ impl Draft {
                 // tag or text. In Value, the same tag and text mean an identity edit.
                 let resolution_tag = replacement.tag.as_deref().filter(|&tag| {
                     !variant
-                        && (membership.requested_style
+                        && ((membership.requested_style && !membership.enum_variant)
                             || crate::with::yaml_tag::local_name(tag).is_none()
                             || (old.tag() == Some(tag) && old_value == value))
                 });
