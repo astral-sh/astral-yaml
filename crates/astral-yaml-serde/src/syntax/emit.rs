@@ -577,6 +577,7 @@ impl<'syntax, Location: Copy + Into<Option<Span>>> Emitter<'syntax, '_, Location
         has_entries: bool,
     ) -> Result<(), Error> {
         let mut needs_separator = has_entries;
+        let commented_comma = comments.remaining.iter().any(|comment| comment.on_comma);
         let node_span = self.document.nodes[id.index()].span.into();
         while let Some(comment) = comments.take_if(|comment| {
             // Without a last entry, full-line comments inside the delimiters
@@ -593,7 +594,8 @@ impl<'syntax, Location: Copy + Into<Option<Span>>> Emitter<'syntax, '_, Location
             // Close the last entry before emitting a collection-owned suffix.
             // In particular, an omitted value otherwise starts at the closing
             // delimiter and captures the intervening comments as its prefix.
-            if needs_separator {
+            // If the comma has its own comment, keep earlier comments before it.
+            if needs_separator && (!commented_comma || comment.on_comma) {
                 if comment.on_comma {
                     self.line(indent)?;
                 }

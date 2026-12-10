@@ -789,16 +789,19 @@ fn incompatible_scalar_requests_fail_in_either_order(style: ScalarStyle, value: 
 // https://yaml.org/spec/1.2.2/#74-flow-collection-styles
 #[test]
 fn comments_on_flow_commas_stay_between_the_same_items() {
-    let mut doc =
-        Editable::<Vec<u16>>::parse("[1 # item\n , # gap\n 2\n , # end\n ] # list").unwrap();
+    let source = "[1 # item\n , # gap\n 2\n\n # detached\n\n , # end\n ] # list";
+    let mut doc = Editable::<Vec<u16>>::parse(source).unwrap();
     doc.edit(|root| root.into_sequence()?.push(3).map(|_| ()))
         .unwrap();
     insta::assert_snapshot!(doc.source(), @"
     [1 # item
       , # gap
       2, 3
+    \x20\x20
+      # detached
       , # end
-      ] # list
+      ]
+    ... # list
     ");
     let error = doc
         .edit(|mut root| root.set_collection_style(CollectionStyle::Block))
