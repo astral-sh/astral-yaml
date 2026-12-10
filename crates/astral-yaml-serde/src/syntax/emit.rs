@@ -1092,17 +1092,27 @@ fn scalar(
     position: ScalarPosition,
     indent: usize,
     limit: usize,
-) -> Option<String> {
+) -> Option<Cow<'_, str>> {
     // Check the generated scalar in its actual flow/block context. This also
     // handles plain-scalar punctuation, folding, and explicit indentation.
     let candidate = match style {
         // Core null, boolean and numeric spellings are already safe plain tokens.
         // Probing them as untagged scalars can impose numeric limits on text that
         // has a different type in the document, such as `!!str 1e9999`.
-        ScalarStyle::Plain if schema::classify(value) != ScalarType::String => {
-            return Some(value.to_owned());
+        ScalarStyle::Plain => {
+            let (collection, key) = match position {
+                ScalarPosition::Block | ScalarPosition::Document => (CollectionStyle::Block, false),
+                ScalarPosition::BlockKey => (CollectionStyle::Block, true),
+                ScalarPosition::Flow => (CollectionStyle::Flow, false),
+                ScalarPosition::FlowKey => (CollectionStyle::Flow, true),
+            };
+            if schema::classify(value) != ScalarType::String
+                || astral_yaml::emit::plain_string(value, collection, key)
+            {
+                return Some(Cow::Borrowed(value));
+            }
+            flow_scalar(value, indent, limit)?
         }
-        ScalarStyle::Plain => flow_scalar(value, indent, limit)?,
         ScalarStyle::SingleQuoted if !value.chars().any(crate::ser::requires_double_quotes) => {
             format!(
                 "'{}'",
@@ -1118,7 +1128,7 @@ fn scalar(
         | ScalarStyle::DoubleQuoted
         | ScalarStyle::Literal
         | ScalarStyle::Folded => {
-            return Some(quoted(value));
+            return Some(Cow::Owned(quoted(value)));
         }
     };
     let source = match position {
@@ -1161,7 +1171,7 @@ fn scalar(
             && node.anchor.is_none()
             && stream.comments().is_empty()
     });
-    Some(if matches { candidate } else { quoted(value) })
+    Some(Cow::Owned(if matches { candidate } else { quoted(value) }))
 }
 
 /// Require the intended content, alias targets, styles, and comments after reparsing.

@@ -204,7 +204,9 @@ fn scalar(
     position: super::ScalarPosition,
     indent: usize,
 ) -> String {
-    super::scalar(value, style, position, indent, usize::MAX).unwrap()
+    super::scalar(value, style, position, indent, usize::MAX)
+        .unwrap()
+        .into_owned()
 }
 
 #[test_case(ScalarStyle::Plain)]

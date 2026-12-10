@@ -89,8 +89,10 @@ const CLASSES: [u8; 256] = {
     classes
 };
 
+/// Whether the default quoting policy emits this string in plain style.
 #[inline]
-fn plain(value: &str, style: CollectionStyle, key: bool) -> bool {
+#[must_use]
+pub fn plain(value: &str, style: CollectionStyle, key: bool) -> bool {
     let bytes = value.as_bytes();
     let Some(&first) = bytes.first() else {
         return false;
