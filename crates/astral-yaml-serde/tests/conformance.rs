@@ -1,6 +1,7 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::Path;
 
+use astral_yaml_dev::fixtures;
 use serde_json::Value;
 
 // JSON cannot represent YAML's non-core tags. The deserializer rejects them.
@@ -9,50 +10,28 @@ const CASES_WITH_NON_CORE_TAGS: &[&str] = &[
     "P76L", "UGM3", "Z67P", "Z9M4",
 ];
 
-fn corpus_paths() -> Vec<PathBuf> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/yaml-test-suite");
-    let mut directories = vec![root];
-    let mut inputs = Vec::new();
-
-    while let Some(directory) = directories.pop() {
-        for entry in fs::read_dir(directory).unwrap() {
-            let path = entry.unwrap().path();
-
-            if path.is_dir() {
-                directories.push(path);
-            } else if path.file_name().is_some_and(|name| name == "in.yaml") {
-                inputs.push(path);
-            }
-        }
-    }
-
-    inputs.sort();
-    assert_eq!(inputs.len(), 402);
-    inputs
-}
-
 #[test]
-fn yaml_test_suite_json_values() {
-    let mut count = 0;
+fn yaml_test_suite_values() {
+    let mut json_count = 0;
     let mut rejected = Vec::new();
 
-    for path in corpus_paths() {
+    for path in fixtures::yaml_test_suite() {
         let directory = path.parent().unwrap();
-        let json_path = directory.join("in.json");
-
-        if directory.join("error").exists() || !json_path.exists() {
+        let case = directory.file_name().unwrap().to_str().unwrap();
+        if directory.join("error").exists() || fixtures::DUPLICATE_KEYS.contains(&case) {
             continue;
         }
 
-        let case = directory.file_name().unwrap().to_str().unwrap();
         let source = fs::read_to_string(&path).unwrap();
-        let json = fs::read_to_string(json_path).unwrap();
-        let expected = serde_json::Deserializer::from_str(&json)
-            .into_iter::<Value>()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
         let stream = astral_yaml::parse(&source)
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        check_yaml_round_trip(&path, &stream);
+
+        let json_path = directory.join("in.json");
+        if !json_path.exists() {
+            continue;
+        }
+        json_count += 1;
         let actual: Result<Vec<Value>, _> = (0..stream.documents().len())
             .map(|index| astral_yaml_serde::from_document(&stream, index))
             .collect();
@@ -67,6 +46,11 @@ fn yaml_test_suite_json_values() {
             );
             rejected.push(case.to_owned());
         } else {
+            let json = fs::read_to_string(json_path).unwrap();
+            let expected = serde_json::Deserializer::from_str(&json)
+                .into_iter::<Value>()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
             assert_eq!(
                 actual.unwrap_or_else(|error| panic!("{}: {error}", path.display())),
                 expected,
@@ -74,40 +58,22 @@ fn yaml_test_suite_json_values() {
                 path.display()
             );
         }
-
-        count += 1;
     }
 
-    assert_eq!(count, 279);
+    assert_eq!(json_count, 279);
     assert_eq!(rejected, CASES_WITH_NON_CORE_TAGS);
 }
 
-#[test]
-fn yaml_test_suite_values_round_trip() {
+fn check_yaml_round_trip(path: &Path, stream: &astral_yaml::Stream<'_>) {
     use astral_yaml_serde::Value;
 
-    for path in corpus_paths() {
-        let directory = path.parent().unwrap();
-        // The parser also rejects the duplicate keys in these event fixtures.
-        let case = directory.file_name().unwrap().to_str().unwrap();
-        if directory.join("error").exists() || matches!(case, "2JQS" | "X38W") {
-            continue;
-        }
-
-        let source = fs::read_to_string(&path).unwrap();
-        let stream = astral_yaml::parse(&source)
+    for index in 0..stream.documents().len() {
+        let value: Value = astral_yaml_serde::from_document(stream, index)
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-        let values = (0..stream.documents().len())
-            .map(|index| astral_yaml_serde::from_document::<Value>(&stream, index))
-            .collect::<Result<Vec<_>, _>>()
+        let yaml = astral_yaml_serde::to_string(&value)
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-
-        for value in values {
-            let yaml = astral_yaml_serde::to_string(&value)
-                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-            let actual: Value = astral_yaml_serde::from_str(&yaml)
-                .unwrap_or_else(|error| panic!("{}: {error}\n{yaml}", path.display()));
-            assert_eq!(actual, value, "{}\n{yaml}", path.display());
-        }
+        let actual: Value = astral_yaml_serde::from_str(&yaml)
+            .unwrap_or_else(|error| panic!("{}: {error}\n{yaml}", path.display()));
+        assert_eq!(actual, value, "{}\n{yaml}", path.display());
     }
 }

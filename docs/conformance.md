@@ -3,6 +3,16 @@
 astral-yaml parses [YAML 1.2.2](https://yaml.org/spec/1.2.2/) and resolves
 scalar types using the [core schema](https://yaml.org/spec/1.2.2/#103-core-schema).
 
+## Character encodings
+
+For byte input, `Source::from_bytes` uses YAML's
+[encoding detection rules](https://yaml.org/spec/1.2.2/#52-character-encodings).
+A nonempty stream must begin with a byte order mark or an ASCII character.
+
+`parse` and `parse_with_options` take already decoded text. They accept an
+initial non-ASCII character without a byte order mark. For example, `parse("é")`
+succeeds, while `Source::from_bytes("é".as_bytes())` returns an error.
+
 ## Scalars and mapping keys
 
 The parser stores each scalar’s resolved type alongside its decoded text and
