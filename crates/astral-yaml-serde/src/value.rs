@@ -2,6 +2,7 @@ use crate::{Tagged, tagged::is_core_tag};
 use serde::de::{EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor};
 use serde::ser;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::HashMap;
 use std::fmt;
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
 use std::mem::discriminant;
@@ -176,29 +177,58 @@ impl PartialEq for Value {
             }
             (Self::String(left), Self::String(right)) => left == right,
             (Self::Sequence(left), Self::Sequence(right)) => left == right,
-            (Self::Mapping(left), Self::Mapping(right)) => {
-                if left.len() != right.len() {
-                    return false;
-                }
-
-                let mut remaining: Vec<_> = right.iter().collect();
-
-                // Consume one matching entry per iteration. Searching in reverse
-                // lets swap_remove pop entries when the mappings share their order.
-                for entry in left.iter().rev() {
-                    let Some(index) = remaining.iter().rposition(|candidate| *candidate == entry)
-                    else {
-                        return false;
-                    };
-                    remaining.swap_remove(index);
-                }
-
-                true
-            }
+            (Self::Mapping(left), Self::Mapping(right)) => mapping_eq(left, right),
             (Self::Tagged(left), Self::Tagged(right)) => left == right,
             _ => false,
         }
     }
+}
+
+fn mapping_eq(left: &[(Value, Value)], right: &[(Value, Value)]) -> bool {
+    const SMALL: usize = 32;
+
+    if left.len() != right.len() {
+        return false;
+    }
+
+    // Track matches in small mappings without allocating or hashing entries.
+    if left.len() <= SMALL {
+        let mut indices: [usize; SMALL] = std::array::from_fn(|i| i);
+        for (start, entry) in left.iter().enumerate() {
+            let remaining = &mut indices[start..right.len()];
+            let Some(index) = remaining.iter().position(|&i| entry == &right[i]) else {
+                return false;
+            };
+            remaining.swap(0, index);
+        }
+        return true;
+    }
+
+    // Equal entries in the same order need no indexing.
+    let Some(index) = left.iter().zip(right).position(|(a, b)| a != b) else {
+        return true;
+    };
+    let left = &left[index..];
+    let right = &right[index..];
+    if left.len() == 1 {
+        return false;
+    }
+
+    // Manually constructed mappings may repeat keys and even entire entries.
+    let mut remaining = HashMap::with_capacity(right.len());
+    for entry in right {
+        *remaining.entry(entry).or_insert(0usize) += 1;
+    }
+    for entry in left {
+        let Some(count) = remaining.get_mut(entry) else {
+            return false;
+        };
+        if *count == 0 {
+            return false;
+        }
+        *count -= 1;
+    }
+    true
 }
 
 impl Eq for Value {}
@@ -295,6 +325,12 @@ impl<'de> Deserialize<'de> for Value {
     }
 }
 
+// Bound preallocation when an external deserializer supplies an untrusted hint.
+fn collection<T>(size_hint: Option<usize>) -> Vec<T> {
+    const MAX_BYTES: usize = 1024 * 1024;
+    Vec::with_capacity(size_hint.unwrap_or(0).min(MAX_BYTES / size_of::<T>()))
+}
+
 struct ValueVisitor;
 
 impl<'de> Visitor<'de> for ValueVisitor {
@@ -348,7 +384,7 @@ impl<'de> Visitor<'de> for ValueVisitor {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<Value, A::Error> {
-        let mut items = Vec::new();
+        let mut items = collection(sequence.size_hint());
         while let Some(item) = sequence.next_element()? {
             items.push(item);
         }
@@ -356,7 +392,7 @@ impl<'de> Visitor<'de> for ValueVisitor {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
-        let mut entries = Vec::new();
+        let mut entries = collection(map.size_hint());
         while let Some(entry) = map.next_entry()? {
             entries.push(entry);
         }

@@ -1,5 +1,6 @@
 mod deserializer;
 mod input;
+pub(crate) mod mapping;
 mod scalar;
 
 use crate::Error;

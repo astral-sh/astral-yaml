@@ -5,7 +5,7 @@ use astral_yaml::schema::Integer;
 use serde::de::value::{
     BorrowedStrDeserializer, MapAccessDeserializer, MapDeserializer, SeqDeserializer,
 };
-use serde::de::{EnumAccess, IntoDeserializer, Visitor};
+use serde::de::{DeserializeSeed, EnumAccess, IntoDeserializer, Visitor};
 use serde::{Deserializer, forward_to_deserialize_any};
 use std::iter;
 
@@ -171,12 +171,7 @@ impl<'de> ValueDeserializer<'_, 'de> {
                 SeqDeserializer::new(items.iter().map(|item| self.child(item)))
                     .deserialize_any(visitor)
             }
-            Value::Mapping(entries) => {
-                let entries = entries
-                    .iter()
-                    .map(|(key, value)| (self.child(key), self.child(value)));
-                MapDeserializer::new(entries).deserialize_any(visitor)
-            }
+            Value::Mapping(entries) => de::mapping::visit(self, entries, visitor),
             Value::Tagged(tagged) => {
                 // A tag and its payload belong to the same YAML node. In a
                 // manually built tree, each additional tag adds a level.
@@ -287,6 +282,26 @@ impl<'de> ValueDeserializer<'_, 'de> {
         Err(Error::new(
             "expected an enum name or a single-entry mapping",
         ))
+    }
+}
+
+impl<'de> de::mapping::DeserializeEntry<'de, &'de (Value, Value)> for ValueDeserializer<'_, 'de> {
+    fn key<S: DeserializeSeed<'de>>(
+        self,
+        entry: &'de (Value, Value),
+        _: usize,
+        seed: S,
+    ) -> Result<S::Value, Error> {
+        seed.deserialize(self.child(&entry.0))
+    }
+
+    fn value<S: DeserializeSeed<'de>>(
+        self,
+        entry: &'de (Value, Value),
+        _: usize,
+        seed: S,
+    ) -> Result<S::Value, Error> {
+        seed.deserialize(self.child(&entry.1))
     }
 }
 

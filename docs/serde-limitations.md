@@ -1,9 +1,5 @@
 # Serde limitations
 
-If you use astral-yaml via astral-yaml-serde, you will
-inherit several limitations from Serde. This page attempts
-to document them.
-
 ## Enums and flattened fields
 
 Suppose your configuration accepts a single `Device`. You add an untagged
@@ -60,7 +56,19 @@ Use `Spanned<Devices>` to capture the span of the whole value. Similarly,
 wrap a struct with flattened fields in `Spanned` or `Commented` to capture
 its span or comments.
 
-## Optional values with application tags
+## Optional values
+
+Without an explicit tag, `None`, `Some(())`, `Some(None)`, and
+`Some(Value::Null)` all serialize as `null`. Deserializing `null` as
+`Option<T>` gives `None`. To distinguish a present null, use a struct
+with a named field so that `Some` serializes as a mapping like `{value: null}`.
+
+`Option<Tagged<T>>` also reads `!!null null` as `None`, discarding the tag.
+`Tagged<Option<T>>` keeps the tag and reads the payload as `None`.
+Serializing `Tagged<Option<T>>` fails for a `Some` payload with `!!null`
+or a `None` payload with `!!str` or `!`.
+
+### Optional values with application tags
 
 With `Tagged<Option<String>>`, both `!Text null` and `!Text "null"` give
 you the tag `!Text` and the value `None`. The deserializer checks the

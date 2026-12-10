@@ -294,7 +294,11 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         visitor.visit_enum(Enumeration {
             de: self,
             variant: tag,
-            value: VariantValue::Tagged,
+            value: if is_core_tag(tag) {
+                VariantValue::CoreTag
+            } else {
+                VariantValue::ApplicationTag(None)
+            },
         })
     }
 
@@ -349,8 +353,14 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
     }
 
     fn scalar(self, expected: ScalarType) -> Result<(ScalarOf<'input, 'de, I>, ScalarType)> {
-        let node = self.node()?;
+        self.scalar_node(self.node()?, expected)
+    }
 
+    fn scalar_node(
+        self,
+        node: I::Node<'input>,
+        expected: ScalarType,
+    ) -> Result<(ScalarOf<'input, 'de, I>, ScalarType)> {
         self.reject_tag(node)?;
         let (scalar, kind) = self.scalar_value(node)?;
 
@@ -450,21 +460,7 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
                 .map_err(|(index, error)| error.in_path(format_args!(".key_at({index})")))?;
         }
 
-        let mut access = Mapping {
-            de: self,
-            entries,
-            index: 0,
-            pending: None,
-        };
-
-        let result = visitor
-            .visit_map(&mut access)
-            .map_err(|error: Error| error.located(node.span()))?;
-        if access.index != entries.len() || access.pending.is_some() {
-            return Err(Error::at("mapping was not fully consumed", node.span()));
-        }
-
-        Ok(result)
+        super::mapping::visit(self, entries, visitor).map_err(|error| error.located(node.span()))
     }
 
     fn seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
@@ -666,11 +662,12 @@ impl<'input, 'de: 'input, I: Input<'de>> de::Deserializer<'de>
     }
 
     fn deserialize_bytes<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
-        if matches!(self.node()?.kind(), NodeKind::Sequence { .. }) {
-            return self.seq(visitor);
+        let node = self.node()?;
+        if matches!(node.kind(), NodeKind::Sequence { .. }) {
+            return self.seq_node(node, visitor);
         }
 
-        let (s, _) = self.scalar(ScalarType::String)?;
+        let (s, _) = self.scalar_node(node, ScalarType::String)?;
 
         match s.borrowed() {
             Some(text) => visitor.visit_borrowed_bytes(text.as_bytes()),
@@ -790,7 +787,7 @@ impl<'input, 'de: 'input, I: Input<'de>> de::Deserializer<'de>
             return visitor.visit_enum(Enumeration {
                 de: self,
                 variant: tag,
-                value: VariantValue::Tagged,
+                value: VariantValue::ApplicationTag(None),
             });
         }
 
@@ -798,7 +795,7 @@ impl<'input, 'de: 'input, I: Input<'de>> de::Deserializer<'de>
 
         match node.kind() {
             NodeKind::Scalar(_) => {
-                let (scalar, _) = self.scalar(ScalarType::String)?;
+                let (scalar, _) = self.scalar_node(node, ScalarType::String)?;
                 visitor.visit_enum(Enumeration {
                     de: self,
                     variant: scalar.value(),
@@ -951,66 +948,38 @@ impl<'input, 'de: 'input, I: Input<'de>> SeqAccess<'de> for &mut Sequence<'input
     }
 }
 
-struct Mapping<'input, I, E> {
-    de: Deserializer<&'input Context<'input, I>>,
-    entries: &'input [E],
-    index: usize,
-    pending: Option<&'input E>,
-}
-
-impl<'input, 'de: 'input, I: Input<'de, Entry = E>, E: Entry + 'input> Mapping<'input, I, E> {
-    fn value_error(&self, key: NodeId, error: Error) -> Error {
-        if let Ok(node) = self.de.context.input.node(key)
-            && let NodeKind::Scalar(scalar) = node.kind()
-            && node.tag().is_none_or(is_core_tag)
-            && scalar.resolved_type() == ScalarType::String
-        {
-            error.in_path(format_args!("[{:?}]", scalar.value()))
-        } else {
-            let index = self.index - 1;
-            error.in_path(format_args!(".value_at({index})"))
-        }
-    }
-}
-
-impl<'input, 'de: 'input, I: Input<'de, Entry = E>, E: Entry + 'input> MapAccess<'de>
-    for &mut Mapping<'input, I, E>
+impl<'input, 'de: 'input, I: Input<'de>> super::mapping::DeserializeEntry<'de, &'input I::Entry>
+    for Deserializer<&'input Context<'input, I>>
 {
-    type Error = Error;
-
-    fn next_key_seed<K: DeserializeSeed<'de>>(&mut self, seed: K) -> Result<Option<K::Value>> {
-        if self.pending.is_some() {
-            return Err(Error::new("mapping value was not consumed"));
-        }
-
-        let index = self.index;
-        let Some(entry) = self.entries.get(index) else {
-            return Ok(None);
-        };
-
-        self.pending = Some(entry);
-        self.index += 1;
-        self.de
-            .child(entry.ids().0)
+    fn key<S: DeserializeSeed<'de>>(
+        self,
+        entry: &'input I::Entry,
+        index: usize,
+        seed: S,
+    ) -> Result<S::Value> {
+        self.child(entry.ids().0)
             .deserialize_seed(seed)
-            .map(Some)
             .map_err(|error| error.in_path(format_args!(".key_at({index})")))
     }
 
-    fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value> {
-        let (key, value) = self
-            .pending
-            .take()
-            .ok_or_else(|| Error::new("mapping value requested before key"))?
-            .ids();
-        self.de
-            .child(value)
-            .deserialize_seed(seed)
-            .map_err(|error| self.value_error(key, error))
-    }
-
-    fn size_hint(&self) -> Option<usize> {
-        Some(self.entries.len() - self.index)
+    fn value<S: DeserializeSeed<'de>>(
+        self,
+        entry: &'input I::Entry,
+        index: usize,
+        seed: S,
+    ) -> Result<S::Value> {
+        let (key, value) = entry.ids();
+        self.child(value).deserialize_seed(seed).map_err(|error| {
+            if let Ok(node) = self.context.input.node(key)
+                && let NodeKind::Scalar(scalar) = node.kind()
+                && node.tag().is_none_or(is_core_tag)
+                && scalar.resolved_type() == ScalarType::String
+            {
+                error.in_path(format_args!("[{:?}]", scalar.value()))
+            } else {
+                error.in_path(format_args!(".value_at({index})"))
+            }
+        })
     }
 }
 
@@ -1066,7 +1035,7 @@ struct Enumeration<'input, I> {
 enum VariantValue<'input> {
     Unit,
     Node(NodeId),
-    Tagged,
+    CoreTag,
     ApplicationTag(Option<&'input str>),
 }
 
@@ -1074,14 +1043,9 @@ impl<'input, 'de: 'input, I: Input<'de>> Enumeration<'input, I> {
     fn payload(&self) -> Result<Deserializer<&'input Context<'input, I>>> {
         match self.value {
             VariantValue::Unit => Err(Error::new("expected a variant payload")),
-            VariantValue::Node(id) => {
-                self.de.node()?;
-                Ok(self.de.child(id))
-            }
-            VariantValue::Tagged | VariantValue::ApplicationTag(_) => {
-                let tag_state = if matches!(self.value, VariantValue::Tagged)
-                    && self.de.node()?.tag().is_some_and(is_core_tag)
-                {
+            VariantValue::Node(id) => Ok(self.de.child(id)),
+            VariantValue::CoreTag | VariantValue::ApplicationTag(_) => {
+                let tag_state = if matches!(self.value, VariantValue::CoreTag) {
                     TagState::ConsumedCore
                 } else {
                     TagState::ConsumedApplication
@@ -1103,7 +1067,14 @@ impl<'input, 'de: 'input, I: Input<'de>> EnumAccess<'de> for Enumeration<'input,
     type Variant = Self;
 
     fn variant_seed<V: DeserializeSeed<'de>>(self, seed: V) -> Result<(V::Value, Self)> {
-        let variant = seed.deserialize(self.de.variant_name(self.variant)?)?;
+        let name = match self.value {
+            // Scalar names and mapping keys already charged their text.
+            VariantValue::Unit | VariantValue::Node(_) => self.variant.into_deserializer(),
+            VariantValue::CoreTag | VariantValue::ApplicationTag(_) => {
+                self.de.variant_name(self.variant)?
+            }
+        };
+        let variant = seed.deserialize(name)?;
         Ok((variant, self))
     }
 }
@@ -1235,7 +1206,7 @@ mod tests {
             let access = super::Enumeration {
                 de,
                 variant: "long-tag",
-                value: VariantValue::Tagged,
+                value: VariantValue::ApplicationTag(None),
             };
 
             match access.variant_seed(PhantomData::<String>) {
