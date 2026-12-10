@@ -352,6 +352,14 @@ fn prefix_boms_and_multiple_restricted_quoted_characters() {
     assert_eq!(error.location.span.slice(source), Some("\u{80}"));
 }
 
+// https://yaml.org/spec/1.2.2/#51-character-set
+#[test]
+fn restricted_characters_in_flow_pairs_and_document_prefixes() {
+    let source = "\u{feff}['\u{80}': \"\u{feff}\", '\u{7f}']\n\u{feff}--- '\u{ffff}' # \u{9f}";
+    let error = parse(source).unwrap_err();
+    assert_eq!(error.location.span.slice(source), Some("\u{9f}"));
+}
+
 // https://yaml.org/spec/1.2.2/#823-block-nodes
 #[test]
 fn under_indented_quoted_scalars_require_an_opt_in() {

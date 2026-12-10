@@ -8,7 +8,7 @@ mod policy;
 mod tag;
 
 pub use crate::Collection;
-pub use crate::parser::exceeds_implicit_key_limit;
+pub use crate::parser::{exceeds_implicit_key_limit, non_printable};
 pub use flow::{FlowWrite, LimitedWriter};
 pub use layout::{Layout, Position, separate};
 pub use policy::{ListIndentation, QuotingStyle, SerializationPolicy};
@@ -29,15 +29,6 @@ pub fn non_finite_float(value: f64) -> Option<&'static str> {
     } else {
         Some(".inf")
     }
-}
-
-/// Whether a character is outside the [YAML printable character set].
-///
-/// [YAML printable character set]: https://yaml.org/spec/1.2.2/#51-character-set
-#[must_use]
-pub fn non_printable(c: char) -> bool {
-    (c.is_control() && !matches!(c, '\t' | '\n' | '\r' | '\u{85}'))
-        || matches!(c, '\u{fffe}' | '\u{ffff}')
 }
 
 /// Whether the emitter requires a double-quoted scalar for a non-printable

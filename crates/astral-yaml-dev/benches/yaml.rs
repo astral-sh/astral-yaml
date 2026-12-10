@@ -57,6 +57,16 @@ mod astral {
         });
     }
 
+    #[divan::bench(args = ["ascii", "bom", "unicode"])]
+    fn parse_quoted_sequence(bencher: Bencher, kind: &str) {
+        let prefix = if kind == "bom" { "\u{feff}" } else { "" };
+        let item = if kind == "unicode" { "café" } else { "cafe" };
+        let source = format!("{prefix}[{}]", format!("\"{item}\", ").repeat(4096));
+        bencher.bench_local(|| {
+            black_box(astral_yaml::parse(black_box(&source)).unwrap());
+        });
+    }
+
     #[divan::bench(args = [8, 4096])]
     fn serialize_integer_keys(bencher: Bencher, count: usize) {
         let values = integer_keys(count);
