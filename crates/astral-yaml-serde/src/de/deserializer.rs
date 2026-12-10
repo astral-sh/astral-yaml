@@ -450,21 +450,7 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
                 .map_err(|(index, error)| error.in_path(format_args!(".key_at({index})")))?;
         }
 
-        let mut access = Mapping {
-            de: self,
-            entries,
-            index: 0,
-            pending: None,
-        };
-
-        let result = visitor
-            .visit_map(&mut access)
-            .map_err(|error: Error| error.located(node.span()))?;
-        if access.index != entries.len() || access.pending.is_some() {
-            return Err(Error::at("mapping was not fully consumed", node.span()));
-        }
-
-        Ok(result)
+        super::mapping::visit(self, entries, visitor).map_err(|error| error.located(node.span()))
     }
 
     fn seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
@@ -951,66 +937,38 @@ impl<'input, 'de: 'input, I: Input<'de>> SeqAccess<'de> for &mut Sequence<'input
     }
 }
 
-struct Mapping<'input, I, E> {
-    de: Deserializer<&'input Context<'input, I>>,
-    entries: &'input [E],
-    index: usize,
-    pending: Option<&'input E>,
-}
-
-impl<'input, 'de: 'input, I: Input<'de, Entry = E>, E: Entry + 'input> Mapping<'input, I, E> {
-    fn value_error(&self, key: NodeId, error: Error) -> Error {
-        if let Ok(node) = self.de.context.input.node(key)
-            && let NodeKind::Scalar(scalar) = node.kind()
-            && node.tag().is_none_or(is_core_tag)
-            && scalar.resolved_type() == ScalarType::String
-        {
-            error.in_path(format_args!("[{:?}]", scalar.value()))
-        } else {
-            let index = self.index - 1;
-            error.in_path(format_args!(".value_at({index})"))
-        }
-    }
-}
-
-impl<'input, 'de: 'input, I: Input<'de, Entry = E>, E: Entry + 'input> MapAccess<'de>
-    for &mut Mapping<'input, I, E>
+impl<'input, 'de: 'input, I: Input<'de>> super::mapping::DeserializeEntry<'de, &'input I::Entry>
+    for Deserializer<&'input Context<'input, I>>
 {
-    type Error = Error;
-
-    fn next_key_seed<K: DeserializeSeed<'de>>(&mut self, seed: K) -> Result<Option<K::Value>> {
-        if self.pending.is_some() {
-            return Err(Error::new("mapping value was not consumed"));
-        }
-
-        let index = self.index;
-        let Some(entry) = self.entries.get(index) else {
-            return Ok(None);
-        };
-
-        self.pending = Some(entry);
-        self.index += 1;
-        self.de
-            .child(entry.ids().0)
+    fn key<S: DeserializeSeed<'de>>(
+        self,
+        entry: &'input I::Entry,
+        index: usize,
+        seed: S,
+    ) -> Result<S::Value> {
+        self.child(entry.ids().0)
             .deserialize_seed(seed)
-            .map(Some)
             .map_err(|error| error.in_path(format_args!(".key_at({index})")))
     }
 
-    fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value> {
-        let (key, value) = self
-            .pending
-            .take()
-            .ok_or_else(|| Error::new("mapping value requested before key"))?
-            .ids();
-        self.de
-            .child(value)
-            .deserialize_seed(seed)
-            .map_err(|error| self.value_error(key, error))
-    }
-
-    fn size_hint(&self) -> Option<usize> {
-        Some(self.entries.len() - self.index)
+    fn value<S: DeserializeSeed<'de>>(
+        self,
+        entry: &'input I::Entry,
+        index: usize,
+        seed: S,
+    ) -> Result<S::Value> {
+        let (key, value) = entry.ids();
+        self.child(value).deserialize_seed(seed).map_err(|error| {
+            if let Ok(node) = self.context.input.node(key)
+                && let NodeKind::Scalar(scalar) = node.kind()
+                && node.tag().is_none_or(is_core_tag)
+                && scalar.resolved_type() == ScalarType::String
+            {
+                error.in_path(format_args!("[{:?}]", scalar.value()))
+            } else {
+                error.in_path(format_args!(".value_at({index})"))
+            }
+        })
     }
 }
 

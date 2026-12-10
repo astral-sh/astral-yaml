@@ -376,7 +376,15 @@ impl<'de> Deserialize<'de> for ProtocolMap {
     "duplicate key"
 )]
 fn map_visitors_must_follow_the_protocol(source: &str) -> Result<(), String> {
-    from_str::<ProtocolMap>(source)
+    let direct = from_str::<ProtocolMap>(source);
+    if let Ok(value) = from_str::<Value>(source) {
+        let stored = ProtocolMap::deserialize(&value);
+        assert_eq!(
+            stored.as_ref().err().map(|error| &error.message),
+            direct.as_ref().err().map(|error| &error.message),
+        );
+    }
+    direct
         .map(|_| ())
         .map_err(|error| diagnostic_snapshot(source, error))
 }
