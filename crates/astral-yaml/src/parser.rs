@@ -1120,9 +1120,9 @@ impl<'source> Parser<'source> {
     }
 
     fn check_mapping(&mut self, id: NodeId, entries: &[Entry]) -> Result<()> {
-        // String keys can be compared now. Aliases in other keys may refer
+        // Scalar keys can be compared now. Aliases in other keys may refer
         // to an enclosing collection that is still being parsed.
-        if !crate::keys::check_strings(&self.nodes, entries)? {
+        if !crate::keys::check_immediate(&self.nodes, entries)? {
             self.deferred_keys.push(id);
         }
         Ok(())
@@ -1564,7 +1564,6 @@ impl<'source> Parser<'source> {
 
                 let entry = self.flow_pair(start, key, b']', parent, depth + 2)?;
                 let pair = self.empty(start)?;
-                self.check_mapping(pair, std::slice::from_ref(&entry))?;
                 self.nodes[pair.0].span.end = entry.span.end;
                 self.nodes[pair.0].kind = NodeKind::Mapping {
                     entries: vec![entry],

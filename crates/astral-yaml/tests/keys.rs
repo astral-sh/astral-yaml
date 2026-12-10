@@ -56,6 +56,7 @@ use test_case::test_case;
 #[test_case("{? {ok: {x: 0, x: 1}}: a, other: b}", "x")]
 #[test_case("{first: 0, 1: a, 01: b}", "01")]
 #[test_case("{first: 0, [a]: 1, [a]: 2}", "[a]")]
+#[test_case("{1: a, [2]: b, 01: c}", "01")]
 #[test_case("--- {a: 0}\n--- {b: 1, b: 2}", "b")]
 #[test_case(
     "{0xffffffffffffffffffffffffffffffff: a, +340282366920938463463374607431768211455: b}",
@@ -136,4 +137,14 @@ fn recursive_keys_bound_repeated_comparisons(source: &str) {
     };
     let error = parse_with_options(source, options).unwrap_err();
     assert_eq!(error.message, "mapping key work limit exceeded");
+}
+
+#[test]
+fn a_single_key_needs_no_comparison() {
+    let source = "[&a [*a, *a], &b [*a, *a], &c [*b, *b], &d [*c, *c], {*d : x}]";
+    let options = ParseOptions {
+        max_nodes: 16,
+        ..ParseOptions::default()
+    };
+    parse_with_options(source, options).unwrap();
 }

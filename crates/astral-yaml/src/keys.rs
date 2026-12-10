@@ -28,7 +28,11 @@ pub(crate) fn check_deferred(
 
 /// Return false if a key needs general node comparison. Most mappings have
 /// just a few string keys and need no allocation.
-pub(crate) fn check_strings(nodes: &[Node<'_>], entries: &[crate::Entry]) -> Result<bool, Error> {
+pub(crate) fn check_immediate(nodes: &[Node<'_>], entries: &[crate::Entry]) -> Result<bool, Error> {
+    if entries.len() < 2 {
+        return Ok(true);
+    }
+
     let mut small = [""; 16];
     let mut large = (entries.len() > small.len()).then(|| HashSet::with_capacity(entries.len()));
 
@@ -38,7 +42,8 @@ pub(crate) fn check_strings(nodes: &[Node<'_>], entries: &[crate::Entry]) -> Res
             return Ok(false);
         };
         if scalar.resolved_type != ScalarType::String || node.tag.is_some() {
-            return Ok(false);
+            drop(large);
+            return check_scalars(nodes, entries);
         }
 
         let text = scalar.value.as_ref();
@@ -49,6 +54,24 @@ pub(crate) fn check_strings(nodes: &[Node<'_>], entries: &[crate::Entry]) -> Res
             small[..index].contains(&text)
         };
         if duplicate {
+            return Err(Error::new(DUPLICATE, node.span));
+        }
+    }
+    Ok(true)
+}
+
+// Scalar keys need no traversal or document-wide identity table.
+#[cold]
+fn check_scalars(nodes: &[Node<'_>], entries: &[crate::Entry]) -> Result<bool, Error> {
+    let mut seen = HashSet::with_capacity(entries.len());
+    for entry in entries {
+        let node = &nodes[entry.key.index()];
+        let NodeKind::Scalar(scalar) = &node.kind else {
+            return Ok(false);
+        };
+        let tag = node.tag.as_ref().map(|tag| tag.value.as_ref());
+        let key = Key::<&str>::scalar(scalar.resolved_type, &scalar.value, tag);
+        if !seen.insert(key) {
             return Err(Error::new(DUPLICATE, node.span));
         }
     }
@@ -157,11 +180,16 @@ pub(crate) fn check_emitted<'a>(
     options: ParseOptions,
 ) -> Result<(), &'static str> {
     let mut keys = Keys::<Box<str>>::new(options);
+    keys.identities.reserve(entries.len());
     let mut seen = HashSet::with_capacity(entries.len());
     for (string, source) in entries {
+        let kind = schema::resolve_scalar(source, crate::ScalarStyle::Plain, None)?;
         let identity = if string && !source.starts_with('"') {
             // A plain string such as `---` can be a document marker in isolation.
             keys.intern(Key::String(source.into()))
+        } else if kind != ScalarType::String && !source.is_empty() {
+            // Untagged numbers, booleans and null need no syntax tree.
+            keys.intern(Key::scalar(kind, source, None))
         } else {
             let stream =
                 crate::parse_with_options(source, options).map_err(|error| error.message)?;
@@ -195,12 +223,19 @@ enum Key<T> {
     Reference(NodeId),
 }
 
+fn application_tag(tag: Option<&str>) -> Option<&str> {
+    tag.filter(|tag| !schema::is_core_tag(tag))
+}
+
 impl<T> Key<T> {
     /// Normalize a scalar whose type and range were resolved during parsing.
-    fn scalar<'a>(kind: ScalarType, text: &'a str) -> Self
+    fn scalar<'a>(kind: ScalarType, text: &'a str, tag: Option<&'a str>) -> Self
     where
         T: From<&'a str>,
     {
+        if let Some(tag) = application_tag(tag) {
+            return Key::Tagged(tag.into(), text.into());
+        }
         match kind {
             ScalarType::Null => Key::Null,
             ScalarType::Bool => Key::Bool(text.eq_ignore_ascii_case("true")),
@@ -374,10 +409,6 @@ impl<T: Eq + Hash> Keys<T> {
         }
 
         let node = input.node(id, depth)?;
-        let tag = node
-            .tag
-            .filter(|tag| !schema::is_core_tag(tag))
-            .map(T::from);
         match node.kind {
             Kind::Alias { target } => {
                 // Following an alias to an enclosing collection can bring us
@@ -397,10 +428,7 @@ impl<T: Eq + Hash> Keys<T> {
                 }
             }
             Kind::Scalar((text, kind)) => {
-                let key = match tag {
-                    Some(tag) => Key::Tagged(tag, text.into()),
-                    None => Key::scalar(kind, text),
-                };
+                let key = Key::scalar(kind, text, node.tag);
                 let identity = self.intern(key);
                 self.visited.insert(id, Visit::Complete(identity));
                 self.children.push(identity);
@@ -409,7 +437,11 @@ impl<T: Eq + Hash> Keys<T> {
                 self.limits
                     .charge(items.len(), node.tag)
                     .ok_or_else(|| input.error(id, Failure::WorkLimit))?;
-                self.start(id, tag, Collection::Sequence);
+                self.start(
+                    id,
+                    application_tag(node.tag).map(T::from),
+                    Collection::Sequence,
+                );
                 self.pending
                     .extend(items.iter().rev().map(|&item| Step::Enter(item, depth + 1)));
             }
@@ -417,7 +449,11 @@ impl<T: Eq + Hash> Keys<T> {
                 self.limits
                     .charge(entries.len() * 2, node.tag)
                     .ok_or_else(|| input.error(id, Failure::WorkLimit))?;
-                self.start(id, tag, Collection::Mapping);
+                self.start(
+                    id,
+                    application_tag(node.tag).map(T::from),
+                    Collection::Mapping,
+                );
                 for entry in entries.iter().rev() {
                     let (key, value) = entry.ids();
                     self.pending.push(Step::Enter(value, depth + 1));
@@ -479,6 +515,7 @@ mod tests {
         assert_eq!(error, "mapping key work limit exceeded");
     }
 
+    #[test_case::test_case("1e9999", "float out of range"; "numeric limit on a scalar key")]
     #[test_case::test_case("{port: 1e9999}", "float out of range"; "numeric limit on a value in a key")]
     #[test_case::test_case("a\n--- b", "expected a single mapping key"; "multiple documents")]
     fn invalid_emitted_key(source: &str, message: &str) {
