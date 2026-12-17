@@ -52,7 +52,10 @@ fn validate_parts<'a: 's, 's>(
         }
 
         match &current.kind {
-            NodeKind::Scalar(s) => contains(current.span, s.span)?,
+            NodeKind::Scalar(_) => contains(
+                current.span,
+                current.scalar_span().ok_or("missing scalar span")?,
+            )?,
             NodeKind::Sequence { items, .. } => {
                 for &id in items {
                     contains(current.span, node(id).ok_or("invalid child ID")?.span)?;
@@ -173,7 +176,7 @@ mod tests {
             "invalid alias ID"
         );
 
-        let stream = parse("'é'").unwrap();
+        let stream = parse("&a 'é'").unwrap();
         let lookup = &|id| stream.node(id);
         validate_parts(
             stream.source(),

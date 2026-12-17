@@ -548,6 +548,16 @@ fn explicit_empty_document_can_be_deserialized_by_index() {
     );
 }
 
+// https://yaml.org/spec/1.2.2/#69-node-properties
+#[test_case("&count # comment\n  256")]
+#[test_case("!!int &count 256")]
+#[test_case("&count !!int 256")]
+fn integer_overflow_points_to_the_token_after_properties(source: &str) {
+    let error = from_str::<u8>(source).unwrap_err();
+    assert_eq!(error.message, "integer out of range");
+    assert_eq!(error.location.unwrap().span.slice(source), Some("256"));
+}
+
 #[test]
 fn located_failures_and_document_count() {
     let errors =

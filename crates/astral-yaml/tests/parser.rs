@@ -144,13 +144,14 @@ fn scalar_scans_preserve_content_and_spans_across_line_endings(newline: &str, pa
         let NodeKind::Mapping { entries, .. } = &root.kind else {
             panic!("expected mapping");
         };
-        let NodeKind::Scalar(scalar) = &stream.node(entries[0].value).unwrap().kind else {
+        let value = stream.node(entries[0].value).unwrap();
+        let NodeKind::Scalar(scalar) = &value.kind else {
             panic!("expected scalar");
         };
 
         assert_eq!(scalar.value, expected, "{source:?}");
         assert_eq!(
-            scalar.span.slice(&source),
+            value.scalar_span().unwrap().slice(&source),
             Some(body.trim_end_matches([' ', '\t']))
         );
         assert_eq!(stream.comments().len(), 1);
@@ -177,7 +178,10 @@ fn json_surrogate_pairs(value: u32) {
     };
 
     assert_eq!(scalar.value, format!("before{character}after"));
-    assert_eq!(scalar.span.slice(&source), Some(source.as_str()));
+    assert_eq!(
+        stream.nodes()[0].scalar_span().unwrap().slice(&source),
+        Some(source.as_str())
+    );
 }
 
 // https://yaml.org/spec/1.2.2/#57-escaped-characters
@@ -228,7 +232,10 @@ fn block_scalar_eof_and_indentation_follow_the_test_suite(style: &str) {
             };
 
             assert_eq!(scalar.value, expected, "{source:?}");
-            assert_eq!(scalar.span.slice(&source), Some(source.as_str()));
+            assert_eq!(
+                stream.nodes()[0].scalar_span().unwrap().slice(&source),
+                Some(source.as_str())
+            );
         }
     }
 
@@ -367,9 +374,9 @@ fn under_indented_quoted_scalars_require_an_opt_in() {
     "#);
 
     let stream = parse_with_relaxed_flow_indentation(source).unwrap();
-    let scalar = quoted_scalar(&stream);
+    let (scalar, span) = quoted_scalar(&stream);
     let label = format!("{:?} {:?}", scalar.style, scalar.value);
-    insta::assert_snapshot!(span_snapshot(source, [(label, scalar.span)]), @r#"
+    insta::assert_snapshot!(span_snapshot(source, [(label, span)]), @r#"
       |
     1 |   with:
     2 |     json: '{
@@ -387,7 +394,7 @@ fn under_indented_quoted_scalars_require_an_opt_in() {
 fn opted_in_quoted_continuations_use_normal_folding(source: &str, expected: &str) {
     assert!(parse(source).is_err());
     let stream = parse_with_relaxed_flow_indentation(source).unwrap();
-    assert_eq!(quoted_scalar(&stream).value, expected);
+    assert_eq!(quoted_scalar(&stream).0.value, expected);
 }
 
 // https://yaml.org/spec/1.2.2/#74-flow-collection-styles
@@ -443,7 +450,9 @@ fn parse_with_relaxed_flow_indentation(source: &str) -> Result<Stream<'_>, Error
     )
 }
 
-fn quoted_scalar<'stream, 'source>(stream: &'stream Stream<'source>) -> &'stream Scalar<'source> {
+fn quoted_scalar<'stream, 'source>(
+    stream: &'stream Stream<'source>,
+) -> (&'stream Scalar<'source>, Span) {
     stream
         .nodes()
         .iter()
@@ -452,7 +461,9 @@ fn quoted_scalar<'stream, 'source>(stream: &'stream Stream<'source>) -> &'stream
                 return None;
             };
             match scalar.style {
-                ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted => Some(scalar),
+                ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted => {
+                    Some((scalar, node.scalar_span().unwrap()))
+                }
                 _ => None,
             }
         })
@@ -473,6 +484,8 @@ fn spans_comments_and_locations() {
         panic!("expected map")
     };
 
+    assert_eq!(root.scalar_span(), None);
+    assert_eq!(stream.node(entries[1].value).unwrap().scalar_span(), None);
     let value = stream.node(entries[0].value).unwrap();
     assert_eq!(value.span.slice(source), Some("&a \"v\\n\""));
     assert_eq!(value.anchor().unwrap().span().slice(source), Some("&a"));
@@ -481,7 +494,7 @@ fn spans_comments_and_locations() {
         panic!("expected scalar")
     };
 
-    assert_eq!(scalar.span.slice(source), Some("\"v\\n\""));
+    assert_eq!(value.scalar_span().unwrap().slice(source), Some("\"v\\n\""));
     assert_eq!(scalar.value, "v\n");
     assert_eq!(scalar.style, ScalarStyle::DoubleQuoted);
     assert_eq!(
@@ -542,7 +555,10 @@ fn plain_scalars_preserve_unicode_and_embedded_indicators() {
     };
 
     assert_eq!(scalar.value, "café:λ 中#文 🌍{x,y}");
-    assert_eq!(scalar.span.slice(source), Some(scalar.value.as_ref()));
+    assert_eq!(
+        stream.nodes()[0].scalar_span().unwrap().slice(source),
+        Some(scalar.value.as_ref())
+    );
     assert!(matches!(scalar.value, Cow::Borrowed(_)));
 
     let source = "[café:λ, 中#文, 🌍, fin]";
@@ -552,12 +568,13 @@ fn plain_scalars_preserve_unicode_and_embedded_indicators() {
     };
 
     for (&id, expected) in items.iter().zip(["café:λ", "中#文", "🌍", "fin"]) {
-        let NodeKind::Scalar(scalar) = &stream.node(id).unwrap().kind else {
+        let node = stream.node(id).unwrap();
+        let NodeKind::Scalar(scalar) = &node.kind else {
             panic!("expected scalar")
         };
 
         assert_eq!(scalar.value, expected);
-        assert_eq!(scalar.span.slice(source), Some(expected));
+        assert_eq!(node.scalar_span().unwrap().slice(source), Some(expected));
     }
 
     assert_eq!(items.len(), 4);
@@ -898,7 +915,10 @@ fn byte_order_marks_are_content_inside_quoted_continuations(quote: char, escaped
         };
 
         assert_eq!(scalar.value, format!("a{separator}\u{feff}b"));
-        assert_eq!(scalar.span.slice(&source), Some(source.as_str()));
+        assert_eq!(
+            stream.nodes()[0].scalar_span().unwrap().slice(&source),
+            Some(source.as_str())
+        );
         assert_eq!(stream.byte_order_marks(), []);
     }
 }
@@ -1259,6 +1279,19 @@ fn property_spans_include_the_indicators(source: &str) {
     assert_eq!(properties, ["&café", "!!str"]);
 }
 
+// https://yaml.org/spec/1.2.2/#692-node-anchors
+#[test_case("&café\t'λ'")]
+#[test_case("&café # note\r\n  'λ'")]
+#[test_case("&café\n  # note\n  'λ'")]
+fn anchor_name_excludes_separation_before_the_scalar(source: &str) {
+    let stream = parse(source).unwrap();
+    let root = stream.node(stream.documents()[0].root).unwrap();
+    let anchor = root.anchor().unwrap();
+    assert_eq!(anchor.name(), "café");
+    assert_eq!(anchor.span().slice(source), Some("&café"));
+    assert_eq!(root.scalar_span().unwrap().slice(source), Some("'λ'"));
+}
+
 // https://yaml.org/spec/1.2.2/#72-empty-nodes
 // https://yaml.org/spec/1.2.2/#75-flow-nodes
 #[test_case("- &a\n- x\n", "&a", ""; "block sequence item")]
@@ -1277,13 +1310,10 @@ fn scalar_spans_after_properties(source: &str, node_text: &str, scalar_text: &st
         .iter()
         .find(|node| node.anchor().is_some() || node.tag().is_some())
         .unwrap();
-    let NodeKind::Scalar(scalar) = &node.kind else {
-        panic!("scalar")
-    };
-
+    let token = node.scalar_span().unwrap();
     assert_eq!(node.span.slice(source), Some(node_text));
-    assert_eq!(scalar.span.slice(source), Some(scalar_text));
-    assert_eq!(scalar.span.end(), node.span.end());
+    assert_eq!(token.slice(source), Some(scalar_text));
+    assert_eq!(token.end(), node.span.end());
 }
 
 // https://yaml.org/spec/1.2.2/#rule-ns-flow-node
@@ -1292,10 +1322,7 @@ fn scalar_spans_after_properties(source: &str, node_text: &str, scalar_text: &st
 fn inserting_at_an_empty_scalar_span_preserves_its_trailing_comment() {
     let mut source = String::from("&a #keep\n");
     let stream = parse(&source).unwrap();
-    let NodeKind::Scalar(scalar) = &stream.nodes()[0].kind else {
-        panic!("expected scalar");
-    };
-    source.insert_str(scalar.span.start(), " text");
+    source.insert_str(stream.nodes()[0].scalar_span().unwrap().start(), " text");
 
     assert_eq!(source, "&a text #keep\n");
     let stream = parse(&source).unwrap();
@@ -1334,7 +1361,7 @@ fn omitted_scalar_spans_precede_trailing_separation(before: &str, after: &str, i
         .nodes()
         .iter()
         .find_map(|node| match &node.kind {
-            NodeKind::Scalar(scalar) if scalar.value.is_empty() => Some(scalar.span),
+            NodeKind::Scalar(scalar) if scalar.value.is_empty() => node.scalar_span(),
             _ => None,
         })
         .unwrap();
@@ -1847,7 +1874,10 @@ fn large_block_scalars_with_leading_empty_lines(style: &str, separator: &str) {
         format!("text{separator}").repeat(29_999)
     );
     assert_eq!(scalar.value, expected);
-    assert_eq!(scalar.span.slice(&source), Some(source.as_str()));
+    assert_eq!(
+        stream.nodes()[0].scalar_span().unwrap().slice(&source),
+        Some(source.as_str())
+    );
 }
 
 // https://yaml.org/spec/1.2.2/#733-plain-style
@@ -1867,7 +1897,7 @@ fn generated_plain_block_keys_agree_with_the_parser() {
         let NodeKind::Mapping { entries, .. } = &stream.node(doc.root).unwrap().kind else {
             return false;
         };
-        let [entry] = entries.as_slice() else {
+        let [entry] = entries.as_ref() else {
             return false;
         };
         let node = stream.node(entry.key).unwrap();

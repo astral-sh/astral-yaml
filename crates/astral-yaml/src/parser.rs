@@ -393,8 +393,11 @@ impl<'source> Parser<'source> {
     #[inline]
     fn empty(&mut self, offset: usize) -> Result<NodeId> {
         self.reserve_element()?;
-        let scalar = Scalar::empty(offset);
-        Ok(self.push_node(scalar.span, NodeKind::Scalar(scalar)))
+        let span = Span {
+            start: offset,
+            end: offset,
+        };
+        Ok(self.push_node(span, NodeKind::Scalar(Scalar::empty())))
     }
 
     fn check_depth(&mut self, depth: usize) -> Result<()> {
@@ -574,7 +577,7 @@ impl<'source> Parser<'source> {
                         ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted
                     ) =>
                 {
-                    Some(s.span)
+                    node.scalar_span()
                 }
                 _ => None,
             })
@@ -843,7 +846,7 @@ impl<'source> Parser<'source> {
         }
 
         let kind = NodeKind::Sequence {
-            items,
+            items: items.into_boxed_slice(),
             style: CollectionStyle::Block,
         };
         self.finish_node_at(id, kind, end)
@@ -1127,7 +1130,7 @@ impl<'source> Parser<'source> {
         }
 
         let kind = NodeKind::Mapping {
-            entries,
+            entries: entries.into_boxed_slice(),
             style: CollectionStyle::Block,
         };
         self.finish_node_at(id, kind, end)
@@ -1337,6 +1340,7 @@ impl<'source> Parser<'source> {
                 node.properties = Properties::Tag(Some(Box::new(Tagged {
                     tag,
                     anchor: node.anchor(),
+                    scalar_start: self.pos,
                 })));
             }
 
@@ -1418,7 +1422,7 @@ impl<'source> Parser<'source> {
 
     fn finish_node(&mut self, id: NodeId, kind: NodeKind<'source>) -> Result<NodeId> {
         let end = match &kind {
-            NodeKind::Scalar(scalar) => scalar.span.end,
+            NodeKind::Scalar(_) => self.nodes[id.0].span.end,
             _ => self.pos,
         };
         self.finish_node_at(id, kind, end)
@@ -1458,16 +1462,23 @@ impl<'source> Parser<'source> {
         Ok(id)
     }
 
-    fn empty_scalar(&self, existing: Option<NodeId>, offset: usize) -> Result<NodeKind<'source>> {
-        let empty = Scalar::empty(offset);
-        self.scalar(existing, empty.value, empty.style, empty.span)
+    fn empty_scalar(
+        &mut self,
+        existing: Option<NodeId>,
+        offset: usize,
+    ) -> Result<NodeKind<'source>> {
+        let span = Span {
+            start: offset,
+            end: offset,
+        };
+        self.scalar(existing, Cow::Borrowed(""), ScalarStyle::Plain, span)
     }
 
     // An anchor or tag can reserve a node before we read its content.
     // Resolve the scalar once, with that node's tag if it has one.
     #[inline]
     fn scalar(
-        &self,
+        &mut self,
         existing: Option<NodeId>,
         value: Cow<'source, str>,
         style: ScalarStyle,
@@ -1485,11 +1496,24 @@ impl<'source> Parser<'source> {
             };
             Error::new(error.message(), span)
         })?;
+
+        if let Some(id) = existing {
+            // The cursor may already be past a block scalar or an omitted
+            // value. Save the token end before finishing the reserved node.
+            let node = &mut self.nodes[id.0];
+            node.span.end = span.end;
+            match &mut node.properties {
+                Properties::Anchor(prefix) => {
+                    *prefix = &self.source[node.span.start + 1..span.start];
+                }
+                Properties::Tag(Some(tagged)) => tagged.scalar_start = span.start,
+                Properties::Tag(None) => {}
+            }
+        }
         Ok(NodeKind::Scalar(Scalar {
             value,
             style,
             resolved_type,
-            span,
         }))
     }
 
@@ -1624,7 +1648,7 @@ impl<'source> Parser<'source> {
                 let pair = self.empty(start)?;
                 self.nodes[pair.0].span.end = entry.span.end;
                 self.nodes[pair.0].kind = NodeKind::Mapping {
-                    entries: vec![entry],
+                    entries: Box::new([entry]),
                     style: CollectionStyle::Flow,
                 };
 
@@ -1648,7 +1672,7 @@ impl<'source> Parser<'source> {
 
         self.pos += 1;
         Ok(NodeKind::Sequence {
-            items,
+            items: items.into_boxed_slice(),
             style: CollectionStyle::Flow,
         })
     }
@@ -1693,7 +1717,7 @@ impl<'source> Parser<'source> {
 
         self.pos += 1;
         Ok(NodeKind::Mapping {
-            entries,
+            entries: entries.into_boxed_slice(),
             style: CollectionStyle::Flow,
         })
     }

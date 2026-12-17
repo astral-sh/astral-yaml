@@ -36,7 +36,7 @@ fn header(stream: &Stream<'_>, node: &Node<'_>) -> String {
     let mut out = match &node.kind {
         NodeKind::Scalar(scalar) => {
             let style = scalar_style(scalar.style);
-            let span = location(stream, scalar.span);
+            let span = location(stream, node.scalar_span().unwrap());
 
             if scalar.value.contains('\n') {
                 format!("{style} [@{span}]")
