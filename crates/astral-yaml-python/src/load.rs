@@ -12,34 +12,54 @@ use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString};
 
+use crate::policy::ParseOptions as PyParseOptions;
 use crate::{YAMLError, unicode_text};
 
+// Shared by all mappings in the stream, independently of the parser limits.
+const MAX_NUMERIC_KEY_WORK: usize = 67_108_864;
+
 /// Deserialize a YAML document from text or encoded bytes.
-#[pyfunction]
-pub(super) fn loads<'py>(data: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let limit = ParseOptions::default().max_input_bytes;
-    Input::extract(data, limit)?.deserialize(data.py(), DocumentMode::Single)
+#[pyfunction(signature = (data, *, options=None))]
+pub(super) fn loads<'py>(
+    data: &Bound<'py, PyAny>,
+    options: Option<&PyParseOptions>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let options = options.map(ParseOptions::from).unwrap_or_default();
+    let input = Input::extract(data, options.max_input_bytes)?;
+    input.deserialize(data.py(), DocumentMode::Single, options)
 }
 
 /// Deserialize a YAML document from an open text or binary file.
-#[pyfunction]
-pub(super) fn load<'py>(fp: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let limit = ParseOptions::default().max_input_bytes;
-    read_input(fp, limit)?.deserialize(fp.py(), DocumentMode::Single)
+#[pyfunction(signature = (fp, *, options=None))]
+pub(super) fn load<'py>(
+    fp: &Bound<'py, PyAny>,
+    options: Option<&PyParseOptions>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let options = options.map(ParseOptions::from).unwrap_or_default();
+    let input = read_input(fp, options.max_input_bytes)?;
+    input.deserialize(fp.py(), DocumentMode::Single, options)
 }
 
 /// Deserialize all YAML documents from text or encoded bytes into a list.
-#[pyfunction]
-pub(super) fn loads_all<'py>(data: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let limit = ParseOptions::default().max_input_bytes;
-    Input::extract(data, limit)?.deserialize(data.py(), DocumentMode::All)
+#[pyfunction(signature = (data, *, options=None))]
+pub(super) fn loads_all<'py>(
+    data: &Bound<'py, PyAny>,
+    options: Option<&PyParseOptions>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let options = options.map(ParseOptions::from).unwrap_or_default();
+    let input = Input::extract(data, options.max_input_bytes)?;
+    input.deserialize(data.py(), DocumentMode::All, options)
 }
 
 /// Deserialize all YAML documents from an open text or binary file into a list.
-#[pyfunction]
-pub(super) fn load_all<'py>(fp: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let limit = ParseOptions::default().max_input_bytes;
-    read_input(fp, limit)?.deserialize(fp.py(), DocumentMode::All)
+#[pyfunction(signature = (fp, *, options=None))]
+pub(super) fn load_all<'py>(
+    fp: &Bound<'py, PyAny>,
+    options: Option<&PyParseOptions>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let options = options.map(ParseOptions::from).unwrap_or_default();
+    let input = read_input(fp, options.max_input_bytes)?;
+    input.deserialize(fp.py(), DocumentMode::All, options)
 }
 
 #[derive(Clone, Copy)]
@@ -82,13 +102,18 @@ impl<'a> Input<'a> {
         }
     }
 
-    fn deserialize<'py>(&self, py: Python<'py>, mode: DocumentMode) -> PyResult<Bound<'py, PyAny>> {
+    fn deserialize<'py>(
+        &self,
+        py: Python<'py>,
+        mode: DocumentMode,
+        options: ParseOptions,
+    ) -> PyResult<Bound<'py, PyAny>> {
         match self {
-            Self::Text(text) => documents(py, text, None, mode),
+            Self::Text(text) => documents(py, text, None, mode, options),
             Self::Bytes(bytes) => {
-                let source =
-                    Source::from_bytes(bytes).map_err(|err| YAMLError::new_err(err.to_string()))?;
-                documents(py, source.text(), Some(&source), mode)
+                let source = Source::with_limit(bytes, options.max_input_bytes)
+                    .map_err(|err| YAMLError::new_err(err.to_string()))?;
+                documents(py, source.text(), Some(&source), mode, options)
             }
         }
     }
@@ -114,7 +139,7 @@ fn read_input(fp: &Bound<'_, PyAny>, limit: usize) -> PyResult<Input<'static>> {
         // Text streams count characters and may return more UTF-8 bytes than requested.
         // At the limit, read one more unit to distinguish EOF from oversized input.
         let remaining = limit - buffer.len();
-        let chunk = read.call1(((remaining + 1).min(64 * 1024),))?;
+        let chunk = read.call1((remaining.saturating_add(1).min(64 * 1024),))?;
         let input = Input::extract(&chunk, remaining)?;
         let is_text = matches!(input, Input::Text(_));
         if *text.get_or_insert(is_text) != is_text {
@@ -150,15 +175,16 @@ fn documents<'py>(
     text: &str,
     encoded: Option<&Source<'_>>,
     mode: DocumentMode,
+    options: ParseOptions,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let stream = astral_yaml::parse(text)
+    let stream = astral_yaml::parse_with_options(text, options)
         .map_err(|error| load_error(error.message, error.location, encoded))?;
     let mut loader = Loader {
         py,
         stream: &stream,
         encoded,
         anchors: HashMap::new(),
-        key_work: Budget::new(ParseOptions::default().max_input_bytes),
+        key_work: Budget::new(MAX_NUMERIC_KEY_WORK),
     };
     match mode {
         DocumentMode::Single => match stream.documents() {

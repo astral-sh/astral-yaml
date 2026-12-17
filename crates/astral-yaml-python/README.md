@@ -31,6 +31,27 @@ The loader accepts only scalar keys. [Distinct YAML keys] must also be
 distinct in Python. For example, `{true: first, 1: second}` raises
 `yaml.YAMLError` because `True == 1` in Python.
 
+### Parser options
+
+All four loaders accept an immutable `ParseOptions` through `options=`.
+Each call starts with fresh limits.
+
+```python
+options = yaml.ParseOptions(max_nodes=4)
+items = yaml.loads("[&ports [80], *ports]", options=options)
+assert items[0] is items[1]
+```
+
+The alias counts as one node because it reuses the inner list.
+
+- `max_depth` defaults to 64 and accepts 1–128. The root counts as one level.
+- `max_nodes` defaults to 1,000,000 across all documents in the stream.
+  Comments, directives, byte order marks, and document end markers also count.
+- `max_input_bytes` defaults to 64 MiB. Both the original input and its
+  UTF-8 representation must fit.
+- Set `allow_under_indented_flow_nodes=True` to accept [under-indented
+  continuation lines] in flow collections and quoted scalars.
+
 ## Writing YAML
 
 `dumps` returns YAML as a string, and `dump` writes it to a text stream.
@@ -76,4 +97,5 @@ share a list when you read them back. Aliases also preserve cycles.
   propagate to the caller.
 
 [Distinct YAML keys]: https://github.com/astral-sh/astral-yaml/blob/main/docs/conformance.md#duplicate-mapping-keys
+[under-indented continuation lines]: https://github.com/astral-sh/astral-yaml/blob/main/docs/conformance.md#under-indented-flow-style-nodes
 [numeric limits]: https://github.com/astral-sh/astral-yaml/blob/main/docs/conformance.md#numeric-limits
