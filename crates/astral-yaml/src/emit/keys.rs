@@ -6,6 +6,7 @@ use crate::ParseOptions;
 use crate::keys::{DUPLICATE, check_emitted};
 
 const LINEAR_KEYS: usize = 32;
+const STRING: u64 = 1 << 63;
 
 /// Active mappings share storage. Finishing a mapping releases its entries
 /// while retaining capacity for the next mapping.
@@ -23,7 +24,7 @@ pub struct Scope {
 #[derive(Debug)]
 struct Key {
     range: Range<usize>,
-    // Zero marks a key that needs schema resolution. String spellings are nonempty.
+    // Zero marks keys that need schema resolution.
     signature: u64,
 }
 
@@ -37,7 +38,7 @@ impl Keys {
     /// Reserve shared storage for a root mapping and its open descendants.
     /// Cap the allocation because the size hint comes from the serializer.
     pub fn reserve_root(&mut self, entries: usize) {
-        self.entries.reserve(entries.clamp(64, 4096));
+        self.entries.reserve(entries.clamp(32, 4096));
     }
 
     #[inline]
@@ -49,13 +50,25 @@ impl Keys {
         }
     }
 
+    /// Record an untagged string, integer, boolean or null key.
     #[inline]
-    pub fn insert_string(&mut self, scope: &mut Scope, output: &str, range: Range<usize>) {
+    pub fn insert_scalar(
+        &mut self,
+        scope: &mut Scope,
+        output: &str,
+        range: Range<usize>,
+        string: bool,
+    ) {
         let bytes = &output.as_bytes()[range.clone()];
-        let prefix = bytes.first_chunk().copied().map_or(0, u32::from_ne_bytes);
-        let signature = (u64::from(prefix) << 32) | bytes.len() as u64;
+        let prefix = bytes.first_chunk().copied().map_or(0, u32::from_be_bytes);
+        // The other canonical scalars are short ASCII tokens, leaving the
+        // high bit free to identify strings if another key needs parsing.
+        let mut signature = (u64::from(prefix) << 32) | bytes.len() as u64;
+        if string {
+            signature |= STRING;
+        }
 
-        // If each string clears a different bit, they must be distinct.
+        // If each key clears a different bit, they must be distinct.
         // A collision clears the mask to request exact comparison at finish.
         let bit = signature_bit(signature);
         scope.available = if scope.available & bit == 0 {
@@ -98,12 +111,13 @@ impl Keys {
             return check_emitted(
                 entries
                     .iter()
-                    .map(|key| (key.signature != 0, &output[key.range.clone()])),
+                    .map(|key| (key.signature & STRING != 0, &output[key.range.clone()])),
                 ParseOptions::default(),
             );
         }
 
-        // The serializer uses the same spelling for equal untagged strings.
+        // Untagged strings, integers, booleans and null have unique spellings
+        // in the serializer. A tag or a float can introduce equivalent spellings.
         let equal = |left: &Key, right: &Key| {
             left.signature == right.signature && left.bytes(output) == right.bytes(output)
         };

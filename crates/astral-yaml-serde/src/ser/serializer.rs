@@ -116,7 +116,7 @@ pub(crate) fn quote_with_limit(value: &str, limit: usize, span: Span) -> Result<
 enum KeyState {
     Value,
     Key,
-    String,
+    Canonical { string: bool },
 }
 
 struct Serializer<O> {
@@ -167,7 +167,7 @@ impl<O: FlowWrite<Error>> Serializer<O> {
         }
 
         if self.depth == 0 {
-            self.output.reserve(1024);
+            self.output.reserve(768);
         }
 
         self.depth += 1;
@@ -272,8 +272,9 @@ impl<O: FlowWrite<Error>> Serializer<O> {
         } else {
             layout.mark_key(&mut self.output, start)?
         };
-        if self.key == KeyState::String {
-            self.keys.insert_string(scope, self.output.as_ref(), range);
+        if let KeyState::Canonical { string } = self.key {
+            self.keys
+                .insert_scalar(scope, self.output.as_ref(), range, string);
         } else {
             self.options = options;
             self.keys.insert_node(scope, range);
@@ -300,7 +301,10 @@ impl<O: FlowWrite<Error>> Serializer<O> {
         Ok(compound)
     }
 
-    fn number(&mut self, value: impl fmt::Display) -> Result<()> {
+    fn integer(&mut self, value: impl fmt::Display) -> Result<()> {
+        if self.key == KeyState::Key && self.pending_tag.is_none() {
+            self.key = KeyState::Canonical { string: false };
+        }
         self.start(None)?;
         let start = self.output.as_ref().len();
         self.output.display(value)?;
@@ -342,6 +346,8 @@ impl<O: FlowWrite<Error>> Serializer<O> {
         self.start(None)?;
         if let Some(tag) = self.take_tag() {
             tag.check_scalar(value)?;
+        } else if self.key == KeyState::Key {
+            self.key = KeyState::Canonical { string: false };
         }
 
         Ok(())
@@ -391,7 +397,7 @@ macro_rules! integer {
     ($($method:ident : $ty:ty),* $(,)?) => {
         $(
             fn $method(self, value: $ty) -> Result<()> {
-                self.number(value)
+                self.integer(value)
             }
         )*
     };
@@ -450,7 +456,7 @@ impl<'ser, O: FlowWrite<Error>> ser::Serializer for &'ser mut Serializer<O> {
             self.output.check(value.len().saturating_add(2))?;
             tag.check_scalar(value)?;
         } else if self.key == KeyState::Key {
-            self.key = KeyState::String;
+            self.key = KeyState::Canonical { string: true };
         } else {
             self.position.start(&mut self.output, None)?;
         }
@@ -587,7 +593,7 @@ impl<'ser, O: FlowWrite<Error>> ser::Serializer for &'ser mut Serializer<O> {
             let entries = iter.size_hint().0;
             if entries > 4 {
                 self.keys.reserve_root(entries);
-                self.output.reserve(8192);
+                self.output.reserve(3072);
             }
         }
         let mut next = iter.next();
