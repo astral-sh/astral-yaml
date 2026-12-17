@@ -110,11 +110,13 @@ pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Stream<
         return Err(input_error("input byte limit exceeded"));
     }
 
-    // Allow for short keys in small inputs. On longer inputs, indentation
-    // and scalar text take up more of the source. Cap the reservation at
-    // a root and 512 children so one large scalar doesn't size the arena.
+    // Allow for short keys in small inputs. As indentation and scalar text
+    // take up more of the source, taper the estimate from one node per
+    // 8 bytes to one per 12, then one per 24 beyond 3 KiB. Cap it at a root
+    // and 512 children so one large scalar doesn't size the arena.
     let node_capacity = (source.len() / 8 + 4)
         .min(source.len() / 12 + 16)
+        .min(source.len() / 24 + 144)
         .min(MAX_INITIAL_NODES)
         .min(source.len())
         .min(options.max_nodes);
@@ -182,6 +184,44 @@ enum BlockEntry {
 enum SequenceIndent {
     Required,
     Optional,
+}
+
+// Buffer up to three children so short collections need just one
+// allocation of exactly the right size. Longer collections grow in a Vec.
+enum Children<T> {
+    Empty,
+    One(T),
+    Two(T, T),
+    Three(T, T, T),
+    Many(Vec<T>),
+}
+
+impl<T: Copy> Children<T> {
+    #[inline]
+    fn push(&mut self, child: T) {
+        match *self {
+            Self::Many(ref mut children) => children.push(child),
+            Self::Empty => *self = Self::One(child),
+            Self::One(first) => *self = Self::Two(first, child),
+            Self::Two(first, second) => *self = Self::Three(first, second, child),
+            Self::Three(first, second, third) => {
+                let mut children = Vec::with_capacity(8);
+                children.extend([first, second, third, child]);
+                *self = Self::Many(children);
+            }
+        }
+    }
+
+    #[inline]
+    fn finish(self) -> Vec<T> {
+        match self {
+            Self::Empty => [].into(),
+            Self::One(child) => [child].into(),
+            Self::Two(first, second) => [first, second].into(),
+            Self::Three(first, second, third) => [first, second, third].into(),
+            Self::Many(children) => children,
+        }
+    }
 }
 
 impl<'source> Parser<'source> {
@@ -290,32 +330,33 @@ impl<'source> Parser<'source> {
         }
     }
 
+    #[inline]
     fn flow_space(&mut self, parent: isize) -> Result<()> {
-        let mut crossed_line = false;
+        self.spaces();
+        if !matches!(self.byte(), Some(b'#' | b'\r' | b'\n')) {
+            return Ok(());
+        }
+        self.flow_lines(parent)
+    }
 
-        loop {
-            self.spaces();
-            if self.byte() == Some(b'#') {
-                if self.pos > 0 && !is_space(self.source.as_bytes()[self.pos - 1]) {
-                    return Err(self.error("comments must be separated by whitespace"));
-                }
-
-                self.comment()?;
+    fn flow_lines(&mut self, parent: isize) -> Result<()> {
+        if self.byte() == Some(b'#') {
+            if self.pos > 0 && !is_space(self.source.as_bytes()[self.pos - 1]) {
+                return Err(self.error("comments must be separated by whitespace"));
             }
-
-            if !self.newline() {
-                break;
-            }
-
-            crossed_line = true;
+            self.comment()?;
         }
 
-        if crossed_line && (self.marker("---") || self.marker("...")) {
+        if !self.newline() {
+            return Ok(());
+        }
+        self.block_space()?;
+
+        if self.marker("---") || self.marker("...") {
             return Err(self.error("document marker inside flow collection"));
         }
 
-        if crossed_line
-            && !self.options.allow_under_indented_flow_nodes
+        if !self.options.allow_under_indented_flow_nodes
             && self.byte().is_some()
             && signed(self.leading_spaces()) <= parent
         {
@@ -351,7 +392,15 @@ impl<'source> Parser<'source> {
         }
     }
 
+    #[inline]
     fn finish_line(&mut self) -> Result<()> {
+        if self.newline() {
+            return self.block_space();
+        }
+        self.finish_line_with_separation()
+    }
+
+    fn finish_line_with_separation(&mut self) -> Result<()> {
         let before = self.pos;
         self.spaces();
         if self.byte() == Some(b'#') {
@@ -828,7 +877,7 @@ impl<'source> Parser<'source> {
             self.empty(self.pos)?
         };
 
-        let mut items = Vec::new();
+        let mut items = Children::Empty;
         let mut end = self.pos;
 
         loop {
@@ -843,7 +892,7 @@ impl<'source> Parser<'source> {
         }
 
         let kind = NodeKind::Sequence {
-            items,
+            items: items.finish(),
             style: CollectionStyle::Block,
         };
         self.finish_node_at(id, kind, end)
@@ -1054,7 +1103,7 @@ impl<'source> Parser<'source> {
             self.empty(self.pos)?
         };
 
-        let mut entries = Vec::new();
+        let mut entries = Children::Empty;
         let mut end = self.pos;
 
         loop {
@@ -1108,7 +1157,7 @@ impl<'source> Parser<'source> {
         }
 
         let kind = NodeKind::Mapping {
-            entries,
+            entries: entries.finish(),
             style: CollectionStyle::Block,
         };
         self.finish_node_at(id, kind, end)
@@ -1386,12 +1435,17 @@ impl<'source> Parser<'source> {
     #[cold]
     fn grow_and_push_node(&mut self, node: Node<'source>) {
         let len = self.nodes.len();
-        if len == MAX_INITIAL_NODES {
+        if self.rest().len() < self.source.len() / 4 {
+            // Near the end of the input, growing by a quarter usually fits
+            // the remaining nodes without doubling the whole arena.
+            let additional = len.div_ceil(4).min(self.options.max_nodes - len);
+            self.nodes.reserve_exact(additional);
+        } else if len == MAX_INITIAL_NODES {
             // The first few hundred nodes give us a better estimate of the
             // input density. Skip intermediate copies, but bound the estimate
             // in case the rest of the input is one long scalar.
-            let factor = (self.source.len() / self.pos.max(1)).clamp(2, 16);
-            let capacity = (len * factor.next_power_of_two()).min(self.options.max_nodes);
+            let factor = self.source.len().div_ceil(self.pos.max(1)).clamp(2, 16);
+            let capacity = (len * factor).min(self.options.max_nodes);
             self.nodes.reserve_exact(capacity - len);
         }
         self.nodes.push(node);
@@ -1571,7 +1625,7 @@ impl<'source> Parser<'source> {
         self.pos += 1;
         self.flow_space(parent)?;
 
-        let mut items = Vec::new();
+        let mut items = Children::Empty;
 
         while self.byte() != Some(b']') {
             if self.boundary() {
@@ -1629,7 +1683,7 @@ impl<'source> Parser<'source> {
 
         self.pos += 1;
         Ok(NodeKind::Sequence {
-            items,
+            items: items.finish(),
             style: CollectionStyle::Flow,
         })
     }
@@ -1638,7 +1692,7 @@ impl<'source> Parser<'source> {
         self.pos += 1;
         self.flow_space(parent)?;
 
-        let mut entries = Vec::new();
+        let mut entries = Children::Empty;
 
         while self.byte() != Some(b'}') {
             if self.boundary() {
@@ -1674,7 +1728,7 @@ impl<'source> Parser<'source> {
 
         self.pos += 1;
         Ok(NodeKind::Mapping {
-            entries,
+            entries: entries.finish(),
             style: CollectionStyle::Flow,
         })
     }
