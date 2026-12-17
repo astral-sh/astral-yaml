@@ -593,7 +593,7 @@ impl<'ser, O: FlowWrite<Error>> ser::Serializer for &'ser mut Serializer<O> {
             let entries = iter.size_hint().0;
             if entries > 4 {
                 self.keys.reserve_root(entries);
-                self.output.reserve(3072);
+                self.output.reserve(8192);
             }
         }
         let mut next = iter.next();

@@ -38,7 +38,7 @@ impl Keys {
     /// Reserve shared storage for a root mapping and its open descendants.
     /// Cap the allocation because the size hint comes from the serializer.
     pub fn reserve_root(&mut self, entries: usize) {
-        self.entries.reserve(entries.clamp(32, 4096));
+        self.entries.reserve(entries.clamp(64, 4096));
     }
 
     #[inline]
@@ -60,10 +60,12 @@ impl Keys {
         string: bool,
     ) {
         let bytes = &output.as_bytes()[range.clone()];
-        let prefix = bytes.first_chunk().copied().map_or(0, u32::from_be_bytes);
+        // Related keys often share a prefix. Use the last four bytes
+        // to distinguish them before comparing the entire key.
+        let suffix = bytes.last_chunk().copied().map_or(0, u32::from_be_bytes);
         // The other canonical scalars are short ASCII tokens, leaving the
         // high bit free to identify strings if another key needs parsing.
-        let mut signature = (u64::from(prefix) << 32) | bytes.len() as u64;
+        let mut signature = (u64::from(suffix) << 32) | bytes.len() as u64;
         if string {
             signature |= STRING;
         }
