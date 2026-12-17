@@ -82,26 +82,28 @@ def uri(group: str, fixture: str, impl: str) -> str:
     return f"{PYTHON}test_{group}[{fixture}{suffix}]"
 
 
-def timings(results: list[dict]) -> dict[str, float]:
+def measurements(results: list[dict], executor: str) -> dict[str, float]:
     values = {}
     for result in results:
         benchmark = result["benchmark"]
-        # CodSpeed reports CPU simulation and memory under the same URI.
-        if benchmark["executor"] != "valgrind":
+        if benchmark["executor"] != executor:
             continue
         key = benchmark["uri"]
         if not key.startswith((RUST, PYTHON)):
             continue
         if key in values:
-            raise ValueError(f"Duplicate benchmark: {key}")
-        seconds = result["value"]
+            raise ValueError(f"Duplicate {executor} benchmark: {key}")
+        # CodSpeed reports simulated seconds and peak heap bytes under the same URI.
+        value = result["value"]
         if (
-            type(seconds) not in (int, float)
-            or not math.isfinite(seconds)
-            or seconds <= 0
+            type(value) not in (int, float)
+            or not math.isfinite(value)
+            or value < 0
+            or (executor == "valgrind" and value == 0)
+            or (executor == "memory" and not value.is_integer())
         ):
-            raise ValueError(f"Invalid time for {key}: {seconds}")
-        values[key] = seconds
+            raise ValueError(f"Invalid {executor} measurement for {key}: {value}")
+        values[key] = value
     return values
 
 
@@ -124,46 +126,87 @@ def duration(seconds: float) -> str:
     return f"{seconds * scale:.2f} {unit}"
 
 
-def chart(fixture: str, times: dict[str, float]) -> str:
-    baseline = times[BASELINE]
-    longest = max(times.values())
+def heap_size(size: float) -> str:
+    if size < 1024:
+        return f"{size:.0f} B"
+    for unit in ("KiB", "MiB", "GiB"):
+        size /= 1024
+        if size < 1024:
+            break
+    return f"{size:.2f} {unit}"
+
+
+def chart(fixture: str, metric: str, values: dict[str, float]) -> str:
+    label, format_value = (
+        ("Time", duration) if metric == "cpu" else ("Peak heap", heap_size)
+    )
+    baseline = values[BASELINE]
+    largest = max(values.values())
     rows = []
-    for impl, seconds in sorted(times.items(), key=lambda item: item[1]):
+    for impl, value in sorted(values.items(), key=lambda item: item[1]):
+        width = 100 * value / largest if largest else 0
+        ratio = f"{value / baseline:.2f}×" if baseline else "—"
         rows.append(
-            f'<tr class="{impl}" style="--width:{100 * seconds / longest:.4f}%">'
+            f'<tr class="{impl}" style="--width:{width:.4f}%">'
             f'<th scope="row">{LABELS.get(impl, impl)}</th>'
-            f"<td>{duration(seconds)}</td><td>{seconds / baseline:.2f}×</td></tr>"
+            f"<td>{format_value(value)}</td><td>{ratio}</td></tr>"
         )
     return (
-        f'<table aria-label="{fixture}"><thead><tr>'
+        f'<table class="{metric}" aria-label="{fixture} {label.lower()}"><thead><tr>'
         f'<th aria-label="Implementation">{fixture}</th>'
-        "<th>Time</th><th>Ratio</th></tr></thead>"
+        f"<th>{label}</th><th>Ratio</th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table>"
     )
 
 
-def render(run: dict) -> str:
-    values = timings(run["results"])
-    charts = {}
+def tabs(language: str) -> str:
+    return (
+        f'<div class="metrics" role="radiogroup" aria-label="{language} metric">'
+        f'<label><input type="radio" name="{language}" value="cpu" checked><span>CPU</span></label>'
+        f'<label><input type="radio" name="{language}" value="memory"><span>Memory</span></label>'
+        "</div>"
+    )
+
+
+def charts(results: list[dict], metric: str) -> dict[str, str]:
+    values = measurements(results, "valgrind" if metric == "cpu" else "memory")
+    # Runs from before the memory instrument was enabled only have CPU results.
+    if metric == "memory" and not values:
+        return {}
+
+    groups = {}
     for group, (fixtures, implementations) in GROUPS.items():
         tables = []
         for fixture in fixtures:
-            times = {
-                impl: values.pop(uri(group, fixture, impl)) for impl in implementations
-            }
-            tables.append(chart(fixture, times))
-        charts[group] = "".join(tables)
+            samples = {}
+            for impl in implementations:
+                key = uri(group, fixture, impl)
+                if key not in values:
+                    raise ValueError(f"Missing {metric} benchmark: {key}")
+                samples[impl] = values.pop(key)
+            tables.append(chart(fixture, metric, samples))
+        groups[group] = "".join(tables)
 
     if values:
-        raise ValueError(f"Unexpected benchmarks: {sorted(values)}")
+        raise ValueError(f"Unexpected {metric} benchmarks: {sorted(values)}")
+    return groups
 
+
+def render(run: dict) -> str:
+    cpu = charts(run["results"], "cpu")
+    memory = charts(run["results"], "memory")
     rust = versions("Cargo.lock", set(GROUPS["parse"][1] + GROUPS["deserialize"][1]))
     version = rust.pop(BASELINE)
     python = versions("uv.lock", {"pyyaml", "ryaml"})
     sha = escape(run["commit"]["hash"])
     template = Template((ROOT / "benchmarks/pages.html").read_text())
     return template.substitute(
-        **charts,
+        **{group: cpu[group] + memory.get(group, "") for group in GROUPS},
+        rust_tabs=tabs("Rust") if memory else "",
+        python_tabs=tabs("Python") if memory else "",
+        metric_label="simulated CPU time or peak heap usage"
+        if memory
+        else "simulated CPU time",
         sha=sha,
         short_sha=sha[:8],
         date=datetime.fromisoformat(run["date"]).date(),
