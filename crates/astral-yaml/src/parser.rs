@@ -1054,6 +1054,10 @@ impl<'source> Parser<'source> {
             self.empty(self.pos)?
         };
 
+        // Keep the first pair on the stack until we know whether the mapping
+        // has one, two, or more entries. A push into an empty Vec would
+        // allocate room for four even for a single pair.
+        let mut first = None;
         let mut entries = Vec::new();
         let mut end = self.pos;
 
@@ -1092,16 +1096,31 @@ impl<'source> Parser<'source> {
             end = end
                 .max(self.nodes[key.0].span.end)
                 .max(self.nodes[value.0].span.end);
-            entries.push(Entry {
+            let entry = Entry {
                 key,
                 value,
                 span: Span { start, end },
-            });
+            };
             if self.column() != indent
                 || (indent == 0 && self.boundary())
                 || !(self.indicator(b'?') || self.indicator(b':') || self.simple_colon().is_some())
             {
+                if let Some(first) = first {
+                    entries = vec![first, entry];
+                } else {
+                    entries.reserve_exact(1);
+                    entries.push(entry);
+                }
                 break;
+            }
+
+            if let Some(first) = first.take() {
+                entries.push(first);
+                entries.push(entry);
+            } else if entries.is_empty() {
+                first = Some(entry);
+            } else {
+                entries.push(entry);
             }
 
             self.check_block_indentation()?;
