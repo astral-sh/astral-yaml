@@ -1960,6 +1960,15 @@ impl<'source> Parser<'source> {
                             ScalarStyle::DoubleQuoted
                         };
 
+                        // A quoted scalar without properties always resolves to a string.
+                        if existing.is_none() {
+                            return Ok(NodeKind::Scalar(Scalar {
+                                value,
+                                style,
+                                resolved_type: schema::ScalarType::String,
+                            }));
+                        }
+
                         return self.scalar(
                             existing,
                             value,
