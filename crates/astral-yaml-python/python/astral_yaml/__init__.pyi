@@ -8,11 +8,33 @@ class _Writer(Protocol):
 
 class YAMLError(ValueError): ...
 
+class ParseOptions:
+    def __init__(
+        self,
+        *,
+        max_depth: int = 64,
+        max_nodes: int = 1_000_000,
+        max_input_bytes: int = 67_108_864,
+        allow_under_indented_flow_nodes: bool = False,
+    ) -> None: ...
+    @property
+    def max_depth(self) -> int: ...
+    @property
+    def max_nodes(self) -> int: ...
+    @property
+    def max_input_bytes(self) -> int: ...
+    @property
+    def allow_under_indented_flow_nodes(self) -> bool: ...
+
 # The document determines the types of the returned values, as in json.loads.
-def loads(data: str | bytes | bytearray) -> Any: ...  # noqa: ANN401
-def load(fp: _Reader) -> Any: ...  # noqa: ANN401
-def loads_all(data: str | bytes | bytearray) -> list[Any]: ...
-def load_all(fp: _Reader) -> list[Any]: ...
+def loads(
+    data: str | bytes | bytearray, *, options: ParseOptions | None = None
+) -> Any: ...  # noqa: ANN401
+def load(fp: _Reader, *, options: ParseOptions | None = None) -> Any: ...  # noqa: ANN401
+def loads_all(
+    data: str | bytes | bytearray, *, options: ParseOptions | None = None
+) -> list[Any]: ...
+def load_all(fp: _Reader, *, options: ParseOptions | None = None) -> list[Any]: ...
 
 _CollectionStyle: TypeAlias = Literal["block", "flow"]
 _QuotingStyle: TypeAlias = Literal["default", "always"]

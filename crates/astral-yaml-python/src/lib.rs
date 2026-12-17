@@ -43,7 +43,7 @@ pub mod bindings {
     #[pymodule_export]
     use super::load::{load, load_all, loads, loads_all};
     #[pymodule_export]
-    use super::policy::SerializationPolicy;
+    use super::policy::{ParseOptions, SerializationPolicy};
 }
 
 #[cfg(test)]

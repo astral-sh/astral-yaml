@@ -1,4 +1,4 @@
-//! Python options for the shared YAML serialization policy.
+//! Python options for reading and writing YAML.
 
 use std::convert::Infallible;
 
@@ -7,6 +7,58 @@ use astral_yaml::emit::{EmitOptions as Policy, ListIndentation, QuotingStyle};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyString;
+
+/// Resource limits and compatibility settings for reading a YAML stream.
+#[pyclass(frozen, get_all, module = "astral_yaml")]
+#[derive(Debug)]
+pub(super) struct ParseOptions {
+    max_depth: usize,
+    max_nodes: usize,
+    max_input_bytes: usize,
+    allow_under_indented_flow_nodes: bool,
+}
+
+#[pymethods]
+impl ParseOptions {
+    #[new]
+    #[pyo3(
+        signature = (*,
+            max_depth = astral_yaml::ParseOptions::default().max_depth,
+            max_nodes = astral_yaml::ParseOptions::default().max_nodes,
+            max_input_bytes = astral_yaml::ParseOptions::default().max_input_bytes,
+            allow_under_indented_flow_nodes = astral_yaml::ParseOptions::default().allow_under_indented_flow_nodes,
+        ),
+        text_signature = "(*, max_depth=64, max_nodes=1000000, max_input_bytes=67108864, allow_under_indented_flow_nodes=False)"
+    )]
+    fn new(
+        max_depth: usize,
+        max_nodes: usize,
+        max_input_bytes: usize,
+        allow_under_indented_flow_nodes: bool,
+    ) -> PyResult<Self> {
+        if !(1..=128).contains(&max_depth) {
+            return Err(PyValueError::new_err("max_depth must be between 1 and 128"));
+        }
+
+        Ok(Self {
+            max_depth,
+            max_nodes,
+            max_input_bytes,
+            allow_under_indented_flow_nodes,
+        })
+    }
+}
+
+impl From<&ParseOptions> for astral_yaml::ParseOptions {
+    fn from(options: &ParseOptions) -> Self {
+        Self {
+            max_depth: options.max_depth,
+            max_nodes: options.max_nodes,
+            max_input_bytes: options.max_input_bytes,
+            allow_under_indented_flow_nodes: options.allow_under_indented_flow_nodes,
+        }
+    }
+}
 
 // Wrap the core enums so we can implement PyO3's conversion traits locally.
 #[derive(Clone, Copy, Debug)]
