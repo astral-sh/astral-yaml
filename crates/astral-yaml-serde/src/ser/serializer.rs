@@ -3,15 +3,16 @@ use super::INSERTED_BYTE_LIMIT;
 use super::tag;
 use crate::with::yaml_tag;
 use crate::{Error, tagged};
-use astral_yaml::CollectionStyle;
 #[cfg(feature = "editable")]
 use astral_yaml::Span;
 #[cfg(feature = "editable")]
-use astral_yaml::emit::LimitedWriter;
-use astral_yaml::emit::{
-    Collection, EmitOptions, FlowWrite, Layout, Position, keys, non_finite_float, separate,
+use astral_yaml::emit::__private::LimitedWriter;
+use astral_yaml::emit::__private::{
+    FlowWrite, Keys, Layout, Position, Scope, non_finite_float, separate, write_string,
 };
+use astral_yaml::emit::EmitOptions;
 use astral_yaml::schema::{self, CoreType};
+use astral_yaml::{Collection, CollectionStyle};
 use serde::Serialize;
 use serde::ser::{self, SerializeMap, SerializeSeq};
 use std::fmt;
@@ -129,7 +130,7 @@ struct Serializer<O> {
     yaml_tag: bool,
     #[cfg(feature = "editable")]
     enum_tags: Option<Vec<usize>>,
-    keys: keys::Keys,
+    keys: Keys,
 }
 
 impl<O: FlowWrite<Error>> Serializer<O> {
@@ -146,7 +147,7 @@ impl<O: FlowWrite<Error>> Serializer<O> {
             yaml_tag: false,
             #[cfg(feature = "editable")]
             enum_tags: None,
-            keys: keys::Keys::default(),
+            keys: Keys::default(),
         }
     }
 
@@ -213,7 +214,7 @@ impl<O: FlowWrite<Error>> Serializer<O> {
             self.options.collection_style = CollectionStyle::Flow;
             self.key = KeyState::Value;
         }
-        Ok(kind.layout(self.position, self.options, empty))
+        Ok(Layout::new(kind, self.position, self.options, empty))
     }
 
     // Incremental collections defer opening until their first entry or end.
@@ -249,7 +250,7 @@ impl<O: FlowWrite<Error>> Serializer<O> {
         &mut self,
         key: &T,
         layout: Layout,
-        scope: &mut keys::Scope,
+        scope: &mut Scope,
     ) -> Result<()> {
         let options = self.options;
         self.position = Position::Inline(0);
@@ -291,7 +292,7 @@ impl<O: FlowWrite<Error>> Serializer<O> {
         self.open_collection(layout)?;
         self.position = layout.entry(&mut self.output, true)?;
         let start = self.output.as_ref().len();
-        self.options.string(&mut self.output, name, true)?;
+        write_string(&mut self.output, self.options, name, true)?;
         layout.mark_key(&mut self.output, start)?;
 
         let mut compound = self.compound(kind)?;
@@ -453,8 +454,12 @@ impl<'ser, O: FlowWrite<Error>> ser::Serializer for &'ser mut Serializer<O> {
         } else {
             self.position.start(&mut self.output, None)?;
         }
-        self.options
-            .string(&mut self.output, value, self.key != KeyState::Value)
+        write_string(
+            &mut self.output,
+            self.options,
+            value,
+            self.key != KeyState::Value,
+        )
     }
 
     fn collect_str<T: fmt::Display + ?Sized>(self, value: &T) -> Result<()> {
@@ -550,7 +555,7 @@ impl<'ser, O: FlowWrite<Error>> ser::Serializer for &'ser mut Serializer<O> {
             self.enter()?;
             self.yaml_tag = false;
             let key_scope = self.keys.scope();
-            let layout = Collection::Sequence.layout(self.position, self.options, true);
+            let layout = Layout::new(Collection::Sequence, self.position, self.options, true);
             return Ok(Compound {
                 serializer: self,
                 first: true,
@@ -678,7 +683,7 @@ impl CompoundState {
 struct Compound<'ser, O> {
     serializer: &'ser mut Serializer<O>,
     first: bool,
-    key_scope: keys::Scope,
+    key_scope: Scope,
     state: CompoundState,
     layout: Layout,
     variant: Option<Layout>,
@@ -713,7 +718,12 @@ impl<O: FlowWrite<Error>> Compound<'_, O> {
 
         if let Some(kind) = self.state.collection()? {
             let layout = if self.first {
-                let layout = kind.layout(self.serializer.position, self.serializer.options, true);
+                let layout = Layout::new(
+                    kind,
+                    self.serializer.position,
+                    self.serializer.options,
+                    true,
+                );
                 self.serializer.open_collection(layout)?;
                 layout
             } else {

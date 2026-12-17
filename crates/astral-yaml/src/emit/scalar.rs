@@ -1,21 +1,4 @@
-//! Write YAML 1.2 scalars and collections.
-
-mod flow;
-#[doc(hidden)]
-pub mod keys;
-mod layout;
-mod policy;
-mod tag;
-
-pub use crate::Collection;
-pub use crate::parser::{exceeds_implicit_key_limit, non_printable};
-pub use flow::{FlowWrite, LimitedWriter};
-pub use layout::{Layout, Position, separate};
-#[doc(hidden)]
-pub use policy::plain as plain_string;
-pub use policy::{EmitOptions, ListIndentation, QuotingStyle};
-pub use tag::TagStyle;
-
+use crate::parser::{exceeds_implicit_key_limit, non_printable};
 use std::fmt::{self, Write};
 
 /// The YAML core-schema spelling of an infinity or NaN.
@@ -103,7 +86,7 @@ pub fn write_quoted(output: &mut impl Write, value: &str) -> fmt::Result {
 }
 
 #[inline]
-fn needs_scan<const A: u8, const B: u8>(value: &str) -> bool {
+pub(super) fn needs_scan<const A: u8, const B: u8>(value: &str) -> bool {
     // Check eight bytes at a time without alignment requirements. The last
     // word overlaps its predecessor when the length is not a multiple of eight.
     let bytes = value.as_bytes();

@@ -2,11 +2,11 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use astral_yaml::emit::{
-    Collection, EmitOptions as Policy, FlowWrite, Layout, LimitedWriter, Position,
-    non_finite_float, separate,
+use astral_yaml::emit::__private::{
+    FlowWrite, Layout, LimitedWriter, Position, non_finite_float, separate, write_string,
 };
-use astral_yaml::{Budget, CollectionStyle, ParseOptions};
+use astral_yaml::emit::EmitOptions as Policy;
+use astral_yaml::{Budget, Collection, CollectionStyle, ParseOptions};
 use pyo3::exceptions::{PyOSError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
@@ -280,7 +280,8 @@ impl<'py, const FLOW: bool> Dumper<'py, FLOW> {
             return Err(output_limit());
         }
         let text = crate::unicode_text(text)?;
-        self.policy().string(&mut self.output, text, key)
+        let policy = self.policy();
+        write_string(&mut self.output, policy, text, key)
     }
 
     #[inline(never)]
@@ -340,7 +341,7 @@ impl<'py, const FLOW: bool> Dumper<'py, FLOW> {
         }
 
         let mut entries = prepare(&self.nodes, &mut self.output, &mut self.entries)?.peekable();
-        let layout = kind.layout(position, policy, entries.peek().is_none());
+        let layout = Layout::new(kind, position, policy, entries.peek().is_none());
         let block_indent = layout.indent();
         // Keep the anchor on the key's line even when the dashes are unindented.
         let before = self.output.as_ref().len();
