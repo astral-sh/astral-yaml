@@ -46,7 +46,7 @@ fn key_edits_account_for_the_text_after_the_key(source: &str, key: &str) -> Stri
     let mut doc = EditableYaml::parse(source).unwrap();
     doc.edit(|root| root.into_mapping()?.key_at(0)?.set(key))
         .unwrap();
-    doc.into_yaml()
+    doc.into_source()
 }
 
 #[derive(Debug, Deserialize)]
@@ -87,7 +87,7 @@ fn fluent_configuration_edits_keep_order_comments_and_unknown_fields() {
     +enabled: true
     "#);
     let pointer = config.source().as_ptr();
-    let yaml = config.into_yaml();
+    let yaml = config.into_source();
     assert_eq!(yaml.as_ptr(), pointer);
 }
 
@@ -327,7 +327,7 @@ fn sequential_sets_refresh_the_candidate_and_validate_only_on_commit() {
     });
     assert_eq!(document.value().timeout, 60);
     assert_eq!(document.value().servers, ["new"]);
-    let before = document.to_yaml();
+    let before = document.source().to_owned();
     assert!(
         document
             .edit(|root| root.field("timeout")?.set(256))
@@ -740,7 +740,7 @@ fn an_empty_edit_path_selects_the_root_and_a_missing_path_skips_the_callback() {
             root.at(edit_path!["services.db", 0, 0])?.set(8080)
         })
         .unwrap();
-    let source = document.to_yaml();
+    let source = document.source().to_owned();
     let error = document
         .edit_at(edit_path!["services.db", 1], |_| -> Result<(), _> {
             panic!("a failed selection must not call the edit callback")
@@ -761,13 +761,13 @@ fn collection_defaults_reuse_existing_children_and_leave_scalars_alone() {
         .edit(|mut root| {
             assert!(root.reborrow().into_sequence().is_err());
             let mut settings = root.into_mapping()?;
-            assert!(settings.ensure_sequence("enabled").is_err());
-            assert!(settings.ensure_mapping("enabled").is_err());
+            assert!(settings.entry("enabled")?.or_sequence().is_err());
+            assert!(settings.entry("enabled")?.or_mapping().is_err());
 
-            settings.ensure_mapping("services")?.set("web", 80)?;
-            let mut services = settings.ensure_mapping("services")?;
-            services.ensure_sequence("ports")?.push(443)?;
-            services.ensure_sequence("ports")?.push(8443)?;
+            settings.entry("services")?.or_mapping()?.set("web", 80)?;
+            let mut services = settings.entry("services")?.or_mapping()?;
+            services.entry("ports")?.or_sequence()?.push(443)?;
+            services.entry("ports")?.or_sequence()?.push(8443)?;
             Ok(())
         })
         .unwrap();

@@ -90,7 +90,7 @@ fn flow_delimiter_comments_survive_collection_edits() {
                 _ => editor.insert_entry(target, 1, "added", "new").map(|_| ()),
             }
         });
-        let committed = document.to_yaml();
+        let committed = document.source().to_owned();
         document
             .edit_syntax(|editor| {
                 let target = collection(editor, nested);

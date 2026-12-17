@@ -633,7 +633,7 @@ fn normalized_syntax_preserves_values_and_comments() {
         "},
     ] {
         let document = DocumentSyntax::parse(source).unwrap();
-        assert_eq!(document.to_yaml(), source);
+        assert_eq!(document.source(), source);
         let output = document.normalized_yaml().expect(source);
         // Location types must not affect output.
         assert_eq!(render_draft(&document, Draft::from(&document)), output);

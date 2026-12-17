@@ -101,7 +101,7 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(to_string(document.value()), to_string(&original));
 
     for &operation in operations {
-        let before = document.to_yaml();
+        let before = document.source().to_owned();
         let value_before = to_string(document.value());
         let result = if operation & 32 == 0 {
             document.edit(|root| edit_selected(root, operation, 0))
@@ -146,21 +146,18 @@ fuzz_target!(|data: &[u8]| {
             })
         };
         if result.is_err() {
-            assert_eq!(document.to_yaml(), before);
+            assert_eq!(document.source(), before);
             assert_eq!(to_string(document.value()), value_before);
         } else {
-            let source = document.to_yaml();
-            check_output(&source);
+            let source = document.source();
+            check_output(source);
             if let Some(count) = stream_marks {
                 assert_eq!(
-                    astral_yaml::parse(&source)
-                        .unwrap()
-                        .byte_order_marks()
-                        .len(),
+                    astral_yaml::parse(source).unwrap().byte_order_marks().len(),
                     count
                 );
             }
-            let decoded: Value = from_str(&source).unwrap();
+            let decoded: Value = from_str(source).unwrap();
             assert_eq!(to_string(document.value()), to_string(&decoded));
         }
     }

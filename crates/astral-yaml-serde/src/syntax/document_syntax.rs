@@ -124,12 +124,6 @@ impl DocumentSyntax {
             .map_err(crate::Error::from)
     }
 
-    /// Return a copy of the YAML source.
-    #[must_use]
-    pub(crate) fn to_yaml(&self) -> String {
-        self.source.text.clone()
-    }
-
     /// Consume the document and return its YAML source without copying it.
     #[must_use]
     pub(crate) fn into_yaml(self) -> String {
