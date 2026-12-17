@@ -21,6 +21,7 @@ on:
 permissions: {}
 
 env:
+  CODSPEED_MODES: simulation,memory
   COMPARE_IMPLEMENTATIONS: &compare >-
     ${{ (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'benchmarks:compare')) ||
         inputs.compare == true }}
@@ -58,21 +59,21 @@ jobs:
       - name: Build benchmarks
         run: |
           if [ "$COMPARE_IMPLEMENTATIONS" = "true" ]; then
-            uv run --only-dev --locked cargo codspeed build -p astral-yaml-dev --features compare,editable --bench yaml --bench compare --locked -m simulation
+            uv run --only-dev --locked cargo codspeed build -p astral-yaml-dev --features compare,editable --bench yaml --bench compare --locked -m "$CODSPEED_MODES"
           else
-            uv run --only-dev --locked cargo codspeed build -p astral-yaml-dev --features editable --bench yaml --locked -m simulation
+            uv run --only-dev --locked cargo codspeed build -p astral-yaml-dev --features editable --bench yaml --locked -m "$CODSPEED_MODES"
           fi
 
       - name: Run benchmarks
         id: codspeed
         uses: CodSpeedHQ/action@ca909ca8b60401c041f627a1d9117aa90dce9524 # v5.8.1
         with:
-          mode: simulation
+          mode: ${{ env.CODSPEED_MODES }}
           run: |
             if [ "$COMPARE_IMPLEMENTATIONS" = "true" ]; then
-              uv run --only-dev --locked cargo codspeed run -p astral-yaml-dev --bench yaml --bench compare -m simulation
+              uv run --only-dev --locked cargo codspeed run -p astral-yaml-dev --bench yaml --bench compare
             else
-              uv run --only-dev --locked cargo codspeed run -p astral-yaml-dev --bench yaml -m simulation
+              uv run --only-dev --locked cargo codspeed run -p astral-yaml-dev --bench yaml
             fi
 
   python-changes:
@@ -125,8 +126,11 @@ jobs:
 
       - name: Run Python benchmarks
         uses: CodSpeedHQ/action@ca909ca8b60401c041f627a1d9117aa90dce9524 # v5.8.1
+        env:
+          # Expose small Python allocations to CodSpeed.
+          PYTHONMALLOC: malloc
         with:
-          mode: simulation
+          mode: ${{ env.CODSPEED_MODES }}
           run: |
             set -e
             if [ "$BENCHMARK_MARKER" = compare ]; then
