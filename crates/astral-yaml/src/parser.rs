@@ -186,6 +186,45 @@ enum SequenceIndent {
     Optional,
 }
 
+// Keep short collections on the stack until their exact length is known.
+// This avoids growing a Vec and immediately shrinking it to a boxed slice.
+// Larger collections start with room for another four children.
+enum Children<T> {
+    Empty,
+    One(T),
+    Two(T, T),
+    Three(T, T, T),
+    Many(Vec<T>),
+}
+
+impl<T: Copy> Children<T> {
+    #[inline]
+    fn push(&mut self, child: T) {
+        match *self {
+            Self::Many(ref mut children) => children.push(child),
+            Self::Empty => *self = Self::One(child),
+            Self::One(first) => *self = Self::Two(first, child),
+            Self::Two(first, second) => *self = Self::Three(first, second, child),
+            Self::Three(first, second, third) => {
+                let mut children = Vec::with_capacity(8);
+                children.extend([first, second, third, child]);
+                *self = Self::Many(children);
+            }
+        }
+    }
+
+    #[inline]
+    fn into_boxed_slice(self) -> Box<[T]> {
+        match self {
+            Self::Empty => Box::default(),
+            Self::One(child) => Box::new([child]),
+            Self::Two(first, second) => Box::new([first, second]),
+            Self::Three(first, second, third) => Box::new([first, second, third]),
+            Self::Many(children) => children.into_boxed_slice(),
+        }
+    }
+}
+
 impl<'source> Parser<'source> {
     #[cold]
     fn error(&self, message: &'static str) -> Error {
@@ -850,18 +889,16 @@ impl<'source> Parser<'source> {
             self.empty(self.pos)?
         };
 
-        let mut items = Vec::new();
+        let mut items = Children::Empty;
         let mut end = self.pos;
 
         loop {
             let item = self.block_entry(indent, depth + 1, BlockEntry::SequenceItem)?;
             end = end.max(self.nodes[item.0].span.end);
+            items.push(item);
             if self.column() != indent || !self.indicator(b'-') {
-                items.reserve_exact(1);
-                items.push(item);
                 break;
             }
-            items.push(item);
 
             self.check_block_indentation()?;
         }
@@ -1078,11 +1115,7 @@ impl<'source> Parser<'source> {
             self.empty(self.pos)?
         };
 
-        // Keep the first pair on the stack until we know whether the mapping
-        // has one, two, or more entries. A push into an empty Vec would
-        // allocate room for four even for a single pair.
-        let mut first = None;
-        let mut entries = Vec::new();
+        let mut entries = Children::Empty;
         let mut end = self.pos;
 
         loop {
@@ -1120,31 +1153,16 @@ impl<'source> Parser<'source> {
             end = end
                 .max(self.nodes[key.0].span.end)
                 .max(self.nodes[value.0].span.end);
-            let entry = Entry {
+            entries.push(Entry {
                 key,
                 value,
                 span: Span { start, end },
-            };
+            });
             if self.column() != indent
                 || (indent == 0 && self.boundary())
                 || !(self.indicator(b'?') || self.indicator(b':') || self.simple_colon().is_some())
             {
-                if let Some(first) = first {
-                    entries = vec![first, entry];
-                } else {
-                    entries.reserve_exact(1);
-                    entries.push(entry);
-                }
                 break;
-            }
-
-            if let Some(first) = first.take() {
-                entries.push(first);
-                entries.push(entry);
-            } else if entries.is_empty() {
-                first = Some(entry);
-            } else {
-                entries.push(entry);
             }
 
             self.check_block_indentation()?;
@@ -1643,13 +1661,7 @@ impl<'source> Parser<'source> {
         self.pos += 1;
         self.flow_space(parent)?;
 
-        // Start nonempty flow collections with room for a pair. Short
-        // collections then need fewer reallocations when boxed.
-        let mut items = if self.byte() == Some(b']') {
-            Vec::new()
-        } else {
-            Vec::with_capacity(2)
-        };
+        let mut items = Children::Empty;
 
         while self.byte() != Some(b']') {
             if self.boundary() {
@@ -1716,11 +1728,7 @@ impl<'source> Parser<'source> {
         self.pos += 1;
         self.flow_space(parent)?;
 
-        let mut entries = if self.byte() == Some(b'}') {
-            Vec::new()
-        } else {
-            Vec::with_capacity(2)
-        };
+        let mut entries = Children::Empty;
 
         while self.byte() != Some(b'}') {
             if self.boundary() {

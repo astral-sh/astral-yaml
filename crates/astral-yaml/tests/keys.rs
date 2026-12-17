@@ -8,6 +8,8 @@ use test_case::test_case;
 
 #[test_case("{name: foo, name: bar}", "name")]
 #[test_case("name: foo\n'name': bar", "'name'")]
+#[test_case("name: foo\nx: 1\ny: 2\n'name': bar", "'name'")]
+#[test_case("{&name key: a, x: 1, y: 2, z: 3, *name : b}", "*name")]
 #[test_case(r#"{name: foo, "na\x6de": bar}"#, r#""na\x6de""#)]
 #[test_case("'café': foo\ncafé \t: bar", "café")]
 #[test_case("outer: {1: a, 01: b}", "01")]
