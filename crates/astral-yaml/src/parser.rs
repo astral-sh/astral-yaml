@@ -837,10 +837,12 @@ impl<'source> Parser<'source> {
         loop {
             let item = self.block_entry(indent, depth + 1, BlockEntry::SequenceItem)?;
             end = end.max(self.nodes[item.0].span.end);
-            items.push(item);
             if self.column() != indent || !self.indicator(b'-') {
+                items.reserve_exact(1);
+                items.push(item);
                 break;
             }
+            items.push(item);
 
             self.check_block_indentation()?;
         }
@@ -1340,7 +1342,7 @@ impl<'source> Parser<'source> {
                 node.properties = Properties::Tag(Some(Box::new(Tagged {
                     tag,
                     anchor: node.anchor(),
-                    scalar_start: self.pos,
+                    scalar_offset: 0,
                 })));
             }
 
@@ -1506,7 +1508,9 @@ impl<'source> Parser<'source> {
                 Properties::Anchor(prefix) => {
                     *prefix = &self.source[node.span.start + 1..span.start];
                 }
-                Properties::Tag(Some(tagged)) => tagged.scalar_start = span.start,
+                Properties::Tag(Some(tagged)) => {
+                    tagged.scalar_offset = span.start - node.span.start;
+                }
                 Properties::Tag(None) => {}
             }
         }
@@ -1517,6 +1521,7 @@ impl<'source> Parser<'source> {
         }))
     }
 
+    #[inline]
     fn inline_kind(
         &mut self,
         context: CollectionStyle,
@@ -1614,7 +1619,13 @@ impl<'source> Parser<'source> {
         self.pos += 1;
         self.flow_space(parent)?;
 
-        let mut items = Vec::new();
+        // Start nonempty flow collections with room for a pair. Short
+        // collections then need fewer reallocations when boxed.
+        let mut items = if self.byte() == Some(b']') {
+            Vec::new()
+        } else {
+            Vec::with_capacity(2)
+        };
 
         while self.byte() != Some(b']') {
             if self.boundary() {
@@ -1681,7 +1692,11 @@ impl<'source> Parser<'source> {
         self.pos += 1;
         self.flow_space(parent)?;
 
-        let mut entries = Vec::new();
+        let mut entries = if self.byte() == Some(b'}') {
+            Vec::new()
+        } else {
+            Vec::with_capacity(2)
+        };
 
         while self.byte() != Some(b'}') {
             if self.boundary() {

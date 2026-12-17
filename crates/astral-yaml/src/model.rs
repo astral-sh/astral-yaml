@@ -246,7 +246,7 @@ pub(crate) enum Properties<'source> {
 pub(crate) struct Tagged<'source> {
     pub(crate) tag: Property<'source>,
     pub(crate) anchor: Option<Anchor<'source>>,
-    pub(crate) scalar_start: usize,
+    pub(crate) scalar_offset: usize,
 }
 
 impl<'source> Node<'source> {
@@ -288,12 +288,12 @@ impl<'source> Node<'source> {
         if !matches!(self.kind, NodeKind::Scalar(_)) {
             return None;
         }
-        let start = match &self.properties {
-            Properties::Tag(None) => self.span.start,
-            Properties::Anchor(prefix) => self.span.start.checked_add(1 + prefix.len())?,
-            Properties::Tag(Some(tagged)) => tagged.scalar_start,
+        let offset = match &self.properties {
+            Properties::Tag(None) => return Some(self.span),
+            Properties::Anchor(prefix) => 1 + prefix.len(),
+            Properties::Tag(Some(tagged)) => tagged.scalar_offset,
         };
-        Span::new(start, self.span.end)
+        Span::new(self.span.start.checked_add(offset)?, self.span.end)
     }
 
     /// The source ranges of the anchor and tag, in that order, when present.

@@ -197,6 +197,12 @@ mod tests {
                 .contains("invalid span")
         );
 
+        nodes[0].span = Span::new(0, 2).unwrap();
+        assert_eq!(
+            validate_parts(stream.source(), &nodes, &[], &[], &[], &[], lookup).unwrap_err(),
+            "missing scalar span"
+        );
+
         nodes[0].span = Span::new(0, 1).unwrap();
         assert!(
             validate_parts(stream.source(), &nodes, &[], &[], &[], &[], lookup)

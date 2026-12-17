@@ -360,6 +360,14 @@ fn prefix_boms_and_multiple_restricted_quoted_characters() {
     assert_eq!(error.location.span.slice(source), Some("\u{80}"));
 }
 
+// https://yaml.org/spec/1.2.2/#51-character-set
+#[test_case("&a # \u{7f}\n  'ok'", false; "in a comment after the anchor")]
+#[test_case("&a # ok\n  '\u{7f}'", true; "in the quoted token")]
+#[test_case("!!str # \u{7f}\n  'ok'", false; "in a comment after the tag")]
+fn restricted_characters_after_properties(source: &str, allowed: bool) {
+    assert_eq!(parse(source).is_ok(), allowed);
+}
+
 // https://yaml.org/spec/1.2.2/#823-block-nodes
 #[test]
 fn under_indented_quoted_scalars_require_an_opt_in() {
@@ -1303,6 +1311,7 @@ fn anchor_name_excludes_separation_before_the_scalar(source: &str) {
 #[test_case("!!str # first\n&a #keep\n", "!!str # first\n&a", ""; "properties on separate lines")]
 #[test_case("&a '' #keep\n", "&a ''", "''"; "quoted empty scalar")]
 #[test_case("&a #keep\n  text\n", "&a #keep\n  text", "text"; "content on a later line")]
+#[test_case("a: &x |\n  text\n# after\nb: next\n", "&x |\n  text\n", "|\n  text\n"; "block scalar before a comment")]
 fn scalar_spans_after_properties(source: &str, node_text: &str, scalar_text: &str) {
     let stream = parse(source).unwrap();
     let node = stream
@@ -1314,6 +1323,14 @@ fn scalar_spans_after_properties(source: &str, node_text: &str, scalar_text: &st
     assert_eq!(node.span.slice(source), Some(node_text));
     assert_eq!(token.slice(source), Some(scalar_text));
     assert_eq!(token.end(), node.span.end());
+}
+
+#[test_case("!!str foo", 7, 9)]
+#[test_case("&a foo", usize::MAX, usize::MAX)]
+fn a_shortened_node_cannot_report_a_token_outside_its_span(source: &str, start: usize, end: usize) {
+    let mut node = parse(source).unwrap().into_nodes().pop().unwrap();
+    node.span = Span::new(start, end).unwrap();
+    assert_eq!(node.scalar_span(), None);
 }
 
 // https://yaml.org/spec/1.2.2/#rule-ns-flow-node
