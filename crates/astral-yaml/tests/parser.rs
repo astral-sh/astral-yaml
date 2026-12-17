@@ -683,8 +683,7 @@ fn budgets_and_adversarial_nesting() {
     options.max_input_bytes = 2;
     let error = parse_with_options("abc", options).unwrap_err();
     insta::assert_snapshot!(error, @"input byte limit exceeded at bytes 0..0 (line 1, column 1)");
-    let stream = parse_with_options("ab", options).unwrap();
-    assert_eq!(stream.options(), options);
+    assert!(parse_with_options("ab", options).is_ok());
 
     let deep = format!("{}0{}", "[".repeat(10_000), "]".repeat(10_000));
     assert_eq!(parse(&deep).unwrap_err().message, "nesting limit exceeded");

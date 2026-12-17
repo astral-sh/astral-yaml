@@ -1,5 +1,6 @@
+use astral_yaml::Budget;
 use astral_yaml_serde::{
-    Budget, ErrorKind, Spanned, Tagged, Value, from_str, from_stream_with_work_budget, to_string,
+    ErrorKind, Spanned, Tagged, Value, from_str, from_stream_with_work_budget, to_string,
 };
 use serde::Deserialize;
 use std::collections::HashMap;

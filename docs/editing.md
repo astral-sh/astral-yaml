@@ -232,9 +232,7 @@ Use `try_edit()` to return an application error type that implements
 `From<astral_yaml_serde::Error>`.
 
 Both editors check for duplicate keys and limit alias expansion.
-`parse_with_options()` sets the limits for loading and editing.
-`max_nodes` limits the size of the parsed stream and separately bounds
-the work Serde does on each read, including repeated visits to alias targets.
+`parse_with_options()` configures the parser limits for loading and editing.
 
 ### Run the configuration example
 

@@ -13,6 +13,8 @@ use serde::de::{
 
 type Result<T> = std::result::Result<T, Error>;
 
+const DEFAULT_WORK_LIMIT: usize = 1_000_000;
+
 /// Deserialize `source` as a YAML 1.2 document using the core schema.
 ///
 /// A stream with no documents, such as an empty or comment-only input,
@@ -45,13 +47,12 @@ pub fn from_str<'de, T: Deserialize<'de>>(source: &'de str) -> Result<T> {
 
 /// Like [`from_str`], with the given parser options.
 ///
-/// [`ParseOptions::max_nodes`] applies separately to parsing and deserialization.
-/// The parser counts an alias as one node. Deserializing it also costs a visit
-/// to its target and each child read from that target. The deserializer's
-/// depth and expanded scalar byte limits are fixed.
+/// [`ParseOptions::max_nodes`] separately limits parsing and deserialization
+/// work. An alias counts as one node during parsing. Following it during
+/// deserialization also costs a visit to each node read from its target.
 ///
-/// To set a different work limit for deserialization, parse the source with
-/// [`astral_yaml::parse_with_options`] and use [`from_stream_with_work_budget`].
+/// To set the work budget independently, parse first and call
+/// [`from_stream_with_work_budget`].
 ///
 /// ```
 /// use astral_yaml_serde::{ParseOptions, from_str_with_options};
@@ -69,25 +70,25 @@ pub fn from_str_with_options<'de, T: Deserialize<'de>>(
     source: &'de str,
     options: ParseOptions,
 ) -> Result<T> {
-    from_stream(&astral_yaml::parse_with_options(source, options)?)
+    let stream = astral_yaml::parse_with_options(source, options)?;
+    from_stream_with_work_budget(&stream, &Budget::new(options.max_nodes))
 }
 
 /// Deserialize a single value from a parsed stream.
 /// A stream with no documents deserializes as null.
 ///
-/// Each call starts with `stream.options().max_nodes` units of work.
+/// Uses the default work limit regardless of the options used to parse `stream`.
 ///
 /// # Errors
 /// Returns an error if the stream contains more than one document,
 /// the value cannot be deserialized as `T`, or a resource limit is exceeded.
 pub fn from_stream<'de, T: Deserialize<'de>>(stream: &Stream<'de>) -> Result<T> {
-    from_stream_with_work_budget(stream, &Budget::new(stream.options().max_nodes))
+    from_stream_with_work_budget(stream, &Budget::new(DEFAULT_WORK_LIMIT))
 }
 
 /// Like [`from_stream`], using the remaining work allowance in `budget`.
 ///
-/// The budget replaces the per-call allowance. See [`from_document_with_work_budget`]
-/// for how work is charged.
+/// Work is charged as in [`from_document_with_work_budget`].
 ///
 /// # Errors
 /// Returns the same kinds of errors as [`from_stream`].
@@ -106,32 +107,20 @@ pub fn from_stream_with_work_budget<'de, T: Deserialize<'de>>(
 
 /// Deserialize the document at zero-based `index` in `stream`.
 ///
-/// Each call starts with `stream.options().max_nodes` units of work.
+/// Uses the default work limit regardless of the options used to parse `stream`.
 ///
 /// # Errors
 /// Returns an error if `index` is out of bounds, the value cannot be deserialized
 /// as `T`, or a resource limit is exceeded.
 pub fn from_document<'de, T: Deserialize<'de>>(stream: &Stream<'de>, index: usize) -> Result<T> {
-    from_document_with_work_budget(stream, index, &Budget::new(stream.options().max_nodes))
+    from_document_with_work_budget(stream, index, &Budget::new(DEFAULT_WORK_LIMIT))
 }
 
 /// Like [`from_document`], using the remaining work allowance in `budget`.
 ///
-/// The budget replaces the per-call allowance for node visits, alias traversal,
-/// and comment processing. Charges depend on the destination type and can change
-/// between releases. Charges made before an error remain in effect.
-///
-/// ```
-/// use astral_yaml_serde::{Budget, from_document_with_work_budget};
-///
-/// let stream = astral_yaml::parse("--- 80\n--- 443")?;
-/// let budget = Budget::new(2);
-/// let http: u16 = from_document_with_work_budget(&stream, 0, &budget)?;
-/// let https: u16 = from_document_with_work_budget(&stream, 1, &budget)?;
-/// assert_eq!((http, https), (80, 443));
-/// assert_eq!(budget.remaining(), 0);
-/// # Ok::<(), astral_yaml_serde::Error>(())
-/// ```
+/// Reuse `budget` to share an allowance across calls. Work depends on the
+/// destination type and can change between releases. Charges made before
+/// an error remain in effect.
 ///
 /// # Errors
 /// Returns the same kinds of errors as [`from_document`].
@@ -166,7 +155,7 @@ pub(crate) fn read_edit<T: de::DeserializeOwned>(
     stream: &Stream<'_>,
     buffered: Option<&BufferedVariants>,
 ) -> Result<T> {
-    let budget = Budget::new(stream.options().max_nodes);
+    let budget = Budget::new(DEFAULT_WORK_LIMIT);
     let context = Context {
         buffered,
         ..Context::new(Parsed::new(stream, 0), &budget)
@@ -179,7 +168,7 @@ pub(crate) fn read_edit<T: de::DeserializeOwned>(
 #[cfg(feature = "editable")]
 impl<'de> crate::syntax::ValueRef<'de> {
     pub(crate) fn deserialize<T: Deserialize<'de>>(self) -> Result<T> {
-        Context::new(self, &Budget::new(self.max_nodes())).deserialize(self.root())
+        Context::new(self, &Budget::new(DEFAULT_WORK_LIMIT)).deserialize(self.root())
     }
 }
 

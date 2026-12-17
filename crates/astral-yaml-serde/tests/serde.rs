@@ -1,12 +1,12 @@
-use astral_yaml::Encoding;
+use astral_yaml::{Budget, Encoding, ParseOptions};
 use astral_yaml_dev::diagnostic_snapshot;
 use test_case::test_case;
 
 mod support;
 
 use astral_yaml_serde::{
-    Budget, Commented, ErrorKind, ParseOptions, Value, from_document_with_work_budget, from_str,
-    from_str_with_options, from_stream, from_stream_with_work_budget, to_string,
+    Commented, ErrorKind, Value, from_document_with_work_budget, from_str, from_str_with_options,
+    from_stream, from_stream_with_work_budget, to_string,
 };
 use serde::de;
 use serde::{Deserialize, Serialize};
@@ -598,47 +598,36 @@ fn serde_work_budget_shares_alias_costs_across_documents() {
 }
 
 // https://yaml.org/spec/1.2.2/#71-alias-nodes
-#[test_case(2 => Err("syntax element limit exceeded".into()); "parser limit")]
-#[test_case(3 => Err("deserialization resource limit exceeded".into()); "alias target visit")]
-#[test_case(4 => Ok(vec![1, 1]); "exact visit limit")]
-fn max_nodes_bounds_parsing_and_deserialization_separately(
-    max_nodes: usize,
-) -> Result<Vec<u8>, String> {
-    let options = ParseOptions {
-        max_nodes,
-        ..ParseOptions::default()
-    };
-    from_str_with_options("[&item 1, *item]", options).map_err(|error| error.message)
-}
-
 #[test]
-fn document_deserialization_uses_the_stream_limit_unless_given_a_budget() {
-    let options = ParseOptions {
+fn max_nodes_sets_a_separate_visit_limit_for_string_deserialization() {
+    let source = "[&item 1, *item]";
+    let mut options = ParseOptions {
         max_nodes: 3,
         ..ParseOptions::default()
     };
-    let stream = astral_yaml::parse_with_options("[&item 1, *item]", options).unwrap();
-    let error = astral_yaml_serde::from_document::<Vec<u8>>(&stream, 0).unwrap_err();
+    let stream = astral_yaml::parse_with_options(source, options).unwrap();
+    from_stream::<Vec<u8>>(&stream).unwrap();
+    astral_yaml_serde::from_document::<Vec<u8>>(&stream, 0).unwrap();
+
+    let error = from_str_with_options::<Vec<u8>>(source, options).unwrap_err();
     assert_eq!(error.message, "deserialization resource limit exceeded");
 
-    let budget = Budget::new(4);
-    let values: Vec<u8> = from_document_with_work_budget(&stream, 0, &budget).unwrap();
+    options.max_nodes = 4;
+    let values: Vec<u8> = from_str_with_options(source, options).unwrap();
     assert_eq!(values, [1, 1]);
 }
 
 #[test]
-fn max_nodes_can_raise_the_default_deserialization_limit() {
+fn serde_work_budget_can_exceed_the_default_limit() {
     let items = "x,".repeat(999);
     let aliases = ",*items".repeat(1_000);
     let source = format!("[&items [{items}x]{aliases}]");
     let error = from_str::<de::IgnoredAny>(&source).unwrap_err();
     assert_eq!(error.message, "deserialization resource limit exceeded");
 
-    let options = ParseOptions {
-        max_nodes: 1_010_000,
-        ..ParseOptions::default()
-    };
-    from_str_with_options::<de::IgnoredAny>(&source, options).unwrap();
+    let budget = Budget::new(1_010_000);
+    let stream = astral_yaml::parse(&source).unwrap();
+    from_stream_with_work_budget::<de::IgnoredAny>(&stream, &budget).unwrap();
 }
 
 #[test]

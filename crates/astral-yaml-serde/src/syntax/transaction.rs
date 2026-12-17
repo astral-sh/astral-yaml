@@ -29,10 +29,6 @@ impl<'draft> ValueRef<'draft> {
         self.root
     }
 
-    pub(crate) fn max_nodes(self) -> usize {
-        self.draft.max_nodes()
-    }
-
     /// Read a node by its ID in this transaction.
     ///
     /// # Errors
