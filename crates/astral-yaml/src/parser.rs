@@ -292,11 +292,19 @@ impl<'source> Parser<'source> {
         }
     }
 
+    #[inline]
     fn flow_space(&mut self, parent: isize) -> Result<()> {
+        self.spaces();
+        if !matches!(self.byte(), Some(b'#' | b'\r' | b'\n')) {
+            return Ok(());
+        }
+        self.flow_lines(parent)
+    }
+
+    fn flow_lines(&mut self, parent: isize) -> Result<()> {
         let mut crossed_line = false;
 
         loop {
-            self.spaces();
             if self.byte() == Some(b'#') {
                 if self.pos > 0 && !is_space(self.source.as_bytes()[self.pos - 1]) {
                     return Err(self.error("comments must be separated by whitespace"));
@@ -310,6 +318,7 @@ impl<'source> Parser<'source> {
             }
 
             crossed_line = true;
+            self.spaces();
         }
 
         if crossed_line && (self.marker("---") || self.marker("...")) {
@@ -353,7 +362,15 @@ impl<'source> Parser<'source> {
         }
     }
 
+    #[inline]
     fn finish_line(&mut self) -> Result<()> {
+        if self.newline() {
+            return self.block_space();
+        }
+        self.finish_line_with_separation()
+    }
+
+    fn finish_line_with_separation(&mut self) -> Result<()> {
         let before = self.pos;
         self.spaces();
         if self.byte() == Some(b'#') {
