@@ -34,7 +34,7 @@ fn string_key_updates_leave_application_tagged_entries_intact() {
             "set_entry\n{}",
             edit_diff(source, document.source())
         ));
-        let before = document.to_yaml();
+        let before = document.source().to_owned();
         edit(&mut document, |root| {
             assert!(root.into_mapping()?.remove("name")?);
             Ok(())

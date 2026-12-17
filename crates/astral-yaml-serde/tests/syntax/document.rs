@@ -154,7 +154,7 @@ fn successive_root_comment_edits_keep_indices_and_attachments() {
         {}",
         edit_diff(&source, document.source())
     });
-    let before = document.to_yaml();
+    let before = document.source().to_owned();
     document
         .edit_syntax(|editor| editor.remove_comment(editor.root(), 2))
         .unwrap();
@@ -540,7 +540,7 @@ fn comment_transactions_match_an_ordered_list_model() {
         let mut document = DocumentSyntax::parse(source).unwrap();
         let mut model = vec![" old".to_owned()];
         for round in 0..100 {
-            let before = document.to_yaml();
+            let before = document.source().to_owned();
             document
                 .edit_syntax(|editor| {
                     let root = editor.root();

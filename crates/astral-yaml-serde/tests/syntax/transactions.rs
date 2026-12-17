@@ -88,7 +88,7 @@ fn scalar_replacements_preserve_surrounding_source_and_refresh_spans() {
     +timeout : 600   # seconds
      other:    'untouched'
     ");
-    let before = document.to_yaml();
+    let before = document.source().to_owned();
     document
         .edit_syntax(|editor| {
             let entries = editor.mapping_entries(editor.root())?;
