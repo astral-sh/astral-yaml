@@ -37,8 +37,8 @@ pub(super) fn dump(
     let write = fp
         .getattr_opt(pyo3::intern!(fp.py(), "write"))?
         .ok_or_else(|| PyTypeError::new_err("expected a text stream with a write method"))?;
-    let text = dumps(obj, policy)?;
-    let text = PyString::new(obj.py(), &text);
+    // Release the Rust buffer before the stream allocates space for the text.
+    let text = PyString::new(obj.py(), &dumps(obj, policy)?);
     let written = write.call1((&text,))?;
     if let Ok(count) = written.cast::<PyInt>()
         && count.lt(text.code_point_len()?)?
@@ -205,6 +205,10 @@ impl<'py, const FLOW: bool> Dumper<'py, FLOW> {
         dumper.node(value, Position::Inline(0), 1)?;
         dumper.output.push_str("\n")?;
         if !dumper.anchors.is_empty() {
+            // The traversal is complete. Release its storage before copying the output.
+            drop(dumper.seen);
+            drop(dumper.entries);
+
             let mut anchored = Output::new(options.max_input_bytes, output_limit);
             let labels = dumper.anchors.len().saturating_mul(16);
             anchored.reserve(dumper.output.as_ref().len().saturating_add(labels));
