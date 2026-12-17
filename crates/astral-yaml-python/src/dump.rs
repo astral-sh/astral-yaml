@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use astral_yaml::emit::__private::{
-    FlowWrite, Layout, LimitedWriter, Position, non_finite_float, separate, write_string,
+    FlowWrite, Layout, LimitedWriter, Position, non_finite_float, separate,
 };
 use astral_yaml::emit::EmitOptions as Policy;
 use astral_yaml::{Budget, Collection, CollectionStyle, ParseOptions};
@@ -280,8 +280,7 @@ impl<'py, const FLOW: bool> Dumper<'py, FLOW> {
             return Err(output_limit());
         }
         let text = crate::unicode_text(text)?;
-        let policy = self.policy();
-        write_string(&mut self.output, policy, text, key)
+        self.policy().write_string(&mut self.output, text, key)
     }
 
     #[inline(never)]

@@ -8,7 +8,7 @@ use astral_yaml::Span;
 #[cfg(feature = "editable")]
 use astral_yaml::emit::__private::LimitedWriter;
 use astral_yaml::emit::__private::{
-    FlowWrite, Keys, Layout, Position, Scope, non_finite_float, separate, write_string,
+    FlowWrite, Keys, Layout, Position, Scope, non_finite_float, separate,
 };
 use astral_yaml::emit::EmitOptions;
 use astral_yaml::schema::{self, CoreType};
@@ -292,7 +292,7 @@ impl<O: FlowWrite<Error>> Serializer<O> {
         self.open_collection(layout)?;
         self.position = layout.entry(&mut self.output, true)?;
         let start = self.output.as_ref().len();
-        write_string(&mut self.output, self.options, name, true)?;
+        self.options.write_string(&mut self.output, name, true)?;
         layout.mark_key(&mut self.output, start)?;
 
         let mut compound = self.compound(kind)?;
@@ -454,12 +454,8 @@ impl<'ser, O: FlowWrite<Error>> ser::Serializer for &'ser mut Serializer<O> {
         } else {
             self.position.start(&mut self.output, None)?;
         }
-        write_string(
-            &mut self.output,
-            self.options,
-            value,
-            self.key != KeyState::Value,
-        )
+        self.options
+            .write_string(&mut self.output, value, self.key != KeyState::Value)
     }
 
     fn collect_str<T: fmt::Display + ?Sized>(self, value: &T) -> Result<()> {

@@ -44,22 +44,24 @@ pub enum ListIndentation {
     MatchParent,
 }
 
-/// Write a string in the current collection context.
-///
-/// # Errors
-/// Propagates writer errors.
-#[inline]
-pub fn write_string<E>(
-    output: &mut impl FlowWrite<E>,
-    options: EmitOptions,
-    value: &str,
-    key: bool,
-) -> Result<(), E> {
-    if options.quoting_style == QuotingStyle::Default && plain(value, options.collection_style, key)
-    {
-        output.push_str(value)
-    } else {
-        output.quote(value)
+impl EmitOptions {
+    /// Write a string in the current collection context.
+    ///
+    /// # Errors
+    /// Propagates writer errors.
+    #[doc(hidden)]
+    #[inline]
+    pub fn write_string<E>(
+        self,
+        output: &mut impl FlowWrite<E>,
+        value: &str,
+        key: bool,
+    ) -> Result<(), E> {
+        if self.quoting_style == QuotingStyle::Default && plain(value, self.collection_style, key) {
+            output.push_str(value)
+        } else {
+            output.quote(value)
+        }
     }
 }
 
@@ -297,7 +299,9 @@ mod tests {
             ..Default::default()
         };
         let mut output = String::new();
-        write_string::<std::fmt::Error>(&mut output, options, key, true).unwrap();
+        options
+            .write_string::<std::fmt::Error>(&mut output, key, true)
+            .unwrap();
         assert_eq!(output, expected);
     }
 
