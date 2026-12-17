@@ -253,6 +253,32 @@ fn tagged_aliases_compare_expanded_tags_across_nodes() {
 }
 
 // https://yaml.org/spec/1.2.2/#3213-node-comparison
+#[test_case("int", 42)]
+#[test_case("bool", true)]
+#[test_case("null", ())]
+fn serialization_matches_implicit_and_explicit_core_keys<T: Copy + Ord + Serialize>(
+    tag: &str,
+    value: T,
+) {
+    #[derive(Eq, Ord, PartialEq, PartialOrd, Serialize)]
+    #[serde(untagged)]
+    enum Key<T> {
+        Plain(T),
+        Explicit(Tagged<T>),
+    }
+
+    let tagged = Tagged {
+        tag: format!("tag:yaml.org,2002:{tag}"),
+        value,
+    };
+    let map = BTreeMap::from([(Key::Plain(value), 1), (Key::Explicit(tagged), 2)]);
+    assert_eq!(
+        to_string(&map).unwrap_err().message,
+        "duplicate mapping key"
+    );
+}
+
+// https://yaml.org/spec/1.2.2/#3213-node-comparison
 #[test]
 fn serialization_compares_tagged_mapping_keys_by_yaml_identity() {
     use astral_yaml_serde::{CollectionStyle, EmitOptions, to_string_with_options};
