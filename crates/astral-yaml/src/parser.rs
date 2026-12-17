@@ -119,7 +119,6 @@ pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Stream<
                 .min(1024)
                 .min(options.max_nodes),
         ),
-        documents: Vec::new(),
         comments: Vec::new(),
         anchors: HashMap::new(),
         tags: HashMap::new(),
@@ -143,7 +142,6 @@ struct Parser<'source> {
     pos: usize,
     options: ParseOptions,
     nodes: Vec<Node<'source>>,
-    documents: Vec<Document<'source>>,
     comments: Vec<Comment<'source>>,
     anchors: HashMap<&'source str, NodeId>,
     tags: HashMap<&'source str, &'source str>,
@@ -434,6 +432,7 @@ impl<'source> Parser<'source> {
     }
 
     fn stream(mut self) -> Result<Stream<'source>> {
+        let mut documents = Vec::new();
         let mut previous_ended = true;
 
         loop {
@@ -509,7 +508,12 @@ impl<'source> Parser<'source> {
             };
 
             previous_ended = end_marker.is_some();
-            self.documents.push(Document {
+            // At EOF we know how many documents the stream contains. In
+            // particular, a single document only needs one slot.
+            if self.pos == self.source.len() {
+                documents.reserve_exact(1);
+            }
+            documents.push(Document {
                 span: Span {
                     start,
                     end: end_marker.map_or(content_end, |s| s.end),
@@ -529,7 +533,7 @@ impl<'source> Parser<'source> {
         Ok(Stream {
             source: self.source,
             nodes: self.nodes,
-            documents: self.documents,
+            documents,
             comments: self.comments,
             byte_order_marks: self.byte_order_marks,
             document_end_markers: self.document_end_markers,
