@@ -1,10 +1,64 @@
 import io
+import sys
 from collections.abc import Callable
 from unittest.mock import Mock
 
 import astral_yaml as yaml
 import pytest
 from inline_snapshot import snapshot
+
+
+def test_parse_options() -> None:
+    options = yaml.ParseOptions()
+    assert options.max_depth == 64
+    assert options.max_nodes == 1_000_000
+    assert options.max_input_bytes == 64 * 1024 * 1024
+    assert options.allow_under_indented_flow_nodes is False
+    with pytest.raises(AttributeError):
+        options.max_depth = 1  # ty: ignore[invalid-assignment]
+    with pytest.raises(TypeError):
+        yaml.ParseOptions(1)  # ty: ignore[too-many-positional-arguments]
+
+
+@pytest.mark.parametrize("depth", [0, 129])
+def test_invalid_max_depth(depth: int) -> None:
+    with pytest.raises(ValueError, match="max_depth"):
+        yaml.ParseOptions(max_depth=depth)
+
+
+@pytest.mark.parametrize(
+    ("load", "make_input", "expected"),
+    [
+        (yaml.loads, str, ["é"]),
+        (yaml.load, io.StringIO, ["é"]),
+        (yaml.loads_all, lambda s: bytearray(s, "utf-8"), [["é"]]),
+        (yaml.load_all, lambda s: io.BytesIO(s.encode()), [["é"]]),
+    ],
+)
+def test_loader_limits(
+    load: Callable[..., object], make_input: Callable[[str], object], expected: object
+) -> None:
+    source = "[é]"
+    options = yaml.ParseOptions(max_depth=2, max_nodes=2, max_input_bytes=4)
+    with pytest.raises(TypeError):
+        load(make_input(source), options)
+    assert load(make_input(source), options=options) == expected
+
+    with pytest.raises(yaml.YAMLError, match="nesting limit exceeded"):
+        load(make_input(source), options=yaml.ParseOptions(max_depth=1))
+    with pytest.raises(yaml.YAMLError, match="syntax element limit exceeded"):
+        load(make_input(source), options=yaml.ParseOptions(max_nodes=1))
+    with pytest.raises(yaml.YAMLError, match="input byte limit exceeded"):
+        load(make_input(source), options=yaml.ParseOptions(max_input_bytes=3))
+
+
+def test_under_indented_flow_nodes_require_opt_in() -> None:
+    # https://yaml.org/spec/1.2.2/#823-block-nodes
+    source = "ports: [\n80, 443\n]"
+    with pytest.raises(yaml.YAMLError, match="flow continuation must be indented"):
+        yaml.loads(source, options=None)
+    options = yaml.ParseOptions(allow_under_indented_flow_nodes=True)
+    assert yaml.loads(source, options=options) == {"ports": [80, 443]}
 
 
 def test_python_scalar_construction() -> None:
@@ -121,6 +175,16 @@ def test_loads_reports_byte_offsets_in_utf16() -> None:
     )
 
 
+def test_decoded_byte_limit() -> None:
+    source = "a界界".encode("utf-16-le")
+    assert yaml.loads(source, options=yaml.ParseOptions(max_input_bytes=7)) == "a界界"
+    with pytest.raises(yaml.YAMLError) as exc:
+        yaml.loads(source, options=yaml.ParseOptions(max_input_bytes=6))
+    assert str(exc.value) == snapshot(
+        "decoded byte limit exceeded at bytes 4..6 (line 1, column 3)"
+    )
+
+
 def test_unpaired_surrogate() -> None:
     with pytest.raises(yaml.YAMLError, match="surrogates"):
         yaml.loads("\ud800")
@@ -135,11 +199,17 @@ def test_wrong_input_type(load: Callable[[object], object]) -> None:
 def test_short_reads() -> None:
     reader = Mock()
     reader.read.side_effect = ["fir", "st", ""]
-    assert yaml.load(reader) == "first"
+    assert yaml.load(reader, options=yaml.ParseOptions(max_input_bytes=5)) == "first"
+    reader.read.assert_called_with(1)
 
     reader.read.side_effect = [b"first", ""]
     with pytest.raises(TypeError, match="mixed text and binary"):
         yaml.load(reader)
+
+
+def test_read_size_does_not_overflow() -> None:
+    options = yaml.ParseOptions(max_input_bytes=2 * sys.maxsize + 1)
+    assert yaml.load(io.BytesIO(b"1"), options=options) == 1
 
 
 @pytest.mark.parametrize(
@@ -176,10 +246,33 @@ def test_load_all_short_reads() -> None:
 
 def test_load_all_alias_identity() -> None:
     # https://yaml.org/spec/1.2.2/#3222-anchors-and-aliases
-    first, second = yaml.loads_all("--- [&items [], *items]\n--- [&items [], *items]\n")
+    source = "--- [&items [80], *items]\n"
+    options = yaml.ParseOptions(max_nodes=8)
+    with pytest.raises(yaml.YAMLError, match="syntax element limit exceeded"):
+        yaml.loads_all(source * 2 + "--- 1\n", options=options)
+
+    first, second = yaml.loads_all(source * 2, options=options)
     assert first[0] is first[1]
     assert second[0] is second[1]
     assert first[0] is not second[0]
+
+
+def test_recursive_alias_at_node_limit() -> None:
+    items = yaml.loads("&root [*root]", options=yaml.ParseOptions(max_nodes=2))
+    assert items[0] is items
+
+
+@pytest.mark.parametrize("limit", [200_000, 100_000_000])
+def test_numeric_key_work_is_independent_of_parser_limits(limit: int) -> None:
+    def mapping(size: int) -> str:
+        return "---\n" + "".join(f"{i}: x\n" for i in range(size))
+
+    # These mappings cost (1 + ... + 8191) + (1 + ... + 8192) = 67,108,864 units.
+    source = mapping(8191) + mapping(8192)
+    options = yaml.ParseOptions(max_nodes=limit, max_input_bytes=limit)
+    yaml.loads_all(source, options=options)
+    with pytest.raises(yaml.YAMLError, match="numeric mapping key work limit exceeded"):
+        yaml.loads_all(source + mapping(1), options=options)
 
 
 def _loads_all_error(data: str | bytes) -> str:

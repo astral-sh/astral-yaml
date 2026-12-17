@@ -33,10 +33,8 @@ distinct in Python. For example, `{true: first, 1: second}` raises
 
 ### Parser options
 
-By default, the loader accepts up to 64 levels of nesting, 1,000,000 syntax
-elements, and 64 MiB of input. To change these limits, pass an immutable
-`ParseOptions` to `load`, `loads`, `load_all`, or `loads_all`. You can reuse
-the same options across calls.
+All four loaders accept an immutable `ParseOptions` through `options=`.
+Each call starts with fresh limits.
 
 ```python
 options = yaml.ParseOptions(max_nodes=4)
@@ -44,19 +42,15 @@ items = yaml.loads("[&ports [80], *ports]", options=options)
 assert items[0] is items[1]
 ```
 
-The two lists, the integer, and the alias each count as one node. The alias
-reuses the inner list, so the loader visits its contents only once.
+The alias counts as one node because it reuses the inner list.
 
-- `max_depth` counts nodes on a path from the document root, including the
-  root itself. It must be between 1 and 128.
-- `max_nodes` applies across all documents in the stream. Comments, directives,
-  byte order marks, and document end markers also count toward this limit.
-- `max_input_bytes` limits the UTF-8 length of the text. For binary input,
-  the original bytes and the decoded UTF-8 text must each fit within the limit.
-
-The loader rejects [under-indented flow nodes] by default. If you can't fix
-the input, `allow_under_indented_flow_nodes=True` relaxes the indentation
-of continuation lines in flow collections and quoted scalars.
+- `max_depth` defaults to 64 and accepts 1–128. The root counts as one level.
+- `max_nodes` defaults to 1,000,000 across all documents in the stream.
+  Comments, directives, byte order marks, and document end markers also count.
+- `max_input_bytes` defaults to 64 MiB. Both the original input and its
+  UTF-8 representation must fit.
+- Set `allow_under_indented_flow_nodes=True` to accept [under-indented
+  continuation lines] in flow collections and quoted scalars.
 
 ## Writing YAML
 
@@ -103,5 +97,5 @@ share a list when you read them back. Aliases also preserve cycles.
   propagate to the caller.
 
 [Distinct YAML keys]: https://github.com/astral-sh/astral-yaml/blob/main/docs/conformance.md#duplicate-mapping-keys
-[under-indented flow nodes]: https://github.com/astral-sh/astral-yaml/blob/main/docs/conformance.md#under-indented-flow-style-nodes
+[under-indented continuation lines]: https://github.com/astral-sh/astral-yaml/blob/main/docs/conformance.md#under-indented-flow-style-nodes
 [numeric limits]: https://github.com/astral-sh/astral-yaml/blob/main/docs/conformance.md#numeric-limits
