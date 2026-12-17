@@ -185,6 +185,8 @@ impl Comment {
 
 impl Node {
     pub(super) fn from_parsed(node: astral_yaml::Node<'_>) -> Self {
+        let anchor = node.anchor().map(|anchor| anchor.name().to_owned());
+        let tag = node.tag().map(|property| property.value.to_string());
         let kind = match node.kind {
             astral_yaml::NodeKind::Scalar(scalar) => NodeKind::Scalar {
                 value: scalar.value.into_owned(),
@@ -203,8 +205,8 @@ impl Node {
         Self {
             span: node.span,
             kind,
-            anchor: node.anchor.map(|anchor| anchor.name().to_owned()),
-            tag: node.tag.map(|property| property.value.into_owned()),
+            anchor,
+            tag,
             comments: Vec::new(),
         }
     }

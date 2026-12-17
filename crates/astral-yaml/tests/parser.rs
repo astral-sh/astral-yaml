@@ -475,7 +475,7 @@ fn spans_comments_and_locations() {
 
     let value = stream.node(entries[0].value).unwrap();
     assert_eq!(value.span.slice(source), Some("&a \"v\\n\""));
-    assert_eq!(value.anchor.unwrap().span().slice(source), Some("&a"));
+    assert_eq!(value.anchor().unwrap().span().slice(source), Some("&a"));
 
     let NodeKind::Scalar(scalar) = &value.kind else {
         panic!("expected scalar")
@@ -1139,7 +1139,7 @@ fn a_verbatim_tag_still_needs_separation_before_scalar_content(source: &str) {
 #[test_case("!<tag:example.com,2000:%c3%a9> value", "tag:example.com,2000:%c3%a9")]
 fn unchanged_tags_borrow_their_spelling(source: &str, spelling: &str) {
     let stream = parse(source).unwrap();
-    let tag = stream.nodes()[0].tag.as_ref().unwrap();
+    let tag = stream.nodes()[0].tag().unwrap();
     let Cow::Borrowed(value) = tag.value else {
         panic!("expected a borrowed tag");
     };
@@ -1147,10 +1147,20 @@ fn unchanged_tags_borrow_their_spelling(source: &str, spelling: &str) {
 }
 
 // https://yaml.org/spec/1.2.2/#682-tag-directives
+#[test_case("!!str x", "tag:yaml.org,2002:str"; "default handle")]
+#[test_case("%TAG !! tag:example.org,2000:\n--- !!str x", "tag:example.org,2000:str"; "overridden handle")]
+#[test_case("%TAG !y! tag:yaml.org,2002:\n--- !y!str x", "tag:yaml.org,2002:str"; "named handle")]
+fn expand_core_tag_suffix_using_the_active_handle(source: &str, expanded: &str) {
+    let stream = parse(source).unwrap();
+    let tag = stream.nodes()[0].tag().unwrap();
+    assert_eq!(tag.value, expanded);
+}
+
+// https://yaml.org/spec/1.2.2/#682-tag-directives
 #[test]
 fn tag_expansion_preserves_percent_escapes() {
     let stream = parse("%TAG !e! tag:example:%FF\n--- !e!suffix value").unwrap();
-    let tag = stream.nodes()[0].tag.as_ref().unwrap();
+    let tag = stream.nodes()[0].tag().unwrap();
     assert_eq!(tag.value, "tag:example:%FFsuffix");
 }
 
@@ -1225,7 +1235,7 @@ fn multiline_properties_preserve_anchor_identity(source: &str) {
 fn property_spans_include_the_indicators(source: &str) {
     let stream = parse(source).unwrap();
     let root = stream.node(stream.documents()[0].root).unwrap();
-    assert_eq!(root.anchor.unwrap().name(), "café");
+    assert_eq!(root.anchor().unwrap().name(), "café");
     let properties = root
         .property_spans()
         .map(|span| span.slice(source).unwrap())
@@ -1249,7 +1259,7 @@ fn scalar_spans_after_properties(source: &str, node_text: &str, scalar_text: &st
     let node = stream
         .nodes()
         .iter()
-        .find(|node| node.anchor.is_some() || node.tag.is_some())
+        .find(|node| node.anchor().is_some() || node.tag().is_some())
         .unwrap();
     let NodeKind::Scalar(scalar) = &node.kind else {
         panic!("scalar")
@@ -1491,7 +1501,7 @@ fn tag_handle_lookup_in_a_large_directive_list() {
     let source = format!("{directives}--- !h12345!suffix value");
     let stream = parse(&source).unwrap();
     assert_eq!(
-        stream.nodes()[0].tag.as_ref().unwrap().value,
+        stream.nodes()[0].tag().unwrap().value,
         "!prefix12345/suffix"
     );
 
@@ -1581,7 +1591,7 @@ fn shorthand_tags_can_complete_a_scheme_or_authority(prefix: &str, suffix: &str)
     let source = format!("%TAG !e! {prefix}\n--- !e!{suffix} value");
     let stream = parse(&source).unwrap();
     assert_eq!(
-        stream.nodes()[0].tag.as_ref().unwrap().value,
+        stream.nodes()[0].tag().unwrap().value,
         format!("{prefix}{suffix}")
     );
 }

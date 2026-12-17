@@ -84,7 +84,7 @@ impl<'input, 'de: 'input> Node<'input, 'de> for &'input astral_yaml::Node<'de> {
     }
 
     fn tag(self) -> Option<&'input str> {
-        self.tag.as_ref().map(|tag| tag.value.as_ref())
+        astral_yaml::Node::tag(self).map(|tag| tag.value.as_ref())
     }
 
     fn span(self) -> Option<Span> {

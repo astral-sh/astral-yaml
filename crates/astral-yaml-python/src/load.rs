@@ -221,7 +221,7 @@ impl<'py> Loader<'py, '_> {
 
     fn value(&mut self, id: NodeId) -> PyResult<Bound<'py, PyAny>> {
         let node = &self.stream.nodes()[id.index()];
-        if let Some(tag) = &node.tag
+        if let Some(tag) = node.tag()
             && !schema::is_core_tag(&tag.value)
         {
             return Err(self.error(
@@ -297,7 +297,7 @@ impl<'py> Loader<'py, '_> {
     }
 
     fn remember(&mut self, id: NodeId, value: &Bound<'py, PyAny>) {
-        if self.stream.nodes()[id.index()].anchor.is_some() {
+        if self.stream.nodes()[id.index()].anchor().is_some() {
             self.anchors.insert(id, value.clone());
         }
     }

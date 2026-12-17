@@ -268,8 +268,7 @@ impl Draft {
         };
         let relocate = |parsed: astral_yaml::Node<'_>| {
             let variant = parsed
-                .tag
-                .as_ref()
+                .tag()
                 .is_some_and(|tag| enum_tags.binary_search(&tag.span.start()).is_ok());
             let mut node = Node::from_parsed(parsed).map_locations(|_| None);
             node.kind.remap_children(map);

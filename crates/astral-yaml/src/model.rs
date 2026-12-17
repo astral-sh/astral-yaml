@@ -236,21 +236,50 @@ impl NodeKind<'_> {
 pub struct Node<'source> {
     /// The source range covering both the node's properties and its content.
     pub span: Span,
-    /// The anchor introduced on this node, if present.
-    pub anchor: Option<Anchor<'source>>,
-    /// The explicit tag on this node, if present.
-    pub tag: Option<Property<'source>>,
+    pub(crate) properties: Properties<'source>,
     /// Scalar or collection contents, or a reference to an anchored node.
     pub kind: NodeKind<'source>,
 }
 
-impl Node<'_> {
+// A lone anchor fits inline. The other nodes hold either a null pointer
+// or a tag with room for an anchor in either property order.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Properties<'source> {
+    Anchor(Anchor<'source>),
+    Tag(Option<Box<Tagged<'source>>>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Tagged<'source> {
+    pub(crate) tag: Property<'source>,
+    pub(crate) anchor: Option<Anchor<'source>>,
+}
+
+impl<'source> Node<'source> {
+    /// The anchor introduced on this node, if present.
+    #[must_use]
+    pub fn anchor(&self) -> Option<Anchor<'source>> {
+        match &self.properties {
+            Properties::Anchor(anchor) => Some(*anchor),
+            Properties::Tag(tag) => tag.as_ref().and_then(|tag| tag.anchor),
+        }
+    }
+
+    /// The explicit tag on this node, if present.
+    #[must_use]
+    pub fn tag(&self) -> Option<&Property<'source>> {
+        match &self.properties {
+            Properties::Tag(Some(tagged)) => Some(&tagged.tag),
+            _ => None,
+        }
+    }
+
     /// The source ranges of the anchor and tag, in that order, when present.
     pub fn property_spans(&self) -> impl Iterator<Item = Span> {
-        self.anchor
+        self.anchor()
             .map(Anchor::span)
             .into_iter()
-            .chain(self.tag.as_ref().map(|tag| tag.span))
+            .chain(self.tag().map(|tag| tag.span))
     }
 }
 
