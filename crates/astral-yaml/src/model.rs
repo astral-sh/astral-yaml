@@ -149,13 +149,37 @@ impl Scalar<'_> {
     }
 }
 
-/// An anchor name or expanded tag, with its source range.
+/// An anchor name and its position in the source.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Anchor<'source> {
+    pub(crate) name: &'source str,
+    pub(crate) start: usize,
+}
+
+impl<'source> Anchor<'source> {
+    /// The name following the `&` indicator.
+    #[must_use]
+    pub const fn name(self) -> &'source str {
+        self.name
+    }
+
+    /// The range of the anchor, including the `&` indicator.
+    #[must_use]
+    pub const fn span(self) -> Span {
+        Span {
+            start: self.start,
+            end: self.start + 1 + self.name.len(),
+        }
+    }
+}
+
+/// An expanded tag and its source range.
 /// Percent escapes in tag URIs retain their original spelling.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Property<'source> {
-    /// The name after `&`, or the tag after expanding its handle.
+    /// The tag after expanding its handle.
     pub value: Cow<'source, str>,
-    /// The original spelling, including the leading `&` or `!`.
+    /// The original spelling, including the leading `!`.
     pub span: Span,
 }
 
@@ -213,11 +237,21 @@ pub struct Node<'source> {
     /// The source range covering both the node's properties and its content.
     pub span: Span,
     /// The anchor introduced on this node, if present.
-    pub anchor: Option<Property<'source>>,
+    pub anchor: Option<Anchor<'source>>,
     /// The explicit tag on this node, if present.
     pub tag: Option<Property<'source>>,
     /// Scalar or collection contents, or a reference to an anchored node.
     pub kind: NodeKind<'source>,
+}
+
+impl Node<'_> {
+    /// The source ranges of the anchor and tag, in that order, when present.
+    pub fn property_spans(&self) -> impl Iterator<Item = Span> {
+        self.anchor
+            .map(Anchor::span)
+            .into_iter()
+            .chain(self.tag.as_ref().map(|tag| tag.span))
+    }
 }
 
 /// A comment's text and source range.

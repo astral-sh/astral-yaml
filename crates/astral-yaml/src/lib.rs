@@ -50,8 +50,8 @@ pub use budget::Budget;
 pub use error::Error;
 pub use location::{Location, Position};
 pub use model::{
-    Collection, CollectionStyle, Comment, Directive, Document, Entry, Node, NodeId, NodeKind,
-    Property, Scalar, ScalarStyle, Span, Stream,
+    Anchor, Collection, CollectionStyle, Comment, Directive, Document, Entry, Node, NodeId,
+    NodeKind, Property, Scalar, ScalarStyle, Span, Stream,
 };
 pub use parser::{ParseOptions, parse, parse_with_options};
 

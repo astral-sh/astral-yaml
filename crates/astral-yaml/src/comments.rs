@@ -234,10 +234,8 @@ impl Tree<'_, '_> {
         let source = self.source;
         let collection_start = || {
             let properties_end = node
-                .anchor
-                .iter()
-                .chain(node.tag.iter())
-                .map(|property| property.span.end())
+                .property_spans()
+                .map(Span::end)
                 .max()
                 .unwrap_or(node.span.start());
             skip_trivia(source, properties_end)

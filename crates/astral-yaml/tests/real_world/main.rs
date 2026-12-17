@@ -23,8 +23,7 @@ fn assert_alias_targets(stream: &astral_yaml::Stream<'_>) {
                 candidate.span.start() < node.span.start()
                     && candidate
                         .anchor
-                        .as_ref()
-                        .is_some_and(|anchor| anchor.value == *name)
+                        .is_some_and(|anchor| anchor.name() == *name)
             })
             .max_by_key(|candidate| candidate.span.start())
             .unwrap();
