@@ -1,7 +1,6 @@
 use astral_yaml::Budget;
 use astral_yaml_serde::{
-    DeserializationPolicy, ErrorKind, Spanned, Tagged, Value, from_str, from_str_with_policy,
-    to_string,
+    ErrorKind, Spanned, Tagged, Value, from_str, from_stream_with_work_budget, to_string,
 };
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -150,12 +149,9 @@ fn unsupported_serde_types_report_that_a_yaml_value_is_expected() {
 
 #[test]
 fn alias_expansion_obeys_the_work_budget() {
+    let stream = astral_yaml::parse("[&port !Port 080, *port]").unwrap();
     let budget = Budget::new(2);
-    let policy = DeserializationPolicy {
-        work_budget: Some(&budget),
-        ..DeserializationPolicy::default()
-    };
-    let error = from_str_with_policy::<Value>("[&port !Port 080, *port]", policy).unwrap_err();
+    let error = from_stream_with_work_budget::<Value>(&stream, &budget).unwrap_err();
     insta::assert_snapshot!(error, @"$[1]: deserialization resource limit exceeded at bytes 18..23 (line 1, column 19)");
 }
 

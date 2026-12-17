@@ -15,50 +15,18 @@ type Result<T> = std::result::Result<T, Error>;
 
 const DEFAULT_WORK_LIMIT: usize = 1_000_000;
 
-/// Policy for deserializing YAML documents.
-///
-/// Deserialization is limited to 64 levels, counting the root. Newtypes and
-/// non-null options can add levels even when they wrap a scalar.
-///
-/// The depth limit, parser limits, and expanded scalar byte limit apply
-/// independently of the work budget.
-///
-/// ```
-/// use astral_yaml::Budget;
-/// use astral_yaml_serde::{DeserializationPolicy, from_str_with_policy};
-///
-/// let budget = Budget::new(100);
-/// let policy = DeserializationPolicy {
-///     work_budget: Some(&budget),
-///     ..DeserializationPolicy::default()
-/// };
-/// let ports: Vec<u16> = from_str_with_policy("[80, 443]", policy)?;
-/// assert_eq!(ports, [80, 443]);
-/// # Ok::<(), astral_yaml_serde::Error>(())
-/// ```
-#[derive(Clone, Copy, Debug, Default)]
-pub struct DeserializationPolicy<'budget> {
-    /// Resource limits and compatibility settings used when parsing a string
-    /// with [`from_str_with_policy`].
-    pub parse_options: ParseOptions,
-
-    /// Allowance for node visits, alias traversal, and comment processing.
-    ///
-    /// By default, each call starts with 1,000,000 work units. Supply a budget
-    /// to keep track of the remaining allowance or share it across calls.
-    /// Charges made before an error remain in effect. The work charged depends
-    /// on the destination type and can change between releases.
-    pub work_budget: Option<&'budget Budget>,
-}
-
 /// Deserialize `source` as a YAML 1.2 document using the core schema.
 ///
 /// A stream with no documents, such as an empty or comment-only input,
 /// deserializes as null.
 ///
 /// Plain and quoted scalars can borrow from the source when they need no escape
-/// decoding or line folding. Alias expansion is bounded by depth and work limits,
-/// including for cyclic aliases.
+/// decoding or line folding.
+///
+/// Node visits and comment processing share a default budget of 1,000,000 units.
+/// Expanded scalar text, enum names, and mapping key tags share a 64 MiB limit.
+/// Nesting is limited to 64 levels, counting the root. Newtypes and non-null
+/// options can add levels even when they wrap a scalar.
 ///
 /// Use [`crate::Value`] or [`crate::Tagged`] to capture application tags, or
 /// [`crate::with::yaml_tag`] to interpret local tags as enum variant names.
@@ -73,45 +41,63 @@ pub struct DeserializationPolicy<'budget> {
 /// Returns an error if `source` is invalid YAML, contains more than one
 /// document, cannot be deserialized as `T`, or exceeds a resource limit.
 pub fn from_str<'de, T: Deserialize<'de>>(source: &'de str) -> Result<T> {
-    from_str_with_policy(source, DeserializationPolicy::default())
+    from_str_with_options(source, ParseOptions::default())
 }
 
-/// Deserialize a YAML 1.2 document using the supplied policy.
-/// A stream with no documents deserializes as null.
+/// Like [`from_str`], with the given parser options.
+///
+/// [`ParseOptions::max_nodes`] applies separately to parsing and deserialization.
+/// The example below has three nodes but takes four visits because Serde reads
+/// the alias target twice. Serde's depth and byte limits are fixed.
+///
+/// To set the work budget independently, parse first and call
+/// [`from_stream_with_work_budget`].
+///
+/// ```
+/// use astral_yaml_serde::{ParseOptions, from_str_with_options};
+///
+/// let options = ParseOptions { max_nodes: 4, ..ParseOptions::default() };
+/// let ports: Vec<u16> = from_str_with_options("[&port 80, *port]", options)?;
+/// assert_eq!(ports, [80, 80]);
+/// # Ok::<(), astral_yaml_serde::Error>(())
+/// ```
 ///
 /// # Errors
 /// Returns the same kinds of errors as [`from_str`], or an error if the
 /// parser options are invalid.
-pub fn from_str_with_policy<'de, T: Deserialize<'de>>(
+pub fn from_str_with_options<'de, T: Deserialize<'de>>(
     source: &'de str,
-    policy: DeserializationPolicy<'_>,
+    options: ParseOptions,
 ) -> Result<T> {
-    let stream = astral_yaml::parse_with_options(source, policy.parse_options)?;
-    from_stream_with_policy(&stream, policy)
+    let stream = astral_yaml::parse_with_options(source, options)?;
+    from_stream_with_work_budget(&stream, &Budget::new(options.max_nodes))
 }
 
 /// Deserialize a single value from a parsed stream.
 /// A stream with no documents deserializes as null.
 ///
+/// Uses the default work limit regardless of the options used to parse `stream`.
+///
 /// # Errors
 /// Returns an error if the stream contains more than one document,
 /// the value cannot be deserialized as `T`, or a resource limit is exceeded.
 pub fn from_stream<'de, T: Deserialize<'de>>(stream: &Stream<'de>) -> Result<T> {
-    from_stream_with_policy(stream, DeserializationPolicy::default())
+    from_stream_with_work_budget(stream, &Budget::new(DEFAULT_WORK_LIMIT))
 }
 
-fn from_stream_with_policy<'de, T: Deserialize<'de>>(
+/// Like [`from_stream`], charging work to `budget` as in
+/// [`from_document_with_work_budget`].
+///
+/// # Errors
+/// Returns the same kinds of errors as [`from_stream`].
+pub fn from_stream_with_work_budget<'de, T: Deserialize<'de>>(
     stream: &Stream<'de>,
-    policy: DeserializationPolicy<'_>,
+    budget: &Budget,
 ) -> Result<T> {
     match stream.documents() {
-        [] => {
-            let default_budget = Budget::new(DEFAULT_WORK_LIMIT);
-            let budget = policy.work_budget.unwrap_or(&default_budget);
-            T::deserialize(value::Value::Null.deserializer(Some(budget)))
-                .map_err(|error| error.located(stream.span()))
-        }
-        [_] => return from_document_with_policy(stream, 0, policy),
+        [] => T::deserialize(value::Value::Null.deserializer(Some(budget)))
+            .map_err(|error| error.located(stream.span())),
+        [_] => return from_document_with_work_budget(stream, 0, budget),
         _ => Err(Error::at("expected at most one document", stream.span())),
     }
     .map_err(|error| error.with_source(stream.source()))
@@ -119,28 +105,32 @@ fn from_stream_with_policy<'de, T: Deserialize<'de>>(
 
 /// Deserialize the document at zero-based `index` in `stream`.
 ///
+/// Uses the default work limit regardless of the options used to parse `stream`.
+///
 /// # Errors
 /// Returns an error if `index` is out of bounds, the value cannot be deserialized
 /// as `T`, or a resource limit is exceeded.
 pub fn from_document<'de, T: Deserialize<'de>>(stream: &Stream<'de>, index: usize) -> Result<T> {
-    from_document_with_policy(stream, index, DeserializationPolicy::default())
+    from_document_with_work_budget(stream, index, &Budget::new(DEFAULT_WORK_LIMIT))
 }
 
-/// Deserialize the document at zero-based `index` using the supplied policy.
+/// Like [`from_document`], charging work to `budget`.
+///
+/// Reuse `budget` to share an allowance across calls. Work depends on the
+/// destination type and can change between releases. Charges made before
+/// an error remain in effect.
 ///
 /// # Errors
-/// Returns the same kinds of errors as [`from_document`], using the policy's work budget.
-pub fn from_document_with_policy<'de, T: Deserialize<'de>>(
+/// Returns the same kinds of errors as [`from_document`].
+pub fn from_document_with_work_budget<'de, T: Deserialize<'de>>(
     stream: &Stream<'de>,
     index: usize,
-    policy: DeserializationPolicy<'_>,
+    budget: &Budget,
 ) -> Result<T> {
     let doc = stream.documents().get(index).ok_or_else(|| {
         Error::at("document index out of bounds", stream.span()).with_source(stream.source())
     })?;
 
-    let default_budget = Budget::new(DEFAULT_WORK_LIMIT);
-    let budget = policy.work_budget.unwrap_or(&default_budget);
     Context::new(Parsed::new(stream, index), budget)
         .deserialize(doc.root)
         .map_err(|error| error.with_source(stream.source()))

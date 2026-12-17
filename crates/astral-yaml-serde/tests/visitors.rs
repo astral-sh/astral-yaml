@@ -128,11 +128,8 @@ impl<'de> Deserialize<'de> for Bytes {
 
 fn from_str_in_visits<'de, T: Deserialize<'de>>(source: &'de str, visits: usize) -> T {
     let budget = astral_yaml::Budget::new(visits);
-    let policy = astral_yaml_serde::DeserializationPolicy {
-        work_budget: Some(&budget),
-        ..Default::default()
-    };
-    let value = astral_yaml_serde::from_str_with_policy(source, policy).unwrap();
+    let stream = astral_yaml::parse(source).unwrap();
+    let value = astral_yaml_serde::from_stream_with_work_budget(&stream, &budget).unwrap();
     assert_eq!(budget.remaining(), 0);
     value
 }

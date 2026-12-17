@@ -5,8 +5,8 @@ use test_case::test_case;
 mod support;
 
 use astral_yaml_serde::{
-    Commented, DeserializationPolicy, ErrorKind, Value, from_document_with_policy, from_str,
-    from_str_with_policy, from_stream, to_string,
+    Commented, ErrorKind, Value, from_document_with_work_budget, from_str, from_str_with_options,
+    from_stream, from_stream_with_work_budget, to_string,
 };
 use serde::de;
 use serde::{Deserialize, Serialize};
@@ -500,16 +500,14 @@ fn zero_document_stream_deserializes_as_null(source: &str) {
 #[test]
 fn zero_document_streams_share_the_work_budget() {
     let budget = Budget::new(1);
-    let policy = DeserializationPolicy {
-        work_budget: Some(&budget),
-        ..DeserializationPolicy::default()
-    };
+    let stream = astral_yaml::parse("").unwrap();
     assert_eq!(
-        from_str_with_policy::<Value>("", policy).unwrap(),
+        from_stream_with_work_budget::<Value>(&stream, &budget).unwrap(),
         Value::Null
     );
 
-    let error = from_str_with_policy::<Value>("# comment", policy).unwrap_err();
+    let stream = astral_yaml::parse("# comment").unwrap();
+    let error = from_stream_with_work_budget::<Value>(&stream, &budget).unwrap_err();
     insta::assert_snapshot!(error, @"deserialization resource limit exceeded at bytes 0..9 (line 1, column 1)");
 }
 
@@ -520,14 +518,11 @@ fn string_deserialization_can_opt_in_to_under_indented_flow_nodes() {
     let error = from_str::<BTreeMap<String, Vec<String>>>(source).unwrap_err();
     assert_eq!(error.message, "flow continuation must be indented");
 
-    let policy = DeserializationPolicy {
-        parse_options: ParseOptions {
-            allow_under_indented_flow_nodes: true,
-            ..ParseOptions::default()
-        },
-        ..DeserializationPolicy::default()
+    let options = ParseOptions {
+        allow_under_indented_flow_nodes: true,
+        ..ParseOptions::default()
     };
-    let fields: BTreeMap<String, Vec<String>> = from_str_with_policy(source, policy).unwrap();
+    let fields: BTreeMap<String, Vec<String>> = from_str_with_options(source, options).unwrap();
     assert_eq!(fields["messages"], ["first second"]);
 }
 
@@ -585,11 +580,7 @@ fn located_failures_and_document_count() {
 fn parsed_mapping_keys_charge_only_the_visits_needed_to_deserialize(source: &str, visits: usize) {
     let stream = astral_yaml::parse(source).unwrap();
     let budget = Budget::new(visits);
-    let policy = DeserializationPolicy {
-        work_budget: Some(&budget),
-        ..DeserializationPolicy::default()
-    };
-    from_document_with_policy::<de::IgnoredAny>(&stream, 0, policy).unwrap();
+    from_document_with_work_budget::<de::IgnoredAny>(&stream, 0, &budget).unwrap();
     assert_eq!(budget.remaining(), 0);
 }
 
@@ -597,17 +588,33 @@ fn parsed_mapping_keys_charge_only_the_visits_needed_to_deserialize(source: &str
 fn serde_work_budget_shares_alias_costs_across_documents() {
     let stream = astral_yaml::parse("--- [&item value, *item]\n--- [other]\n").unwrap();
     let budget = Budget::new(5);
-    let policy = DeserializationPolicy {
-        work_budget: Some(&budget),
-        ..DeserializationPolicy::default()
-    };
-    let values: Vec<&str> = from_document_with_policy(&stream, 0, policy).unwrap();
+    let values: Vec<&str> = from_document_with_work_budget(&stream, 0, &budget).unwrap();
     assert_eq!(values, ["value", "value"]);
     assert_eq!(budget.remaining(), 1);
 
-    let error = from_document_with_policy::<Vec<&str>>(&stream, 1, policy).unwrap_err();
+    let error = from_document_with_work_budget::<Vec<&str>>(&stream, 1, &budget).unwrap_err();
     assert_eq!(error.message, "deserialization resource limit exceeded");
     assert_eq!(budget.remaining(), 0);
+}
+
+// https://yaml.org/spec/1.2.2/#71-alias-nodes
+#[test]
+fn max_nodes_sets_a_separate_visit_limit_for_string_deserialization() {
+    let source = "[&item 1, *item]";
+    let mut options = ParseOptions {
+        max_nodes: 3,
+        ..ParseOptions::default()
+    };
+    let stream = astral_yaml::parse_with_options(source, options).unwrap();
+    from_stream::<Vec<u8>>(&stream).unwrap();
+    astral_yaml_serde::from_document::<Vec<u8>>(&stream, 0).unwrap();
+
+    let error = from_str_with_options::<Vec<u8>>(source, options).unwrap_err();
+    assert_eq!(error.message, "deserialization resource limit exceeded");
+
+    options.max_nodes = 4;
+    let values: Vec<u8> = from_str_with_options(source, options).unwrap();
+    assert_eq!(values, [1, 1]);
 }
 
 #[test]
@@ -619,22 +626,15 @@ fn serde_work_budget_can_exceed_the_default_limit() {
     assert_eq!(error.message, "deserialization resource limit exceeded");
 
     let budget = Budget::new(1_010_000);
-    let policy = DeserializationPolicy {
-        work_budget: Some(&budget),
-        ..DeserializationPolicy::default()
-    };
-    from_str_with_policy::<de::IgnoredAny>(&source, policy).unwrap();
+    let stream = astral_yaml::parse(&source).unwrap();
+    from_stream_with_work_budget::<de::IgnoredAny>(&stream, &budget).unwrap();
 }
 
 #[test]
 fn serde_work_budget_also_covers_comment_processing() {
-    let source = "42 # note\n";
+    let stream = astral_yaml::parse("42 # note\n").unwrap();
     let budget = Budget::new(2);
-    let policy = DeserializationPolicy {
-        work_budget: Some(&budget),
-        ..DeserializationPolicy::default()
-    };
-    let error = from_str_with_policy::<Commented<'_, u8>>(source, policy).unwrap_err();
+    let error = from_stream_with_work_budget::<Commented<'_, u8>>(&stream, &budget).unwrap_err();
     assert_eq!(error.message, "deserialization resource limit exceeded");
     assert_eq!(budget.remaining(), 0);
 }
