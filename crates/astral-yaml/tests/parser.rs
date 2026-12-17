@@ -922,6 +922,22 @@ fn document_byte_order_marks() {
 }
 
 #[test]
+fn growing_a_dense_sequence_respects_the_element_budget() {
+    let options = ParseOptions {
+        max_nodes: 601,
+        ..ParseOptions::default()
+    };
+    let items = "- x\n".repeat(options.max_nodes - 2);
+    let mut source = format!("{items}- {}\n", "y".repeat(8192));
+    let stream = parse_with_options(&source, options).unwrap();
+    assert_eq!(stream.nodes().len(), options.max_nodes);
+
+    source.push_str("- z\n");
+    let error = parse_with_options(&source, options).unwrap_err();
+    assert_eq!(error.message, "syntax element limit exceeded");
+}
+
+#[test]
 fn metadata_respects_the_element_budget() {
     let options = ParseOptions {
         max_nodes: 2,

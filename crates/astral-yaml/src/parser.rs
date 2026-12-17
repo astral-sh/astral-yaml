@@ -11,6 +11,8 @@ use crate::{
 
 type Result<T> = std::result::Result<T, Error>;
 
+const MAX_INITIAL_NODES: usize = 512 + 1;
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum YamlVersion {
     V1_0,
@@ -113,7 +115,7 @@ pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Stream<
     // a root and 512 children so one large scalar doesn't size the arena.
     let node_capacity = (source.len() / 8 + 4)
         .min(source.len() / 12 + 16)
-        .min(512 + 1)
+        .min(MAX_INITIAL_NODES)
         .min(source.len())
         .min(options.max_nodes);
 
@@ -1262,12 +1264,12 @@ impl<'source> Parser<'source> {
                     return Err(self.error("duplicate anchor property"));
                 }
 
-                let anchor = Anchor { name, start };
                 let node = &mut self.nodes[id.0];
                 if let Properties::Tag(Some(tagged)) = &mut node.properties {
-                    tagged.anchor = Some(anchor);
+                    tagged.anchor = Some(Anchor { name, start });
                 } else {
-                    node.properties = Properties::Anchor(anchor);
+                    debug_assert_eq!(start, node.span.start);
+                    node.properties = Properties::Anchor(name);
                 }
                 self.anchors.insert(name, id);
             } else {
@@ -1368,12 +1370,31 @@ impl<'source> Parser<'source> {
     #[inline]
     fn push_node(&mut self, span: Span, kind: NodeKind<'source>) -> NodeId {
         let id = NodeId(self.nodes.len());
-        self.nodes.push(Node {
+        let node = Node {
             span,
             properties: Properties::Tag(None),
             kind,
-        });
+        };
+        if self.nodes.len() == self.nodes.capacity() {
+            self.grow_and_push_node(node);
+        } else {
+            self.nodes.push(node);
+        }
         id
+    }
+
+    #[cold]
+    fn grow_and_push_node(&mut self, node: Node<'source>) {
+        let len = self.nodes.len();
+        if len == MAX_INITIAL_NODES {
+            // The first few hundred nodes give us a better estimate of the
+            // input density. Skip intermediate copies, but bound the estimate
+            // in case the rest of the input is one long scalar.
+            let factor = (self.source.len() / self.pos.max(1)).clamp(2, 16);
+            let capacity = (len * factor.next_power_of_two()).min(self.options.max_nodes);
+            self.nodes.reserve_exact(capacity - len);
+        }
+        self.nodes.push(node);
     }
 
     fn finish_node(&mut self, id: NodeId, kind: NodeKind<'source>) -> Result<NodeId> {

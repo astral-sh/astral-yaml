@@ -168,7 +168,7 @@ impl<'source> Anchor<'source> {
     pub const fn span(self) -> Span {
         Span {
             start: self.start,
-            end: self.start + 1 + self.name.len(),
+            end: self.start.saturating_add(1 + self.name.len()),
         }
     }
 }
@@ -241,11 +241,11 @@ pub struct Node<'source> {
     pub kind: NodeKind<'source>,
 }
 
-// A lone anchor fits inline. The other nodes hold either a null pointer
-// or a tag with room for an anchor in either property order.
+// A lone anchor starts at the beginning of its node. Only tagged nodes
+// need a separate anchor offset, since the tag can come first.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Properties<'source> {
-    Anchor(Anchor<'source>),
+    Anchor(&'source str),
     Tag(Option<Box<Tagged<'source>>>),
 }
 
@@ -260,7 +260,10 @@ impl<'source> Node<'source> {
     #[must_use]
     pub fn anchor(&self) -> Option<Anchor<'source>> {
         match &self.properties {
-            Properties::Anchor(anchor) => Some(*anchor),
+            Properties::Anchor(name) => Some(Anchor {
+                name,
+                start: self.span.start,
+            }),
             Properties::Tag(tag) => tag.as_ref().and_then(|tag| tag.anchor),
         }
     }
