@@ -48,7 +48,7 @@ def fetch_run(run_id: str, sha: str) -> dict:
           repository(owner: "astral-sh", name: "astral-yaml") {
             run(id: $id) {
               status url date commit { hash }
-              results { benchmark { uri } value }
+              results { benchmark { uri executor } value }
             }
           }
         }
@@ -85,7 +85,11 @@ def uri(group: str, fixture: str, impl: str) -> str:
 def timings(results: list[dict]) -> dict[str, float]:
     values = {}
     for result in results:
-        key = result["benchmark"]["uri"]
+        benchmark = result["benchmark"]
+        # CodSpeed reports CPU simulation and memory under the same URI.
+        if benchmark["executor"] != "valgrind":
+            continue
+        key = benchmark["uri"]
         if not key.startswith((RUST, PYTHON)):
             continue
         if key in values:

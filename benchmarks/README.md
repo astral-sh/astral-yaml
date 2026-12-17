@@ -1,6 +1,11 @@
 # Benchmarks
 
-[Published comparisons](https://astral-sh.github.io/astral-yaml/) show CodSpeed's
+CI runs the Rust and Python benchmarks with CodSpeed's CPU simulation and
+[memory](https://codspeed.io/docs/instruments/memory) instruments. Open a
+benchmark in CodSpeed's memory view to see peak resident memory (RSS), peak
+heap usage, total bytes allocated, and allocation counts.
+
+The [published comparisons](https://astral-sh.github.io/astral-yaml/) show
 simulated execution times. The local commands below measure elapsed time.
 Run them from the repository root.
 
