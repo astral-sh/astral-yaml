@@ -3,7 +3,9 @@ use test_case::test_case;
 mod support;
 
 use astral_yaml_dev::diagnostic_snapshot;
-use astral_yaml_serde::{Error, ErrorKind, Tagged, Value, from_str, to_string};
+use astral_yaml_serde::{
+    Budget, Error, ErrorKind, Tagged, Value, from_str, from_stream_with_work_budget, to_string,
+};
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::ser::{self, SerializeMap, SerializeSeq};
 use serde::{Deserialize, Serialize};
@@ -127,12 +129,9 @@ impl<'de> Deserialize<'de> for Bytes {
 }
 
 fn from_str_in_visits<'de, T: Deserialize<'de>>(source: &'de str, visits: usize) -> T {
-    let budget = astral_yaml::Budget::new(visits);
-    let policy = astral_yaml_serde::DeserializationPolicy {
-        work_budget: Some(&budget),
-        ..Default::default()
-    };
-    let value = astral_yaml_serde::from_str_with_policy(source, policy).unwrap();
+    let stream = astral_yaml::parse(source).unwrap();
+    let budget = Budget::new(visits);
+    let value = from_stream_with_work_budget(&stream, &budget).unwrap();
     assert_eq!(budget.remaining(), 0);
     value
 }

@@ -41,7 +41,7 @@ impl YamlVersion {
 }
 
 /// Resource limits and compatibility settings for parsing YAML.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ParseOptions {
     /// Maximum number of nodes on a path from a document root, between 1 and 128.
     /// A scalar root uses one level. A sequence containing a scalar uses two.
@@ -49,7 +49,8 @@ pub struct ParseOptions {
     pub max_depth: usize,
 
     /// Maximum number of nodes, comments, directives, BOMs, and end markers in a stream.
-    /// Also bounds the number of child visits when comparing collection keys.
+    /// The same limit applies separately to child visits when comparing collection
+    /// keys and to work per deserialization in `astral-yaml-serde`.
     pub max_nodes: usize,
 
     /// Maximum UTF-8 input length in bytes. The same limit applies separately to the
@@ -528,6 +529,7 @@ impl<'source> Parser<'source> {
 
         Ok(Stream {
             source: self.source,
+            options: self.options,
             nodes: self.nodes,
             documents: self.documents,
             comments: self.comments,

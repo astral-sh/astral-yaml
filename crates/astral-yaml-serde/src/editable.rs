@@ -75,9 +75,11 @@ impl<T: DeserializeOwned> Editable<T> {
         Self::parse_with_options(source, ParseOptions::default())
     }
 
-    /// Like [`Self::parse`], but use the given parser options for loading and edits.
-    /// The input byte limit applies before line endings are normalized. These
-    /// options do not change Serde's separate alias-expansion limits.
+    /// Load and edit the document using the supplied options.
+    ///
+    /// The input byte limit applies before line endings are normalized.
+    /// [`ParseOptions::max_nodes`] also sets a fresh work budget for Serde
+    /// when loading the document, reading a cursor, or checking an edit.
     ///
     /// # Errors
     /// Returns an error if the options are invalid, `source` is invalid YAML or

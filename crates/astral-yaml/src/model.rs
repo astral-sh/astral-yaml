@@ -1,5 +1,5 @@
 use crate::schema::ScalarType;
-use crate::{Position, SourceMap};
+use crate::{ParseOptions, Position, SourceMap};
 use std::borrow::Cow;
 
 /// A half-open byte range.
@@ -259,6 +259,7 @@ pub struct Document<'source> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stream<'source> {
     pub(crate) source: &'source str,
+    pub(crate) options: ParseOptions,
     pub(crate) nodes: Vec<Node<'source>>,
     pub(crate) documents: Vec<Document<'source>>,
     pub(crate) comments: Vec<Comment<'source>>,
@@ -267,6 +268,12 @@ pub struct Stream<'source> {
 }
 
 impl<'source> Stream<'source> {
+    /// The options used to parse this stream.
+    #[must_use]
+    pub fn options(&self) -> ParseOptions {
+        self.options
+    }
+
     /// The complete UTF-8 input against which parser spans are measured.
     #[must_use]
     pub fn source(&self) -> &'source str {

@@ -140,6 +140,10 @@ impl Draft {
         self.root
     }
 
+    pub(super) fn max_nodes(&self) -> usize {
+        self.options.max_nodes
+    }
+
     pub(super) fn node(&self, id: NodeId) -> &Node<Option<Span>> {
         &self.slots[id.index()].node
     }

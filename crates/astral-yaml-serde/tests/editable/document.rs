@@ -2,7 +2,7 @@ use test_case::test_case;
 
 use astral_yaml::ParseOptions;
 use astral_yaml_dev::{edit_diff, indoc, span_snapshot};
-use astral_yaml_serde::{Editable, Error, ErrorKind, Spanned, Tagged};
+use astral_yaml_serde::{Commented, Editable, Error, ErrorKind, Spanned, Tagged};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -80,6 +80,44 @@ fn typed_edits_reuse_the_flow_indentation_option() {
     }
     ");
     assert_eq!(config.value().timeout.value, 100);
+}
+
+// https://yaml.org/spec/1.2.2/#71-alias-nodes
+#[test]
+fn loading_charges_alias_target_visits() {
+    let options = ParseOptions {
+        max_nodes: 3,
+        ..ParseOptions::default()
+    };
+    let error = Editable::<Vec<u8>>::parse_with_options("[&n 1, *n]", options).unwrap_err();
+    assert_eq!(error.message, "deserialization resource limit exceeded");
+}
+
+#[test]
+fn cursor_reads_charge_requested_comments() {
+    let options = ParseOptions {
+        max_nodes: 4,
+        ..ParseOptions::default()
+    };
+    let mut document = Editable::<u8>::parse_with_options("# a\n# b\n42 # c\n", options).unwrap();
+    let error = document
+        .edit(|root| root.read::<Commented<'_, u8>>().map(|_| ()))
+        .unwrap_err();
+    assert_eq!(error.message, "deserialization resource limit exceeded");
+}
+
+// https://yaml.org/spec/1.2.2/#71-alias-nodes
+#[test]
+fn growing_an_alias_target_can_exceed_the_deserialization_limit_at_commit() {
+    let source = "[&items [], *items, *items, *items, *items]";
+    let options = ParseOptions {
+        max_nodes: 20,
+        ..ParseOptions::default()
+    };
+    let mut document = Editable::<Vec<Vec<u8>>>::parse_with_options(source, options).unwrap();
+    let error = document.set_at([0], [1, 2, 3, 4]).unwrap_err();
+    assert_eq!(error.message, "deserialization resource limit exceeded");
+    assert_eq!(document.source(), source);
 }
 
 // https://yaml.org/spec/1.2.2/#3213-node-comparison
