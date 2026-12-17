@@ -13,6 +13,13 @@ pub struct Span {
 }
 
 impl Span {
+    pub(crate) const fn empty(offset: usize) -> Self {
+        Self {
+            start: offset,
+            end: offset,
+        }
+    }
+
     /// Creates an ordered range. Source boundaries are checked by [`Self::slice`].
     #[must_use]
     pub const fn new(start: usize, end: usize) -> Option<Self> {
@@ -119,7 +126,7 @@ pub enum CollectionStyle {
     Flow,
 }
 
-/// A decoded scalar and its source range.
+/// A decoded scalar. See [`Node::scalar_span`] for its source range.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scalar<'source> {
     /// Text after YAML quoting, escaping, and line folding have been applied.
@@ -129,22 +136,14 @@ pub struct Scalar<'source> {
     /// The type resolved by the core schema. Application tags preserve the text
     /// as a string and remain available on [`Node::tag`].
     pub resolved_type: ScalarType,
-    /// The scalar token, including its delimiters and excluding node properties.
-    /// Omitted content has a zero-width span before its trailing separation and comments.
-    /// For example, in `key: # comment` the span is immediately after the colon.
-    pub span: Span,
 }
 
 impl Scalar<'_> {
-    pub(crate) fn empty(offset: usize) -> Self {
+    pub(crate) fn empty() -> Self {
         Self {
             value: Cow::Borrowed(""),
             style: ScalarStyle::Plain,
             resolved_type: ScalarType::Null,
-            span: Span {
-                start: offset,
-                end: offset,
-            },
         }
     }
 }
@@ -202,14 +201,14 @@ pub enum NodeKind<'source> {
     /// An ordered collection of nodes.
     Sequence {
         /// Item IDs in source order.
-        items: Vec<NodeId>,
+        items: Box<[NodeId]>,
         /// The enclosing sequence's presentation.
         style: CollectionStyle,
     },
     /// Key-value pairs in source order.
     Mapping {
         /// Entries in source order, with unique keys.
-        entries: Vec<Entry>,
+        entries: Box<[Entry]>,
         /// The enclosing mapping's presentation.
         style: CollectionStyle,
     },
@@ -241,8 +240,9 @@ pub struct Node<'source> {
     pub kind: NodeKind<'source>,
 }
 
-// A lone anchor starts at the beginning of its node. Only tagged nodes
-// need a separate anchor offset, since the tag can come first.
+// A lone anchor starts at the beginning of its node. For scalars the
+// borrowed slice also includes any separation before the token, so its
+// length tells us where the token starts, even across comment lines.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Properties<'source> {
     Anchor(&'source str),
@@ -253,6 +253,7 @@ pub(crate) enum Properties<'source> {
 pub(crate) struct Tagged<'source> {
     pub(crate) tag: Property<'source>,
     pub(crate) anchor: Option<Anchor<'source>>,
+    pub(crate) scalar_offset: usize,
 }
 
 impl<'source> Node<'source> {
@@ -260,10 +261,16 @@ impl<'source> Node<'source> {
     #[must_use]
     pub fn anchor(&self) -> Option<Anchor<'source>> {
         match &self.properties {
-            Properties::Anchor(name) => Some(Anchor {
-                name,
-                start: self.span.start,
-            }),
+            Properties::Anchor(prefix) => {
+                let end = prefix
+                    .bytes()
+                    .position(crate::parser::is_space)
+                    .unwrap_or(prefix.len());
+                Some(Anchor {
+                    name: &prefix[..end],
+                    start: self.span.start,
+                })
+            }
             Properties::Tag(tag) => tag.as_ref().and_then(|tag| tag.anchor),
         }
     }
@@ -275,6 +282,25 @@ impl<'source> Node<'source> {
             Properties::Tag(Some(tagged)) => Some(&tagged.tag),
             _ => None,
         }
+    }
+
+    /// The scalar token, including its delimiters and excluding node properties.
+    /// Returns `None` for collections and aliases.
+    ///
+    /// Omitted content has a zero-width span before trailing separation and
+    /// comments. For example, in `key: # comment` it starts just after the colon.
+    #[inline]
+    #[must_use]
+    pub fn scalar_span(&self) -> Option<Span> {
+        if !matches!(self.kind, NodeKind::Scalar(_)) {
+            return None;
+        }
+        let offset = match &self.properties {
+            Properties::Tag(None) => return Some(self.span),
+            Properties::Anchor(prefix) => 1 + prefix.len(),
+            Properties::Tag(Some(tagged)) => tagged.scalar_offset,
+        };
+        Span::new(self.span.start.checked_add(offset)?, self.span.end)
     }
 
     /// The source ranges of the anchor and tag, in that order, when present.

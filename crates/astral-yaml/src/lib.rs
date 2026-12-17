@@ -19,7 +19,7 @@
 //! };
 //! assert_eq!(scalar.value, "042");
 //! assert_eq!(scalar.resolved_type, ScalarType::String);
-//! assert_eq!(scalar.span.slice(source), Some("'042'"));
+//! assert_eq!(root.scalar_span().unwrap().slice(source), Some("'042'"));
 //! let range = stream.source_map().range(root.span).expect("source range");
 //! assert_eq!(range.text(), "!!str '042'");
 //! assert_eq!(

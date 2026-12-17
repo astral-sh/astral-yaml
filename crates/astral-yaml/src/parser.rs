@@ -213,13 +213,13 @@ impl<T: Copy> Children<T> {
     }
 
     #[inline]
-    fn finish(self) -> Vec<T> {
+    fn finish(self) -> Box<[T]> {
         match self {
             Self::Empty => [].into(),
             Self::One(child) => [child].into(),
             Self::Two(first, second) => [first, second].into(),
             Self::Three(first, second, third) => [first, second, third].into(),
-            Self::Many(children) => children,
+            Self::Many(children) => children.into_boxed_slice(),
         }
     }
 }
@@ -442,8 +442,8 @@ impl<'source> Parser<'source> {
     #[inline]
     fn empty(&mut self, offset: usize) -> Result<NodeId> {
         self.reserve_element()?;
-        let scalar = Scalar::empty(offset);
-        Ok(self.push_node(scalar.span, NodeKind::Scalar(scalar)))
+        let span = Span::empty(offset);
+        Ok(self.push_node(span, NodeKind::Scalar(Scalar::empty())))
     }
 
     fn check_depth(&mut self, depth: usize) -> Result<()> {
@@ -623,7 +623,7 @@ impl<'source> Parser<'source> {
                         ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted
                     ) =>
                 {
-                    Some(s.span)
+                    node.scalar_span()
                 }
                 _ => None,
             })
@@ -1367,6 +1367,7 @@ impl<'source> Parser<'source> {
                 node.properties = Properties::Tag(Some(Box::new(Tagged {
                     tag,
                     anchor: node.anchor(),
+                    scalar_offset: 0,
                 })));
             }
 
@@ -1453,7 +1454,7 @@ impl<'source> Parser<'source> {
 
     fn finish_node(&mut self, id: NodeId, kind: NodeKind<'source>) -> Result<NodeId> {
         let end = match &kind {
-            NodeKind::Scalar(scalar) => scalar.span.end,
+            NodeKind::Scalar(_) => self.nodes[id.0].span.end,
             _ => self.pos,
         };
         self.finish_node_at(id, kind, end)
@@ -1493,25 +1494,32 @@ impl<'source> Parser<'source> {
         Ok(id)
     }
 
-    fn empty_scalar(&self, existing: Option<NodeId>, offset: usize) -> Result<NodeKind<'source>> {
-        let empty = Scalar::empty(offset);
-        self.scalar(existing, empty.value, empty.style, empty.span)
+    fn empty_scalar(
+        &mut self,
+        existing: Option<NodeId>,
+        offset: usize,
+    ) -> Result<NodeKind<'source>> {
+        let span = Span::empty(offset);
+        self.scalar(existing, Cow::Borrowed(""), ScalarStyle::Plain, span)
     }
 
     // An anchor or tag can reserve a node before we read its content.
     // Resolve the scalar once, with that node's tag if it has one.
     #[inline]
     fn scalar(
-        &self,
+        &mut self,
         existing: Option<NodeId>,
         value: Cow<'source, str>,
         style: ScalarStyle,
         span: Span,
     ) -> Result<NodeKind<'source>> {
-        let node = existing.map(|id| &self.nodes[id.0]);
-        let tag = node.and_then(Node::tag).map(|tag| tag.value.as_ref());
+        let node = existing.map(|id| &mut self.nodes[id.0]);
+        let tag = node
+            .as_deref()
+            .and_then(Node::tag)
+            .map(|tag| tag.value.as_ref());
         let resolved_type = schema::resolve(&value, style, tag).map_err(|error| {
-            let span = match (error, node) {
+            let span = match (error, node.as_deref()) {
                 (ScalarError::WrongKind, Some(node)) => Span {
                     start: node.span.start,
                     end: span.end,
@@ -1520,14 +1528,29 @@ impl<'source> Parser<'source> {
             };
             Error::new(error.message(), span)
         })?;
+
+        if let Some(node) = node {
+            // The cursor may already be past a block scalar or an omitted
+            // value. Save the token end before finishing the reserved node.
+            node.span.end = span.end;
+            match &mut node.properties {
+                Properties::Anchor(prefix) => {
+                    *prefix = &self.source[node.span.start + 1..span.start];
+                }
+                Properties::Tag(Some(tagged)) => {
+                    tagged.scalar_offset = span.start - node.span.start;
+                }
+                Properties::Tag(None) => {}
+            }
+        }
         Ok(NodeKind::Scalar(Scalar {
             value,
             style,
             resolved_type,
-            span,
         }))
     }
 
+    #[inline]
     fn inline_kind(
         &mut self,
         context: CollectionStyle,
@@ -1659,7 +1682,7 @@ impl<'source> Parser<'source> {
                 let pair = self.empty(start)?;
                 self.nodes[pair.0].span.end = entry.span.end;
                 self.nodes[pair.0].kind = NodeKind::Mapping {
-                    entries: vec![entry],
+                    entries: Box::new([entry]),
                     style: CollectionStyle::Flow,
                 };
 
@@ -1923,6 +1946,15 @@ impl<'source> Parser<'source> {
                         } else {
                             ScalarStyle::DoubleQuoted
                         };
+
+                        // A quoted scalar without properties always resolves to a string.
+                        if existing.is_none() {
+                            return Ok(NodeKind::Scalar(Scalar {
+                                value,
+                                style,
+                                resolved_type: schema::ScalarType::String,
+                            }));
+                        }
 
                         return self.scalar(
                             existing,
