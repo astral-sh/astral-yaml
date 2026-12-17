@@ -23,11 +23,10 @@ const DEFAULT_WORK_LIMIT: usize = 1_000_000;
 /// Plain and quoted scalars can borrow from the source when they need no escape
 /// decoding or line folding.
 ///
-/// Deserialization allows 1,000,000 units of work by default. Node visits,
-/// alias traversal, and comment processing count toward this limit.
-/// Deserialization also limits expanded scalar text to 64 MiB and nesting to
-/// 64 levels, counting the root. Newtypes and non-null options can add levels
-/// even when they wrap a scalar.
+/// Node visits and comment processing share a default budget of 1,000,000 units.
+/// Expanded scalar text, enum names, and mapping key tags share a 64 MiB limit.
+/// Nesting is limited to 64 levels, counting the root. Newtypes and non-null
+/// options can add levels even when they wrap a scalar.
 ///
 /// Use [`crate::Value`] or [`crate::Tagged`] to capture application tags, or
 /// [`crate::with::yaml_tag`] to interpret local tags as enum variant names.
@@ -47,9 +46,9 @@ pub fn from_str<'de, T: Deserialize<'de>>(source: &'de str) -> Result<T> {
 
 /// Like [`from_str`], with the given parser options.
 ///
-/// [`ParseOptions::max_nodes`] separately limits parsing and deserialization
-/// work. An alias counts as one node during parsing. Following it during
-/// deserialization also costs a visit to each node read from its target.
+/// [`ParseOptions::max_nodes`] applies separately to parsing and deserialization.
+/// The example below has three nodes but takes four visits because Serde reads
+/// the alias target twice. Serde's depth and byte limits are fixed.
 ///
 /// To set the work budget independently, parse first and call
 /// [`from_stream_with_work_budget`].
@@ -86,9 +85,8 @@ pub fn from_stream<'de, T: Deserialize<'de>>(stream: &Stream<'de>) -> Result<T> 
     from_stream_with_work_budget(stream, &Budget::new(DEFAULT_WORK_LIMIT))
 }
 
-/// Like [`from_stream`], using the remaining work allowance in `budget`.
-///
-/// Work is charged as in [`from_document_with_work_budget`].
+/// Like [`from_stream`], charging work to `budget` as in
+/// [`from_document_with_work_budget`].
 ///
 /// # Errors
 /// Returns the same kinds of errors as [`from_stream`].
@@ -116,7 +114,7 @@ pub fn from_document<'de, T: Deserialize<'de>>(stream: &Stream<'de>, index: usiz
     from_document_with_work_budget(stream, index, &Budget::new(DEFAULT_WORK_LIMIT))
 }
 
-/// Like [`from_document`], using the remaining work allowance in `budget`.
+/// Like [`from_document`], charging work to `budget`.
 ///
 /// Reuse `budget` to share an allowance across calls. Work depends on the
 /// destination type and can change between releases. Charges made before
