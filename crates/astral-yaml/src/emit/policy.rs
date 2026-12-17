@@ -4,7 +4,7 @@ use crate::schema::{ScalarType, classify};
 
 /// Presentation of serialized YAML documents.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SerializationPolicy {
+pub struct EmitOptions {
     /// Style of nonempty collections.
     pub collection_style: CollectionStyle,
     /// When to double-quote string keys and values.
@@ -13,7 +13,7 @@ pub struct SerializationPolicy {
     pub list_indentation: ListIndentation,
 }
 
-impl Default for SerializationPolicy {
+impl Default for EmitOptions {
     fn default() -> Self {
         Self {
             collection_style: CollectionStyle::Block,
@@ -43,7 +43,7 @@ pub enum ListIndentation {
     MatchParent,
 }
 
-impl SerializationPolicy {
+impl EmitOptions {
     /// Write a string in the current collection context.
     ///
     /// # Errors
@@ -291,12 +291,12 @@ mod tests {
     #[test_case(CollectionStyle::Flow, "a,b", r#""a,b""#)]
     #[test_case(CollectionStyle::Flow, "?key", r#""?key""#)]
     fn key_spelling(collection_style: CollectionStyle, key: &str, expected: &str) {
-        let policy = SerializationPolicy {
+        let options = EmitOptions {
             collection_style,
             ..Default::default()
         };
         let mut output = String::new();
-        policy
+        options
             .string::<std::fmt::Error>(&mut output, key, true)
             .unwrap();
         assert_eq!(output, expected);
@@ -304,11 +304,11 @@ mod tests {
 
     #[test]
     fn indentless_sequence() {
-        let policy = SerializationPolicy {
+        let options = EmitOptions {
             list_indentation: ListIndentation::MatchParent,
-            ..SerializationPolicy::default()
+            ..EmitOptions::default()
         };
-        let layout = Collection::Sequence.layout(Position::AfterKey(2), policy, false);
+        let layout = Collection::Sequence.layout(Position::AfterKey(2), options, false);
         assert_eq!(layout.indent(), Some(2));
     }
 }

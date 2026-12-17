@@ -13,7 +13,7 @@ pub use flow::{FlowWrite, LimitedWriter};
 pub use layout::{Layout, Position, separate};
 #[doc(hidden)]
 pub use policy::plain as plain_string;
-pub use policy::{ListIndentation, QuotingStyle, SerializationPolicy};
+pub use policy::{EmitOptions, ListIndentation, QuotingStyle};
 pub use tag::TagStyle;
 
 use std::fmt::{self, Write};

@@ -9,7 +9,7 @@ use astral_yaml::Span;
 #[cfg(feature = "editable")]
 use astral_yaml::emit::LimitedWriter;
 use astral_yaml::emit::{
-    Collection, FlowWrite, Layout, Position, SerializationPolicy, keys, non_finite_float, separate,
+    Collection, EmitOptions, FlowWrite, Layout, Position, keys, non_finite_float, separate,
 };
 use astral_yaml::schema::{self, CoreType};
 use serde::Serialize;
@@ -22,7 +22,7 @@ const MAX_DEPTH: usize = 63;
 #[cfg(feature = "editable")]
 const EXPLICIT_KEY: &str = "? ";
 
-/// Serialize `value` as a YAML 1.2 document using the default serialization policy.
+/// Serialize `value` as a YAML 1.2 document.
 ///
 /// Collections use block style. Strings are quoted when needed. Unit enum variants use their name,
 /// and variants with data use a mapping with the variant name as its key.
@@ -40,18 +40,18 @@ const EXPLICIT_KEY: &str = "? ";
 /// or a resource limit is exceeded.
 #[inline]
 pub fn to_string<T: Serialize + ?Sized>(value: &T) -> Result<String> {
-    to_string_with_policy(value, SerializationPolicy::default())
+    to_string_with_options(value, EmitOptions::default())
 }
 
 /// Serialize a YAML document with the requested collection and string styles.
 ///
 /// # Errors
 /// Returns the same serialization errors as [`to_string`].
-pub fn to_string_with_policy<T: Serialize + ?Sized>(
+pub fn to_string_with_options<T: Serialize + ?Sized>(
     value: &T,
-    policy: SerializationPolicy,
+    options: EmitOptions,
 ) -> Result<String> {
-    let mut serializer = Serializer::new(String::new(), policy);
+    let mut serializer = Serializer::new(String::new(), options);
     value.serialize(&mut serializer)?;
     serializer.finish()
 }
@@ -86,7 +86,7 @@ pub(crate) fn serialize_fragment<T: Serialize + ?Sized>(
     let limit = limit.checked_sub(1).ok_or_else(on_limit)?;
     let mut serializer = Serializer::new(
         LimitedWriter::new(limit, on_limit),
-        SerializationPolicy {
+        EmitOptions {
             collection_style: CollectionStyle::Flow,
             quoting_style: astral_yaml::emit::QuotingStyle::Always,
             ..Default::default()
@@ -121,7 +121,7 @@ enum KeyState {
 struct Serializer<O> {
     output: O,
     depth: usize,
-    policy: SerializationPolicy,
+    options: EmitOptions,
     position: Position,
     after_tag: bool,
     key: KeyState,
@@ -134,11 +134,11 @@ struct Serializer<O> {
 
 impl<O: FlowWrite<Error>> Serializer<O> {
     #[inline]
-    fn new(output: O, policy: SerializationPolicy) -> Self {
+    fn new(output: O, options: EmitOptions) -> Self {
         Self {
             output,
             depth: 0,
-            policy,
+            options,
             position: Position::Inline(0),
             after_tag: false,
             key: KeyState::Value,
@@ -210,10 +210,10 @@ impl<O: FlowWrite<Error>> Serializer<O> {
 
         // Collection keys stay on one line, including their descendants.
         if self.key == KeyState::Key {
-            self.policy.collection_style = CollectionStyle::Flow;
+            self.options.collection_style = CollectionStyle::Flow;
             self.key = KeyState::Value;
         }
-        Ok(kind.layout(self.position, self.policy, empty))
+        Ok(kind.layout(self.position, self.options, empty))
     }
 
     // Incremental collections defer opening until their first entry or end.
@@ -251,7 +251,7 @@ impl<O: FlowWrite<Error>> Serializer<O> {
         layout: Layout,
         scope: &mut keys::Scope,
     ) -> Result<()> {
-        let policy = self.policy;
+        let options = self.options;
         self.position = Position::Inline(0);
         self.key = KeyState::Key;
 
@@ -274,7 +274,7 @@ impl<O: FlowWrite<Error>> Serializer<O> {
         if self.key == KeyState::String {
             self.keys.insert_string(scope, self.output.as_ref(), range);
         } else {
-            self.policy = policy;
+            self.options = options;
             self.keys.insert_node(scope, range);
         }
         self.key = KeyState::Value;
@@ -291,7 +291,7 @@ impl<O: FlowWrite<Error>> Serializer<O> {
         self.open_collection(layout)?;
         self.position = layout.entry(&mut self.output, true)?;
         let start = self.output.as_ref().len();
-        self.policy.string(&mut self.output, name, true)?;
+        self.options.string(&mut self.output, name, true)?;
         layout.mark_key(&mut self.output, start)?;
 
         let mut compound = self.compound(kind)?;
@@ -453,7 +453,7 @@ impl<'ser, O: FlowWrite<Error>> ser::Serializer for &'ser mut Serializer<O> {
         } else {
             self.position.start(&mut self.output, None)?;
         }
-        self.policy
+        self.options
             .string(&mut self.output, value, self.key != KeyState::Value)
     }
 
@@ -550,7 +550,7 @@ impl<'ser, O: FlowWrite<Error>> ser::Serializer for &'ser mut Serializer<O> {
             self.enter()?;
             self.yaml_tag = false;
             let key_scope = self.keys.scope();
-            let layout = Collection::Sequence.layout(self.position, self.policy, true);
+            let layout = Collection::Sequence.layout(self.position, self.options, true);
             return Ok(Compound {
                 serializer: self,
                 first: true,
@@ -713,7 +713,7 @@ impl<O: FlowWrite<Error>> Compound<'_, O> {
 
         if let Some(kind) = self.state.collection()? {
             let layout = if self.first {
-                let layout = kind.layout(self.serializer.position, self.serializer.policy, true);
+                let layout = kind.layout(self.serializer.position, self.serializer.options, true);
                 self.serializer.open_collection(layout)?;
                 layout
             } else {
@@ -864,9 +864,9 @@ mod tests {
     #[test_case(&Tagged { tag: "!Local".to_owned(), value: 1 }; "local tag")]
     #[test_case(&Tagged { tag: "tag:example.com,2026:value".to_owned(), value: 1 }; "verbatim tag")]
     fn limit_counts_serialized_bytes<T: Serialize + ?Sized>(value: &T) {
-        let expected = crate::to_string_with_policy(
+        let expected = crate::to_string_with_options(
             value,
-            crate::SerializationPolicy {
+            crate::EmitOptions {
                 collection_style: crate::CollectionStyle::Flow,
                 quoting_style: crate::QuotingStyle::Always,
                 ..Default::default()

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use astral_yaml::emit::{
-    Collection, FlowWrite, Layout, LimitedWriter, Position, SerializationPolicy as Policy,
+    Collection, EmitOptions as Policy, FlowWrite, Layout, LimitedWriter, Position,
     non_finite_float, separate,
 };
 use astral_yaml::{Budget, CollectionStyle, ParseOptions};

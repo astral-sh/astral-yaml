@@ -5,7 +5,7 @@ mod tag;
 pub(crate) use astral_yaml::emit::{non_printable, requires_double_quotes};
 #[cfg(feature = "editable")]
 pub(crate) use serializer::{Fragment, quote_with_limit, serialize_fragment};
-pub use serializer::{to_string, to_string_with_policy};
+pub use serializer::{to_string, to_string_with_options};
 
 #[cfg(feature = "editable")]
 #[inline]

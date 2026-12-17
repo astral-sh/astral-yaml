@@ -3,7 +3,7 @@
 use std::convert::Infallible;
 
 use astral_yaml::CollectionStyle;
-use astral_yaml::emit::{ListIndentation, QuotingStyle, SerializationPolicy as Policy};
+use astral_yaml::emit::{EmitOptions as Policy, ListIndentation, QuotingStyle};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyString;
