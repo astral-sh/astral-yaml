@@ -1,10 +1,12 @@
 //! Mapping key equality under the [YAML core schema](https://yaml.org/spec/1.2.2/#3213-node-comparison).
 
 use std::collections::{HashMap, HashSet};
-use std::hash::Hash;
+use std::hash::{Hash, Hasher};
 
 use crate::schema::{self, Integer, ScalarType};
-use crate::{Budget, Collection, Error, Node, NodeId, NodeKind, ParseOptions, Span};
+use crate::{
+    Budget, Collection, Error, Node, NodeId, NodeKind, ParseOptions, Property, Scalar, Span,
+};
 
 pub(crate) const DUPLICATE: &str = "duplicate mapping key";
 const WORK_LIMIT: &str = "mapping key work limit exceeded";
@@ -70,14 +72,47 @@ fn check_scalars(nodes: &[Node<'_>], entries: &[crate::Entry]) -> Result<bool, E
         let NodeKind::Scalar(scalar) = &node.kind else {
             return Ok(false);
         };
-        let tag = node.tag().map(|tag| tag.value.as_ref());
-        let key = Key::<&str>::scalar(scalar.resolved_type, &scalar.value, tag);
+        let key = ScalarKey {
+            scalar,
+            tag: node.tag(),
+        };
         if !seen.insert(key) {
             return Err(Error::new(DUPLICATE, node.span));
         }
     }
     Ok(true)
 }
+
+// Keep references in the set. Only hashing and collision checks need
+// the full key, which also has room for collections and large integers.
+struct ScalarKey<'a> {
+    scalar: &'a Scalar<'a>,
+    tag: Option<&'a Property<'a>>,
+}
+
+impl ScalarKey<'_> {
+    fn identity(&self) -> Key<&str> {
+        Key::scalar(
+            self.scalar.resolved_type,
+            &self.scalar.value,
+            self.tag.map(|tag| tag.value.as_ref()),
+        )
+    }
+}
+
+impl Hash for ScalarKey<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.identity().hash(state);
+    }
+}
+
+impl PartialEq for ScalarKey<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity() == other.identity()
+    }
+}
+
+impl Eq for ScalarKey<'_> {}
 
 // Drafts borrow the same view of a node as the parser. The caller owns
 // resource accounting and source locations, including for newly inserted nodes.

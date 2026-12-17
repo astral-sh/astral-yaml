@@ -79,12 +79,15 @@ impl<'source> CommentIndex<'source> {
             return Ok(Self::default());
         }
 
+        // Each slot contains at least one child. For short streams the
+        // arena bounds both reservations, even when the root is a scalar.
+        let nodes = stream.nodes().len();
         let mut tree = Tree {
             source: stream.source(),
             lines: Lines::new(stream.source(), start..end, budget)?,
             budget,
-            nodes: Vec::with_capacity(32),
-            slots: Vec::with_capacity(16),
+            nodes: Vec::with_capacity(nodes.min(32)),
+            slots: Vec::with_capacity((nodes - 1).min(16)),
         };
         budget.charge_at(1, doc.span, WORK_LIMIT_EXCEEDED)?;
         tree.push(stream, doc.root)?;
@@ -122,6 +125,8 @@ impl<'source> CommentIndex<'source> {
                 ))
             })
             .collect::<Result<_, Error>>()?;
+        drop(tree.slots);
+        drop(tree.lines);
         owned.sort_by_key(|(owner, comment)| (*owner, comment.comment.span.start()));
 
         // Preorder makes each subtree a contiguous interval. Store comments by owner
@@ -485,7 +490,7 @@ impl Lines {
     fn new(source: &str, range: Range<usize>, budget: &Budget) -> Result<Self, Error> {
         let bytes = &source.as_bytes()[..range.end];
         let mut result = Self {
-            lines: Vec::with_capacity(32),
+            lines: Vec::with_capacity((range.len() / 16 + 1).min(32)),
         };
         // A later bare document can start after indentation on its first line.
         let mut start = source[..range.start]
