@@ -1185,7 +1185,7 @@ fn scalar(
                 let astral_yaml::NodeKind::Sequence { items, .. } = &node.kind else {
                     return false;
                 };
-                let [id] = items.as_slice() else {
+                let [id] = items.as_ref() else {
                     return false;
                 };
                 node = stream.node(*id).expect("parsed item");
@@ -1194,7 +1194,7 @@ fn scalar(
                 let astral_yaml::NodeKind::Mapping { entries, .. } = &node.kind else {
                     return false;
                 };
-                let [entry] = entries.as_slice() else {
+                let [entry] = entries.as_ref() else {
                     return false;
                 };
                 node = stream.node(entry.key).expect("parsed key");

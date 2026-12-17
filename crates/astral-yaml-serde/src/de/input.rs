@@ -68,7 +68,7 @@ impl<'de> Input<'de> for Parsed<'_, 'de> {
 }
 
 impl<'input, 'de: 'input> Node<'input, 'de> for &'input astral_yaml::Node<'de> {
-    type Scalar = &'input astral_yaml::Scalar<'de>;
+    type Scalar = ParsedScalar<'input, 'de>;
     type Entry = astral_yaml::Entry;
 
     #[inline]
@@ -76,7 +76,7 @@ impl<'input, 'de: 'input> Node<'input, 'de> for &'input astral_yaml::Node<'de> {
         use astral_yaml::NodeKind as Parsed;
 
         match &self.kind {
-            Parsed::Scalar(scalar) => Kind::Scalar(scalar),
+            Parsed::Scalar(scalar) => Kind::Scalar(ParsedScalar { node: self, scalar }),
             Parsed::Sequence { items, .. } => Kind::Sequence { items },
             Parsed::Mapping { entries, .. } => Kind::Mapping { entries },
             Parsed::Alias { target, .. } => Kind::Alias { target: *target },
@@ -188,28 +188,34 @@ pub(super) trait Scalar<'input, 'de>: Copy {
     fn span(self) -> Option<Span>;
 }
 
-impl<'input, 'de> Scalar<'input, 'de> for &'input astral_yaml::Scalar<'de> {
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ParsedScalar<'input, 'de> {
+    node: &'input astral_yaml::Node<'de>,
+    scalar: &'input astral_yaml::Scalar<'de>,
+}
+
+impl<'input, 'de> Scalar<'input, 'de> for ParsedScalar<'input, 'de> {
     fn value(self) -> &'input str {
-        &self.value
+        &self.scalar.value
     }
 
     fn borrowed(self) -> Option<&'de str> {
-        match &self.value {
+        match &self.scalar.value {
             Cow::Borrowed(text) => Some(text),
             Cow::Owned(_) => None,
         }
     }
 
     fn resolved_type(self) -> ScalarType {
-        self.resolved_type
+        self.scalar.resolved_type
     }
 
     fn style(self) -> ScalarStyle {
-        self.style
+        self.scalar.style
     }
 
     fn span(self) -> Option<Span> {
-        Some(self.span)
+        self.node.scalar_span()
     }
 }
 

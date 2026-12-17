@@ -1144,7 +1144,7 @@ impl<'input, 'de: 'input, I: Input<'de>> VariantAccess<'de> for Enumeration<'inp
 
 #[cfg(test)]
 mod tests {
-    use super::{Budget, Context, Deserializer, ScalarType, TagState, VariantValue};
+    use super::{Budget, Context, Deserializer, Scalar, ScalarType, TagState, VariantValue};
     use serde::Deserialize;
     use serde::de::SeqAccess;
 
@@ -1161,7 +1161,7 @@ mod tests {
             .nodes()
             .iter()
             .find_map(|node| match &node.kind {
-                astral_yaml::NodeKind::Mapping { entries, .. } => Some(entries.as_slice()),
+                astral_yaml::NodeKind::Mapping { entries, .. } => Some(entries.as_ref()),
                 _ => None,
             })
             .unwrap();
@@ -1452,7 +1452,7 @@ mod tests {
 
         // The alias refers to the tagged scalar.
         // https://yaml.org/spec/1.2.2/#71-alias-nodes
-        assert_eq!(de.scalar(ScalarType::String).unwrap().0.value, "abc");
+        assert_eq!(de.scalar(ScalarType::String).unwrap().0.value(), "abc");
         assert_eq!(
             (
                 de.context.budget.remaining(),

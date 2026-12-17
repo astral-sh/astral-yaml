@@ -550,12 +550,12 @@ fn explicit_empty_document_can_be_deserialized_by_index() {
 
 #[test]
 fn located_failures_and_document_count() {
-    let errors =
-        ["---\n---\n", "[", "256"].map(|source| from_str::<u8>(source).unwrap_err().to_string());
+    let errors = ["---\n---\n", "[", "!!int &count 256"]
+        .map(|source| from_str::<u8>(source).unwrap_err().to_string());
     insta::assert_snapshot!(errors.join("\n"), @"
     expected at most one document at bytes 0..8 (line 1, column 1)
     unterminated flow sequence at bytes 1..1 (line 1, column 2)
-    $: integer out of range at bytes 0..3 (line 1, column 1)
+    $: integer out of range at bytes 13..16 (line 1, column 14)
     ");
 
     for source in ["[]", "[1]", "[1,2,3]"] {

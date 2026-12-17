@@ -192,7 +192,10 @@ impl Node {
                 value: scalar.value.into_owned(),
                 style: scalar.style,
             },
-            astral_yaml::NodeKind::Sequence { items, style } => NodeKind::Sequence { items, style },
+            astral_yaml::NodeKind::Sequence { items, style } => NodeKind::Sequence {
+                items: items.into_vec(),
+                style,
+            },
             astral_yaml::NodeKind::Mapping { entries, style } => NodeKind::Mapping {
                 entries: entries
                     .into_iter()
