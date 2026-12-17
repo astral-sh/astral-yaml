@@ -55,11 +55,11 @@ fn header(stream: &Stream<'_>, node: &Node<'_>) -> String {
         }
     };
 
-    if let Some(anchor) = node.anchor {
+    if let Some(anchor) = node.anchor() {
         write!(out, " &{}", anchor.name()).unwrap();
     }
 
-    if let Some(tag) = &node.tag {
+    if let Some(tag) = node.tag() {
         write!(out, " !<{}>", tag.value).unwrap();
     }
 

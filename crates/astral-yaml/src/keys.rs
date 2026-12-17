@@ -41,7 +41,7 @@ pub(crate) fn check_immediate(nodes: &[Node<'_>], entries: &[crate::Entry]) -> R
         let NodeKind::Scalar(scalar) = &node.kind else {
             return Ok(false);
         };
-        if scalar.resolved_type != ScalarType::String || node.tag.is_some() {
+        if scalar.resolved_type != ScalarType::String || node.tag().is_some() {
             drop(large);
             return check_scalars(nodes, entries);
         }
@@ -70,7 +70,7 @@ fn check_scalars(nodes: &[Node<'_>], entries: &[crate::Entry]) -> Result<bool, E
         let NodeKind::Scalar(scalar) = &node.kind else {
             return Ok(false);
         };
-        let tag = node.tag.as_ref().map(|tag| tag.value.as_ref());
+        let tag = node.tag().map(|tag| tag.value.as_ref());
         let key = Key::<&str>::scalar(scalar.resolved_type, &scalar.value, tag);
         if !seen.insert(key) {
             return Err(Error::new(DUPLICATE, node.span));
@@ -147,7 +147,7 @@ impl<'a> Input<'a, crate::Entry> for &'a [Node<'a>] {
             NodeKind::Mapping { entries, .. } => Kind::Mapping { entries },
         };
         Ok(View {
-            tag: node.tag.as_ref().map(|tag| tag.value.as_ref()),
+            tag: node.tag().map(|tag| tag.value.as_ref()),
             kind,
         })
     }

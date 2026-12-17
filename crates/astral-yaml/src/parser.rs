@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
 
+use crate::model::{Properties, Tagged};
 use crate::schema::{self, CoreType, ScalarError};
 use crate::{
     Anchor, Budget, Collection, CollectionStyle, Comment, Directive, Document, Entry, Error, Node,
@@ -9,6 +10,8 @@ use crate::{
 };
 
 type Result<T> = std::result::Result<T, Error>;
+
+const MAX_INITIAL_NODES: usize = 512 + 1;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum YamlVersion {
@@ -112,7 +115,7 @@ pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Stream<
     // a root and 512 children so one large scalar doesn't size the arena.
     let node_capacity = (source.len() / 8 + 4)
         .min(source.len() / 12 + 16)
-        .min(512 + 1)
+        .min(MAX_INITIAL_NODES)
         .min(source.len())
         .min(options.max_nodes);
 
@@ -1202,11 +1205,30 @@ impl<'source> Parser<'source> {
             .try_charge(prefix.len() + suffix.len())
             .ok_or_else(|| self.error("expanded tag byte limit exceeded"))?;
 
-        let expanded = if prefix == handle {
-            Cow::Borrowed(raw)
-        } else {
-            Cow::Owned(format!("{prefix}{suffix}"))
-        };
+        if prefix == handle {
+            // A local tag has a nonempty suffix whose URI characters we just checked.
+            return Ok(Cow::Borrowed(raw));
+        }
+
+        // Reuse the expanded spelling of the core tags. A %TAG directive
+        // can change the meaning of !!, so check the resolved prefix.
+        if prefix == "tag:yaml.org,2002:" {
+            let core = match suffix {
+                "str" => Some("tag:yaml.org,2002:str"),
+                "bool" => Some("tag:yaml.org,2002:bool"),
+                "int" => Some("tag:yaml.org,2002:int"),
+                "float" => Some("tag:yaml.org,2002:float"),
+                "null" => Some("tag:yaml.org,2002:null"),
+                "seq" => Some("tag:yaml.org,2002:seq"),
+                "map" => Some("tag:yaml.org,2002:map"),
+                _ => None,
+            };
+            if let Some(tag) = core {
+                return Ok(Cow::Borrowed(tag));
+            }
+        }
+
+        let expanded = Cow::Owned(format!("{prefix}{suffix}"));
         if !valid_tag(&expanded, TagForm::Complete) {
             return Err(self.error("invalid expanded tag URI"));
         }
@@ -1216,6 +1238,8 @@ impl<'source> Parser<'source> {
 
     /// Returns the end of the last property, before trailing separation.
     fn properties(&mut self, id: NodeId, context: CollectionStyle, parent: isize) -> Result<usize> {
+        // The property delimiters are all ASCII. Scanning by byte therefore
+        // leaves the cursor on a character boundary even for non-ASCII names.
         let mut end = self.pos;
         while matches!(self.byte(), Some(b'&' | b'!')) {
             let start = self.pos;
@@ -1228,7 +1252,7 @@ impl<'source> Parser<'source> {
                     .byte()
                     .is_some_and(|b| !is_space(b) && !b"[]{},".contains(&b))
                 {
-                    self.pos += self.rest().chars().next().map_or(0, char::len_utf8);
+                    self.pos += 1;
                 }
 
                 let name = &self.source[name_start..self.pos];
@@ -1236,14 +1260,20 @@ impl<'source> Parser<'source> {
                     return Err(self.error("empty anchor name"));
                 }
 
-                if self.nodes[id.0].anchor.is_some() {
+                if self.nodes[id.0].anchor().is_some() {
                     return Err(self.error("duplicate anchor property"));
                 }
 
-                self.nodes[id.0].anchor = Some(Anchor { name, start });
+                let node = &mut self.nodes[id.0];
+                if let Properties::Tag(Some(tagged)) = &mut node.properties {
+                    tagged.anchor = Some(Anchor { name, start });
+                } else {
+                    debug_assert_eq!(start, node.span.start);
+                    node.properties = Properties::Anchor(name);
+                }
                 self.anchors.insert(name, id);
             } else {
-                if self.nodes[id.0].tag.is_some() {
+                if self.nodes[id.0].tag().is_some() {
                     return Err(self.error(schema::DUPLICATE_TAG));
                 }
 
@@ -1252,7 +1282,7 @@ impl<'source> Parser<'source> {
                     let uri_start = self.pos;
 
                     while self.byte().is_some_and(|b| b != b'>' && !is_space(b)) {
-                        self.pos += self.rest().chars().next().map_or(0, char::len_utf8);
+                        self.pos += 1;
                     }
 
                     if self.byte() != Some(b'>') || self.pos == uri_start {
@@ -1271,19 +1301,24 @@ impl<'source> Parser<'source> {
                         .byte()
                         .is_some_and(|b| !is_space(b) && !b"[]{},".contains(&b))
                     {
-                        self.pos += self.rest().chars().next().map_or(0, char::len_utf8);
+                        self.pos += 1;
                     }
 
                     self.shorthand_tag(start)?
                 };
 
-                self.nodes[id.0].tag = Some(Property {
+                let tag = Property {
                     span: Span {
                         start,
                         end: self.pos,
                     },
                     value,
-                });
+                };
+                let node = &mut self.nodes[id.0];
+                node.properties = Properties::Tag(Some(Box::new(Tagged {
+                    tag,
+                    anchor: node.anchor(),
+                })));
             }
 
             end = self.pos;
@@ -1335,13 +1370,31 @@ impl<'source> Parser<'source> {
     #[inline]
     fn push_node(&mut self, span: Span, kind: NodeKind<'source>) -> NodeId {
         let id = NodeId(self.nodes.len());
-        self.nodes.push(Node {
+        let node = Node {
             span,
-            anchor: None,
-            tag: None,
+            properties: Properties::Tag(None),
             kind,
-        });
+        };
+        if self.nodes.len() == self.nodes.capacity() {
+            self.grow_and_push_node(node);
+        } else {
+            self.nodes.push(node);
+        }
         id
+    }
+
+    #[cold]
+    fn grow_and_push_node(&mut self, node: Node<'source>) {
+        let len = self.nodes.len();
+        if len == MAX_INITIAL_NODES {
+            // The first few hundred nodes give us a better estimate of the
+            // input density. Skip intermediate copies, but bound the estimate
+            // in case the rest of the input is one long scalar.
+            let factor = (self.source.len() / self.pos.max(1)).clamp(2, 16);
+            let capacity = (len * factor.next_power_of_two()).min(self.options.max_nodes);
+            self.nodes.reserve_exact(capacity - len);
+        }
+        self.nodes.push(node);
     }
 
     fn finish_node(&mut self, id: NodeId, kind: NodeKind<'source>) -> Result<NodeId> {
@@ -1363,7 +1416,9 @@ impl<'source> Parser<'source> {
             self.check_mapping(id, entries)?;
         }
         let node = &mut self.nodes[id.0];
-        if matches!(kind, NodeKind::Alias { .. }) && (node.tag.is_some() || node.anchor.is_some()) {
+        if matches!(kind, NodeKind::Alias { .. })
+            && !matches!(node.properties, Properties::Tag(None))
+        {
             return Err(self.error("aliases cannot have node properties"));
         }
 
@@ -1375,7 +1430,7 @@ impl<'source> Parser<'source> {
             NodeKind::Mapping { .. } => Collection::Mapping,
             NodeKind::Scalar(_) | NodeKind::Alias { .. } => return Ok(id),
         };
-        if let Some(tag) = &node.tag
+        if let Some(tag) = node.tag()
             && let Some(core) = CoreType::from_tag(&tag.value)
             && !core.matches_collection(collection)
         {
@@ -1400,9 +1455,7 @@ impl<'source> Parser<'source> {
         span: Span,
     ) -> Result<NodeKind<'source>> {
         let node = existing.map(|id| &self.nodes[id.0]);
-        let tag = node
-            .and_then(|node| node.tag.as_ref())
-            .map(|tag| tag.value.as_ref());
+        let tag = node.and_then(Node::tag).map(|tag| tag.value.as_ref());
         let resolved_type = schema::resolve(&value, style, tag).map_err(|error| {
             let span = match (error, node) {
                 (ScalarError::WrongKind, Some(node)) => Span {

@@ -36,11 +36,11 @@ pub fn events(stream: &Stream<'_>) -> String {
                     let node = stream.node(id).expect("valid node id");
                     let header = |out: &mut String, prefix: &str| {
                         out.push_str(prefix);
-                        if let Some(anchor) = node.anchor {
+                        if let Some(anchor) = node.anchor() {
                             write!(out, " &{}", anchor.name()).unwrap();
                         }
 
-                        if let Some(tag) = &node.tag {
+                        if let Some(tag) = node.tag() {
                             write!(out, " <{}>", event_tag(&tag.value)).unwrap();
                         }
                     };

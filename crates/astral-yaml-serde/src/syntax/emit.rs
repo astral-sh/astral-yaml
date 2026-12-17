@@ -1202,8 +1202,8 @@ fn scalar(
         }
         matches!(&node.kind, astral_yaml::NodeKind::Scalar(scalar)
             if scalar.value == value)
-            && node.tag.is_none()
-            && node.anchor.is_none()
+            && node.tag().is_none()
+            && node.anchor().is_none()
             && stream.comments().is_empty()
     });
     Some(Cow::Owned(if matches { candidate } else { quoted(value) }))
