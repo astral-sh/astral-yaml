@@ -110,11 +110,13 @@ pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Stream<
         return Err(input_error("input byte limit exceeded"));
     }
 
-    // Allow for short keys in small inputs. On longer inputs, indentation
-    // and scalar text take up more of the source. Cap the reservation at
-    // a root and 512 children so one large scalar doesn't size the arena.
+    // Allow for short keys in small inputs. As indentation and scalar text
+    // take up more of the source, taper the estimate from one node per
+    // 8 bytes to one per 12, then one per 24 beyond 3 KiB. Cap it at a root
+    // and 512 children so one large scalar doesn't size the arena.
     let node_capacity = (source.len() / 8 + 4)
         .min(source.len() / 12 + 16)
+        .min(source.len() / 24 + 144)
         .min(MAX_INITIAL_NODES)
         .min(source.len())
         .min(options.max_nodes);
@@ -1411,12 +1413,17 @@ impl<'source> Parser<'source> {
     #[cold]
     fn grow_and_push_node(&mut self, node: Node<'source>) {
         let len = self.nodes.len();
-        if len == MAX_INITIAL_NODES {
+        if self.rest().len() < self.source.len() / 4 {
+            // Near the end of the input, growing by a quarter usually fits
+            // the remaining nodes without doubling the whole arena.
+            let additional = len.div_ceil(4).min(self.options.max_nodes - len);
+            self.nodes.reserve_exact(additional);
+        } else if len == MAX_INITIAL_NODES {
             // The first few hundred nodes give us a better estimate of the
             // input density. Skip intermediate copies, but bound the estimate
             // in case the rest of the input is one long scalar.
-            let factor = (self.source.len() / self.pos.max(1)).clamp(2, 16);
-            let capacity = (len * factor.next_power_of_two()).min(self.options.max_nodes);
+            let factor = self.source.len().div_ceil(self.pos.max(1)).clamp(2, 16);
+            let capacity = (len * factor).min(self.options.max_nodes);
             self.nodes.reserve_exact(capacity - len);
         }
         self.nodes.push(node);
