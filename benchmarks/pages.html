@@ -33,8 +33,7 @@
     font-weight: 500;
     letter-spacing: -.01em;
   }
-  h1, h2 { margin: 0 auto 0 0; }
-  h1 { font-size: clamp(1.4rem, 5vw, 1.8rem); }
+  h1 { margin: 0 auto 0 0; font-size: clamp(1.4rem, 5vw, 1.8rem); }
   h1 a { color: var(--accent); text-decoration: none; }
   h1 a:hover { text-decoration: underline; }
   code { font-family: var(--mono); }
@@ -44,6 +43,33 @@
   p { line-height: 1.55; color: var(--muted); margin: .5rem 0 1rem; }
   section { scroll-margin-top: 1rem; }
   section .heading { margin-top: 2rem; padding-bottom: .6rem; border-bottom: 1px solid var(--rule); }
+  h2 { margin: 0; }
+  .versions { margin-left: auto; }
+  .metrics {
+    display: flex;
+    padding: .2rem;
+    border: 1px solid var(--rule);
+    border-radius: .5rem;
+    background: #261230;
+    font-size: .9rem;
+    font-weight: 500;
+    color: var(--muted);
+  }
+  .metrics label { position: relative; cursor: pointer; }
+  .metrics input { position: absolute; opacity: 0; cursor: pointer; }
+  .metrics span { display: block; padding: .35rem .9rem; border-radius: .3rem; }
+  .metrics label:hover { color: #fff; }
+  .metrics input:checked + span { background: var(--accent); color: #261230; }
+  .metrics input:focus-visible + span { outline: 2px solid #fff; outline-offset: 2px; }
+  @media (forced-colors: active) {
+    .metrics input:checked + span { text-decoration: underline; }
+  }
+  section:has([value="cpu"]:checked) .memory,
+  section:has([value="memory"]:checked) .cpu { display: none; }
+  @media (max-width: 60rem) {
+    .versions { flex-basis: 100%; margin-left: 0; }
+    .metrics { margin-left: auto; }
+  }
   h3 { margin: 1.8rem 0 .6rem; }
   .charts {
     display: grid;
@@ -87,11 +113,11 @@
   </div>
 </header>
 <main>
-  <p>Bars show simulated time, fastest first. Each chart has its own scale.
-    2× means twice as long as astral-yaml.</p>
+  <p>Bars show $metric_label, lowest first. Each chart has its own scale.
+    Ratios are relative to astral-yaml (1×).</p>
 
   <section id="rust">
-    <div class="heading"><h2>Rust</h2><div class="versions">$rust</div></div>
+    <div class="heading"><h2>Rust</h2>$rust_tabs<div class="versions">$rust</div></div>
     <h3>Parse</h3>
     <p>astral-yaml builds a syntax tree. ayaml and granit-parser stream events.
       Only ayaml omits comments.</p>
@@ -105,7 +131,7 @@
   </section>
 
   <section id="python">
-    <div class="heading"><h2>Python</h2><div class="versions"><span>PyYAML $pyyaml</span><span>ryaml $ryaml</span></div></div>
+    <div class="heading"><h2>Python</h2>$python_tabs<div class="versions"><span>PyYAML $pyyaml</span><span>ryaml $ryaml</span></div></div>
     <h3><code>loads</code> (string)</h3>
     <p>PyYAML and ryaml read uv’s <code>on</code> key as a boolean
       and expand Airflow’s <code>&lt;&lt;</code> merge keys. astral-yaml treats both as strings.</p>
