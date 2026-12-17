@@ -40,10 +40,8 @@ pub(super) fn contents(source: &str, nodes: &[astral_yaml::Node<'_>], root: Node
                 return content;
             }
             let properties_end = node
-                .anchor
-                .iter()
-                .chain(node.tag.iter())
-                .map(|property| property.span.end())
+                .property_spans()
+                .map(Span::end)
                 .max()
                 .unwrap_or(node.span.start());
             super::span(

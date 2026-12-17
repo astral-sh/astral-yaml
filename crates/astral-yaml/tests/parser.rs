@@ -475,10 +475,7 @@ fn spans_comments_and_locations() {
 
     let value = stream.node(entries[0].value).unwrap();
     assert_eq!(value.span.slice(source), Some("&a \"v\\n\""));
-    assert_eq!(
-        value.anchor.as_ref().unwrap().span.slice(source),
-        Some("&a")
-    );
+    assert_eq!(value.anchor.unwrap().span().slice(source), Some("&a"));
 
     let NodeKind::Scalar(scalar) = &value.kind else {
         panic!("expected scalar")
@@ -1220,6 +1217,20 @@ fn multiline_properties_preserve_anchor_identity(source: &str) {
     assert!(
         matches!(stream.node(items[0]).unwrap().kind, NodeKind::Alias { target, .. } if target == root)
     );
+}
+
+// https://yaml.org/spec/1.2.2/#69-node-properties
+#[test_case("!!str &café value"; "tag first")]
+#[test_case("&café\n!!str value"; "anchor first")]
+fn property_spans_include_the_indicators(source: &str) {
+    let stream = parse(source).unwrap();
+    let root = stream.node(stream.documents()[0].root).unwrap();
+    assert_eq!(root.anchor.unwrap().name(), "café");
+    let properties = root
+        .property_spans()
+        .map(|span| span.slice(source).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(properties, ["&café", "!!str"]);
 }
 
 // https://yaml.org/spec/1.2.2/#72-empty-nodes

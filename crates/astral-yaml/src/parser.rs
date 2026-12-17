@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use crate::schema::{self, CoreType, ScalarError};
 use crate::{
-    Budget, Collection, CollectionStyle, Comment, Directive, Document, Entry, Error, Node, NodeId,
-    NodeKind, Property, Scalar, ScalarStyle, Span, Stream,
+    Anchor, Budget, Collection, CollectionStyle, Comment, Directive, Document, Entry, Error, Node,
+    NodeId, NodeKind, Property, Scalar, ScalarStyle, Span, Stream,
 };
 
 type Result<T> = std::result::Result<T, Error>;
@@ -107,18 +107,20 @@ pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Stream<
         return Err(input_error("input byte limit exceeded"));
     }
 
+    // Allow for short keys in small inputs. On longer inputs, indentation
+    // and scalar text take up more of the source. Cap the reservation at
+    // a root and 512 children so one large scalar doesn't size the arena.
+    let node_capacity = (source.len() / 8 + 4)
+        .min(source.len() / 12 + 16)
+        .min(512 + 1)
+        .min(source.len())
+        .min(options.max_nodes);
+
     Parser {
         source,
         pos: 0,
         options,
-        // Leave room for a few short keys and collection nodes, which can occupy
-        // only a handful of input bytes. Cap unused space on large scalars.
-        nodes: Vec::with_capacity(
-            (source.len() / 8 + 4)
-                .min(source.len())
-                .min(1024)
-                .min(options.max_nodes),
-        ),
+        nodes: Vec::with_capacity(node_capacity),
         comments: Vec::new(),
         anchors: HashMap::new(),
         tags: HashMap::new(),
@@ -1238,13 +1240,7 @@ impl<'source> Parser<'source> {
                     return Err(self.error("duplicate anchor property"));
                 }
 
-                self.nodes[id.0].anchor = Some(Property {
-                    span: Span {
-                        start,
-                        end: self.pos,
-                    },
-                    value: Cow::Borrowed(name),
-                });
+                self.nodes[id.0].anchor = Some(Anchor { name, start });
                 self.anchors.insert(name, id);
             } else {
                 if self.nodes[id.0].tag.is_some() {

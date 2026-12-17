@@ -47,8 +47,8 @@ fn validate_parts<'a: 's, 's>(
     for current in nodes {
         valid(current.span)?;
 
-        for p in current.anchor.iter().chain(current.tag.iter()) {
-            contains(current.span, p.span)?;
+        for span in current.property_spans() {
+            contains(current.span, span)?;
         }
 
         match &current.kind {

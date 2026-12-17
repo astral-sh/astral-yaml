@@ -203,7 +203,7 @@ impl Node {
         Self {
             span: node.span,
             kind,
-            anchor: node.anchor.map(|property| property.value.into_owned()),
+            anchor: node.anchor.map(|anchor| anchor.name().to_owned()),
             tag: node.tag.map(|property| property.value.into_owned()),
             comments: Vec::new(),
         }
