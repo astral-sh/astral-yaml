@@ -1,7 +1,6 @@
 //! Comment attachment to syntax nodes.
 
 use crate::{Budget, CollectionStyle, Comment, Document, Error, NodeId, NodeKind, Span, Stream};
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::ControlFlow::{self, Break, Continue};
 use std::ops::Range;
@@ -47,22 +46,6 @@ impl<'source> CommentIndex<'source> {
     /// Returns an error if `document` is out of bounds or the work limit is exceeded.
     pub fn new(stream: &Stream<'source>, document: usize) -> Result<Self, Error> {
         Self::with_work_budget(stream, document, &Budget::new(1_000_000))
-    }
-
-    /// Build a comment index using the remaining work allowance in a cell.
-    /// The cell reflects work consumed even if indexing fails.
-    ///
-    /// # Errors
-    /// Returns an error if `document` is out of bounds or `budget` is exhausted.
-    pub fn with_budget(
-        stream: &Stream<'source>,
-        document: usize,
-        budget: &Cell<usize>,
-    ) -> Result<Self, Error> {
-        let work = Budget::new(budget.get());
-        let index = Self::with_work_budget(stream, document, &work);
-        budget.set(work.remaining());
-        index
     }
 
     /// Build a comment index using one unit per source line and syntax node.
@@ -569,13 +552,13 @@ mod tests {
 
     #[test_case(5, true, 1; "successful index")]
     #[test_case(3, false, 0; "partial index")]
-    fn indexing_updates_the_callers_cell(limit: usize, succeeds: bool, remaining: usize) {
+    fn indexing_charges_the_work_budget(limit: usize, succeeds: bool, remaining: usize) {
         let stream = crate::parse("42 # note\n").unwrap();
-        let budget = Cell::new(limit);
+        let budget = Budget::new(limit);
         assert_eq!(
-            CommentIndex::with_budget(&stream, 0, &budget).is_ok(),
+            CommentIndex::with_work_budget(&stream, 0, &budget).is_ok(),
             succeeds
         );
-        assert_eq!(budget.get(), remaining);
+        assert_eq!(budget.remaining(), remaining);
     }
 }

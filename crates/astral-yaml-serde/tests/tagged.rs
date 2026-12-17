@@ -255,7 +255,7 @@ fn tagged_aliases_compare_expanded_tags_across_nodes() {
 // https://yaml.org/spec/1.2.2/#3213-node-comparison
 #[test]
 fn serialization_compares_tagged_mapping_keys_by_yaml_identity() {
-    use astral_yaml_serde::{CollectionStyle, SerializationPolicy, to_string_with_policy};
+    use astral_yaml_serde::{CollectionStyle, EmitOptions, to_string_with_options};
 
     #[derive(Eq, Ord, PartialEq, PartialOrd, Serialize)]
     #[serde(untagged)]
@@ -296,12 +296,14 @@ fn serialization_compares_tagged_mapping_keys_by_yaml_identity() {
             ),
         ]);
         for collection_style in [CollectionStyle::Block, CollectionStyle::Flow] {
-            let policy = SerializationPolicy {
+            let options = EmitOptions {
                 collection_style,
                 ..Default::default()
             };
             assert_eq!(
-                to_string_with_policy(&mapping, policy).unwrap_err().message,
+                to_string_with_options(&mapping, options)
+                    .unwrap_err()
+                    .message,
                 "duplicate mapping key",
                 "{text:?}"
             );

@@ -20,17 +20,17 @@ assert_eq!(to_string(&ports).unwrap(), "- 80\n- 443\n");
 
 By default, collections use block style and safe single-line strings are
 plain. Strings such as `on` and `2026-01-01` are quoted to preserve their
-type in YAML 1.1 readers. To request quoted flow output, pass a policy.
+type in YAML 1.1 readers. To request quoted flow output, pass `EmitOptions`.
 
 ```rust
-use astral_yaml_serde::{CollectionStyle, QuotingStyle, SerializationPolicy, to_string_with_policy};
+use astral_yaml_serde::{CollectionStyle, EmitOptions, QuotingStyle, to_string_with_options};
 
-let policy = SerializationPolicy {
+let options = EmitOptions {
     collection_style: CollectionStyle::Flow,
     quoting_style: QuotingStyle::Always,
-    ..SerializationPolicy::default()
+    ..EmitOptions::default()
 };
-assert_eq!(to_string_with_policy(&["west"], policy).unwrap(), "[\"west\"]\n");
+assert_eq!(to_string_with_options(&["west"], options).unwrap(), "[\"west\"]\n");
 ```
 
 In block style, set `list_indentation` to `ListIndentation::MatchParent`

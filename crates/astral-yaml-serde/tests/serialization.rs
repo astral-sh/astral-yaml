@@ -201,8 +201,7 @@ fn long_tuple_variant_names_use_explicit_keys() {
 #[test]
 fn shared_policy_fixtures() {
     use astral_yaml_serde::{
-        CollectionStyle, ListIndentation, QuotingStyle, SerializationPolicy, Value,
-        to_string_with_policy,
+        CollectionStyle, EmitOptions, ListIndentation, QuotingStyle, Value, to_string_with_options,
     };
 
     type Cases = BTreeMap<String, BTreeMap<String, String>>;
@@ -225,12 +224,12 @@ fn shared_policy_fixtures() {
                 (ListIndentation::Default, "default"),
                 (ListIndentation::MatchParent, "match_parent"),
             ] {
-                let policy = SerializationPolicy {
+                let options = EmitOptions {
                     collection_style,
                     quoting_style,
                     list_indentation,
                 };
-                let yaml = to_string_with_policy(&fixture.input, policy).unwrap();
+                let yaml = to_string_with_options(&fixture.input, options).unwrap();
                 assert_eq!(yaml, cases[quoting][indent]);
                 assert_eq!(from_str::<Value>(&yaml).unwrap(), fixture.input);
             }
