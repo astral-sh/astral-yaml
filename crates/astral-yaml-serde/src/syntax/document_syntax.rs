@@ -124,8 +124,7 @@ impl DocumentSyntax {
             .map_err(crate::Error::from)
     }
 
-    /// Return a copy of the YAML source.
-    #[must_use]
+    #[cfg(test)]
     pub(crate) fn to_yaml(&self) -> String {
         self.source.text.clone()
     }

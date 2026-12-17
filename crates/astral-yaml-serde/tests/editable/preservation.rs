@@ -758,7 +758,7 @@ fn edited_scalars_escape_non_printable_characters(source: &str, character: char)
     let value = format!("a{character}b");
     let mut document = Editable::<String>::parse(source).unwrap();
     document.edit(|mut root| root.set(&value)).unwrap();
-    let yaml = document.into_yaml();
+    let yaml = document.into_source();
     assert!(!yaml.contains(character));
     assert_eq!(astral_yaml_serde::from_str::<String>(&yaml).unwrap(), value);
 }
@@ -785,7 +785,7 @@ fn loading_reader_only_characters_preserves_unrelated_source(scalar: &str) {
     let source = format!("keep : [x,   y]\nitem: &s {scalar} # data\ncopy: *s\n");
     let document = astral_yaml_serde::EditableYaml::parse(&source).unwrap();
     assert_eq!(
-        document.into_yaml(),
+        document.into_source(),
         source.replace(scalar, r#""a\u0080b""#)
     );
 }
@@ -799,7 +799,7 @@ fn escaping_a_reader_only_character_can_require_an_explicit_key() {
     let document = Editable::<std::collections::BTreeMap<String, String>>::parse(&source).unwrap();
     assert_eq!(document.value()[&key], "value");
     assert_eq!(
-        document.into_yaml(),
+        document.into_source(),
         format!("? \"{}\"\n: value\n", r"\u007F".repeat(171))
     );
 }

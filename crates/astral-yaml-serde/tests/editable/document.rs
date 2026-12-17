@@ -47,8 +47,8 @@ fn typed_edits_preserve_unknown_fields_and_refresh_metadata() {
     "};
     let mut config: Editable<Config> = source.parse().unwrap();
     config.set_at(["timeout"], 100).unwrap();
-    let yaml = config.to_yaml();
-    let timeout = config.into_inner().timeout;
+    let yaml = config.source().to_owned();
+    let timeout = config.into_value().timeout;
     let field = (format!("timeout = {}", timeout.value), timeout.span);
     insta::assert_snapshot!(span_snapshot(&yaml, [field]), @"
       |
@@ -243,7 +243,7 @@ fn tags_and_nulls_use_the_existing_deserialization_policy() {
     // https://yaml.org/spec/1.2.2/#691-node-tags
     let mut value = Editable::<Tagged<Option<u8>>>::parse("!!null null").unwrap();
     assert_eq!(value.value().value, None);
-    let before = value.to_yaml();
+    let before = value.source().to_owned();
     value
         .edit(|mut root| {
             root.set(Tagged {
@@ -287,7 +287,7 @@ fn typed_metadata_and_errors_use_the_lf_source() {
     +timeout: 100 # seconds
     ");
 
-    let before = config.to_yaml();
+    let before = config.source().to_owned();
     assert!(
         config
             .edit(|root| root.field("timeout")?.set("invalid"))
@@ -338,7 +338,7 @@ fn application_errors_preserve_their_payload_and_roll_back_both_views() {
     let source = "timeout: 30 # seconds\n";
     let mut config = Editable::<Config>::parse(source).unwrap();
     let result: Result<(), ApplicationError> = config.try_edit(|root| {
-        root.field("timeout")?.set(60)?;
+        root.at(["timeout"])?.set(60)?;
         Err(ApplicationError::Cancelled(
             "reload was cancelled".to_owned(),
         ))
@@ -509,10 +509,8 @@ fn edits_at_the_stream_start_produce_readable_utf8(source: &str, mapping: bool) 
         })
         .unwrap();
 
-    for yaml in [
-        document.to_yaml(),
-        document.syntax().normalized_yaml().unwrap(),
-    ] {
+    let normalized = document.syntax().normalized_yaml().unwrap();
+    for yaml in [document.source(), &normalized] {
         astral_yaml::Source::from_bytes(yaml.as_bytes()).unwrap();
     }
 }
@@ -524,7 +522,7 @@ fn editable_source_has_a_utf8_stream_prefix(source: &str, expected: &str) {
     // The byte order mark identifies UTF-8 when the stream starts with a non-ASCII character.
     // https://yaml.org/spec/1.2.2/#52-character-encodings
     let document = Editable::<String>::parse(source).unwrap();
-    assert_eq!(document.into_yaml(), expected);
+    assert_eq!(document.into_source(), expected);
 }
 
 #[test]

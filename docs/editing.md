@@ -16,8 +16,9 @@ The editing API has two top-level interfaces:
 
 - Use `Editable<T>` to edit a document that must deserialize as `T` after every edit.
 
-Both editors return the YAML text via `source()`. With `Editable<T>`,
-`value()` returns a reference to the deserialized `T`.
+Both editors let you borrow the YAML text with `source()` or take ownership
+with `into_source()`. With `Editable<T>`, use `value()` or `into_value()`
+to borrow or take ownership of the deserialized `T`.
 
 ## `EditableYaml`
 
@@ -229,7 +230,8 @@ You can recover from a failed read or lookup and continue editing.
 
 If the callback returns an error, the editor discards its changes.
 Use `try_edit()` to return an application error type that implements
-`From<astral_yaml_serde::Error>`.
+`From<astral_yaml_serde::Error>`. Inside the callback, use `root.at(path)?`
+to select a descendant.
 
 Both editors check for duplicate keys and limit alias expansion.
 `parse_with_options()` configures the parser limits for loading and editing.

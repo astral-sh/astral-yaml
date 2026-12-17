@@ -175,7 +175,7 @@ mod editable {
     fn unchanged_output(bencher: Bencher) {
         let document = Editable::<Value>::parse(SOURCE).unwrap();
         bencher.bench_local(|| {
-            black_box(document.to_yaml());
+            black_box(document.source().to_owned());
         });
     }
 

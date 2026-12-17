@@ -37,9 +37,9 @@ fn empty_collections_follow_the_parent() {
     let source = "ports: [] # listen\nlimits: {}\nflags: {}\n";
     let document = edit::<Value>(source, |root| {
         let mut fields = root.into_mapping()?;
-        fields.ensure_sequence("ports")?.push(80)?;
+        fields.entry("ports")?.or_sequence()?.push(80)?;
         fields.set("limits", json!({"max": [2]}))?;
-        fields.ensure_mapping("flags")?.set("enabled", true)?;
+        fields.entry("flags")?.or_mapping()?.set("enabled", true)?;
         Ok(())
     });
     insta::assert_snapshot!(document.source(), @"

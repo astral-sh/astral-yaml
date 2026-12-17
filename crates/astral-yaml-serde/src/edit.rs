@@ -311,24 +311,6 @@ impl<'doc> MappingMut<'_, 'doc> {
         })
     }
 
-    /// Borrow the mapping at `name`, inserting an empty mapping if the key is absent.
-    ///
-    /// # Errors
-    /// Returns an error if an existing value is not a mapping, the key is ambiguous,
-    /// or an editing limit is exceeded. Existing values are never replaced.
-    pub fn ensure_mapping(&mut self, name: &str) -> Result<MappingMut<'_, 'doc>, Error> {
-        self.entry(name)?.or_mapping()
-    }
-
-    /// Borrow the sequence at `name`, inserting an empty sequence if the key is absent.
-    ///
-    /// # Errors
-    /// Returns an error if an existing value is not a sequence, the key is ambiguous,
-    /// or an editing limit is exceeded. Existing values are never replaced.
-    pub fn ensure_sequence(&mut self, name: &str) -> Result<SequenceMut<'_, 'doc>, Error> {
-        self.entry(name)?.or_sequence()
-    }
-
     /// Set the value at string key `name`, appending the entry if absent.
     /// Return a cursor for further edits of that value.
     ///
