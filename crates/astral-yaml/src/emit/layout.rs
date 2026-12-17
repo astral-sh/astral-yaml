@@ -1,4 +1,5 @@
-use super::{EmitOptions, FlowWrite, ListIndentation};
+use super::flow::FlowWrite;
+use super::{EmitOptions, ListIndentation};
 use crate::{Collection, CollectionStyle};
 
 /// The location of a node relative to the preceding YAML syntax.
@@ -41,30 +42,6 @@ impl Position {
     }
 }
 
-impl Collection {
-    /// Select block indentation or inline delimiters. Empty collections are inline.
-    #[must_use]
-    #[inline]
-    pub fn layout(self, position: Position, options: EmitOptions, empty: bool) -> Layout {
-        if empty || options.collection_style == CollectionStyle::Flow {
-            return Layout {
-                kind: self,
-                block: false,
-                column: 0,
-            };
-        }
-        let column = match (self, position, options.list_indentation) {
-            (Self::Sequence, Position::AfterKey(indent), ListIndentation::MatchParent) => indent,
-            _ => position.indent(),
-        };
-        Layout {
-            kind: self,
-            block: true,
-            column,
-        }
-    }
-}
-
 /// Layout of one collection.
 #[derive(Clone, Copy, Debug)]
 pub struct Layout {
@@ -74,6 +51,30 @@ pub struct Layout {
 }
 
 impl Layout {
+    /// Select block indentation or inline delimiters. Empty collections are inline.
+    #[must_use]
+    #[inline]
+    pub fn new(kind: Collection, position: Position, options: EmitOptions, empty: bool) -> Self {
+        if empty || options.collection_style == CollectionStyle::Flow {
+            return Self {
+                kind,
+                block: false,
+                column: 0,
+            };
+        }
+        let column = match (kind, position, options.list_indentation) {
+            (Collection::Sequence, Position::AfterKey(indent), ListIndentation::MatchParent) => {
+                indent
+            }
+            _ => position.indent(),
+        };
+        Self {
+            kind,
+            block: true,
+            column,
+        }
+    }
+
     /// Column of the first entry, if in block style.
     #[must_use]
     #[inline]

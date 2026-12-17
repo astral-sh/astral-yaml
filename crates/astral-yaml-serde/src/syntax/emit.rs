@@ -2,7 +2,7 @@ use super::layout::{ItemLayout, Layout};
 use super::view::Syntax;
 use super::{Comment, CommentPosition, DocumentSyntax, NodeKind};
 use astral_yaml::comments::CommentPlacement;
-use astral_yaml::emit::TagStyle;
+use astral_yaml::emit::__private::TagStyle;
 use astral_yaml::schema::{self, ScalarType};
 use astral_yaml::{Budget, CollectionStyle, Error, NodeId, ParseOptions, ScalarStyle, Span};
 use std::borrow::Cow;
@@ -994,7 +994,7 @@ pub(super) fn key_form<Location>(
             .anchor
             .as_ref()
             .map_or(0, |anchor| anchor.chars().count() + 2);
-        if astral_yaml::emit::exceeds_implicit_key_limit(&text, tag + anchor + padding) {
+        if astral_yaml::emit::__private::exceeds_implicit_key_limit(&text, tag + anchor + padding) {
             return KeyForm::Explicit;
         }
     }
@@ -1142,7 +1142,7 @@ fn scalar(
                 ScalarPosition::FlowKey => (CollectionStyle::Flow, true),
             };
             if schema::classify(value) != ScalarType::String
-                || astral_yaml::emit::plain_string(value, collection, key)
+                || astral_yaml::emit::__private::plain_string(value, collection, key)
             {
                 return Some(Cow::Borrowed(value));
             }

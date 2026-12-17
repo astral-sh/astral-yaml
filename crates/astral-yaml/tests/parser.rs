@@ -798,7 +798,7 @@ fn emitted_key_length_includes_properties_and_padding(padding: usize, too_long: 
     let tag = "! ";
     let source = format!("{tag}{key}{}: value", "\t".repeat(padding));
     assert_eq!(
-        astral_yaml::emit::exceeds_implicit_key_limit(key, tag.len() + padding),
+        astral_yaml::emit::__private::exceeds_implicit_key_limit(key, tag.len() + padding),
         too_long
     );
     assert_eq!(parse(&source).is_err(), too_long);
@@ -1816,7 +1816,7 @@ fn large_block_scalars_with_leading_empty_lines(style: &str, separator: &str) {
 // https://yaml.org/spec/1.2.2/#733-plain-style
 #[test]
 fn generated_plain_block_keys_agree_with_the_parser() {
-    use astral_yaml::emit::plain_block_string_key;
+    use astral_yaml::emit::__private::plain_block_string_key;
     use astral_yaml::schema::{ScalarType, classify};
 
     fn parses_as_string_key(key: &str) -> bool {

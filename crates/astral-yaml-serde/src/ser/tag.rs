@@ -1,5 +1,5 @@
 use crate::Error;
-use astral_yaml::emit::{FlowWrite, TagStyle};
+use astral_yaml::emit::__private::{FlowWrite, TagStyle};
 use astral_yaml::schema::{self, CoreType, ScalarError, ScalarType};
 use serde::{Serialize, ser};
 use std::fmt;

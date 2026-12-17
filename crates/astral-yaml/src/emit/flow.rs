@@ -5,19 +5,6 @@ use std::fmt::{self, Write};
 /// The caller traverses the value, choosing which scalars and collections to emit.
 /// Operations on a limited writer return its configured error when the encoded
 /// YAML exceeds the byte budget.
-///
-/// ```
-/// use astral_yaml::emit::{FlowWrite, LimitedWriter};
-///
-/// let mut yaml = LimitedWriter::new(32, || "document too large");
-/// yaml.push_str("{")?;
-/// yaml.quote("name")?;
-/// yaml.push_str(": ")?;
-/// yaml.quote("Ada")?;
-/// yaml.push_str("}")?;
-/// assert_eq!(yaml.finish()?, r#"{"name": "Ada"}"#);
-/// # Ok::<(), &'static str>(())
-/// ```
 pub trait FlowWrite<E = fmt::Error>: AsRef<str> + Write + Sized {
     /// Take the completed output.
     ///
@@ -131,7 +118,7 @@ pub trait FlowWrite<E = fmt::Error>: AsRef<str> + Write + Sized {
     #[inline]
     fn mark_explicit_key(&mut self, start: usize) -> Result<bool, E> {
         let key = &self.as_ref()[start..];
-        if super::exceeds_implicit_key_limit(key, 0) {
+        if crate::parser::exceeds_implicit_key_limit(key, 0) {
             self.insert_explicit_key(start)?;
             return Ok(true);
         }

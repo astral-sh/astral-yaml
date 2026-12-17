@@ -783,7 +783,7 @@ fn restore_matching_comments<'a>(
 fn prefer_plain_key(kind: &mut NodeKind) {
     if let NodeKind::Scalar { value, style } = kind
         && *style == ScalarStyle::DoubleQuoted
-        && astral_yaml::emit::plain_block_string_key(value)
+        && astral_yaml::emit::__private::plain_block_string_key(value)
     {
         *style = ScalarStyle::Plain;
     }

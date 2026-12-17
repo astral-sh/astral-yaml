@@ -1,4 +1,5 @@
-use super::FlowWrite;
+use super::flow::FlowWrite;
+use super::scalar::{needs_scan, requires_double_quotes};
 use crate::CollectionStyle;
 use crate::schema::{ScalarType, classify};
 
@@ -48,8 +49,9 @@ impl EmitOptions {
     ///
     /// # Errors
     /// Propagates writer errors.
+    #[doc(hidden)]
     #[inline]
-    pub fn string<E>(
+    pub fn write_string<E>(
         self,
         output: &mut impl FlowWrite<E>,
         value: &str,
@@ -106,7 +108,7 @@ pub fn plain(value: &str, style: CollectionStyle, key: bool) -> bool {
     if bytes.last().is_some_and(|b| *b <= b' ' || *b == b':') {
         return false;
     }
-    if style == CollectionStyle::Block && !super::needs_scan::<b':', b'#'>(value) {
+    if style == CollectionStyle::Block && !needs_scan::<b':', b'#'>(value) {
         return true;
     }
     plain_tail(value, style)
@@ -193,7 +195,7 @@ fn plain_tail(value: &str, style: CollectionStyle) -> bool {
 
 fn printable(value: &str) -> bool {
     let c = value.chars().next().expect("UTF-8 leading byte");
-    !super::requires_double_quotes(c) && !matches!(c, '\u{85}' | '\u{2028}' | '\u{2029}')
+    !requires_double_quotes(c) && !matches!(c, '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
 // Protect strings from implicit resolution by YAML 1.1 readers. These
@@ -230,7 +232,8 @@ fn legacy_scalar(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::emit::{Collection, Position};
+    use crate::Collection;
+    use crate::emit::layout::{Layout, Position};
     use test_case::test_case;
 
     /// [Plain style](https://yaml.org/spec/1.2.2/#733-plain-style)
@@ -297,7 +300,7 @@ mod tests {
         };
         let mut output = String::new();
         options
-            .string::<std::fmt::Error>(&mut output, key, true)
+            .write_string::<std::fmt::Error>(&mut output, key, true)
             .unwrap();
         assert_eq!(output, expected);
     }
@@ -308,7 +311,7 @@ mod tests {
             list_indentation: ListIndentation::MatchParent,
             ..EmitOptions::default()
         };
-        let layout = Collection::Sequence.layout(Position::AfterKey(2), options, false);
+        let layout = Layout::new(Collection::Sequence, Position::AfterKey(2), options, false);
         assert_eq!(layout.indent(), Some(2));
     }
 }
