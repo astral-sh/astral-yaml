@@ -58,18 +58,26 @@ def fetch_run(run_id: str, sha: str) -> dict:
         data=json.dumps({"query": query, "variables": {"id": run_id}}).encode(),
         headers={"Content-Type": "application/json"},
     )
-    for _ in range(20):
-        with urlopen(request, timeout=20) as response:
+    deadline = time.monotonic() + 10 * 60
+    while (remaining := deadline - time.monotonic()) > 0:
+        with urlopen(request, timeout=min(20, remaining)) as response:
             payload = json.load(response)
         if payload.get("errors"):
             raise ValueError(payload["errors"])
+
         run = payload["data"]["repository"]["run"]
-        if run and run["status"] == "COMPLETED":
+        status = run["status"] if run else "not found"
+        print(f"CodSpeed run {run_id}: {status}", file=sys.stderr)
+        if run and status == "COMPLETED":
             if run["commit"]["hash"] != sha:
                 raise ValueError(f"CodSpeed run {run_id} does not match commit {sha}")
             return run
-        time.sleep(15)
-    raise TimeoutError(f"CodSpeed run {run_id} has not completed")
+
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(15, remaining))
+
+    raise TimeoutError(f"CodSpeed run {run_id} did not complete within 10 minutes")
 
 
 def uri(group: str, fixture: str, impl: str) -> str:
