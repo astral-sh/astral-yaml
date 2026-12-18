@@ -325,10 +325,35 @@ impl<'de> Deserialize<'de> for Value {
     }
 }
 
-// Bound preallocation when an external deserializer supplies an untrusted hint.
-fn collection<T>(size_hint: Option<usize>) -> Vec<T> {
-    const MAX_BYTES: usize = 1024 * 1024;
-    Vec::with_capacity(size_hint.unwrap_or(0).min(MAX_BYTES / size_of::<T>()))
+fn collection<T, E>(
+    size_hint: Option<usize>,
+    mut next: impl FnMut() -> Result<Option<T>, E>,
+) -> Result<Vec<T>, E> {
+    let mut values = if let Some(len) = size_hint {
+        // Bound preallocation when an external deserializer supplies an untrusted hint.
+        const MAX_BYTES: usize = 1024 * 1024;
+        Vec::with_capacity(len.min(MAX_BYTES / size_of::<T>()))
+    } else {
+        // A streaming collection has no length yet. Keep the first few
+        // items on the stack so short collections allocate exactly once.
+        let Some(first) = next()? else {
+            return Ok(Vec::new());
+        };
+        let Some(second) = next()? else {
+            return Ok(vec![first]);
+        };
+        let Some(third) = next()? else {
+            return Ok(vec![first, second]);
+        };
+        let Some(fourth) = next()? else {
+            return Ok(vec![first, second, third]);
+        };
+        vec![first, second, third, fourth]
+    };
+    while let Some(value) = next()? {
+        values.push(value);
+    }
+    Ok(values)
 }
 
 struct ValueVisitor;
@@ -384,19 +409,11 @@ impl<'de> Visitor<'de> for ValueVisitor {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<Value, A::Error> {
-        let mut items = collection(sequence.size_hint());
-        while let Some(item) = sequence.next_element()? {
-            items.push(item);
-        }
-        Ok(Value::Sequence(items))
+        collection(sequence.size_hint(), || sequence.next_element()).map(Value::Sequence)
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
-        let mut entries = collection(map.size_hint());
-        while let Some(entry) = map.next_entry()? {
-            entries.push(entry);
-        }
-        Ok(Value::Mapping(entries))
+        collection(map.size_hint(), || map.next_entry()).map(Value::Mapping)
     }
 
     fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<Value, A::Error> {

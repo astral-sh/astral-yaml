@@ -2,6 +2,15 @@ use astral_yaml_dev::benchmarks::{FIXTURES, ServiceConfig, documents, fixture, s
 use astral_yaml_serde::Value;
 use serde::Deserialize;
 
+// Use the syntax tree as the reference for every reader, including our
+// streaming reader. Only the calls in the benchmark closures are timed.
+fn parsed_documents<'a, T: Deserialize<'a>>(source: &'a str) -> Vec<T> {
+    let stream = astral_yaml::parse(source).unwrap();
+    (0..stream.documents().len())
+        .map(|index| astral_yaml_serde::from_document(&stream, index).unwrap())
+        .collect()
+}
+
 fn ayaml_documents<'a, T: Deserialize<'a>>(source: &'a str) -> Vec<T> {
     let mut deserializer = ayaml::Deserializer::from_str(source).unwrap();
     std::iter::from_fn(|| deserializer.next_borrowed().unwrap()).collect()
@@ -65,7 +74,8 @@ fn main() {
     for &(name, source) in FIXTURES {
         parse::check_counts(name, source);
 
-        let values = documents::<Value>(source);
+        let values = parsed_documents::<Value>(source);
+        assert_eq!(values, documents::<Value>(source), "{name}");
         assert_eq!(values, ayaml_documents::<Value>(source), "{name}");
         assert_eq!(values, yaml_serde_documents(source));
         assert_eq!(
@@ -83,7 +93,8 @@ fn main() {
     }
 
     let source = services_fixture();
-    let services = documents::<ServiceConfig>(&source);
+    let services = parsed_documents::<ServiceConfig>(&source);
+    assert_eq!(services, documents::<ServiceConfig>(&source));
     assert_eq!(services, ayaml_documents::<ServiceConfig>(&source));
     assert_eq!(
         services,
