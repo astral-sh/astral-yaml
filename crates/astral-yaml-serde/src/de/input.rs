@@ -1,7 +1,8 @@
-//! Borrowed syntax used by the deserializer, from a parsed stream or a pending edit.
+//! Borrowed syntax from parser events, parsed streams, and pending edits.
 
 use crate::comments::CommentCache;
 use crate::{AttachedComment, Error};
+use astral_yaml::events::{BufferedDocument, Event, Events};
 use astral_yaml::schema::ScalarType;
 use astral_yaml::{Budget, NodeId, ScalarStyle, Span, Stream};
 use std::borrow::Cow;
@@ -31,6 +32,76 @@ pub(super) trait Node<'input, 'de>: Copy {
     fn kind(self) -> Kind<'input, Self::Scalar, Self::Entry>;
     fn tag(self) -> Option<&'input str>;
     fn span(self) -> Option<Span>;
+}
+
+/// A scalar event is complete on arrival. Borrow its text directly, including
+/// when Serde wraps it in a tag, option, or metadata request.
+#[derive(Clone, Copy)]
+pub(super) struct ScalarEvent<'input, 'de> {
+    pub(super) events: &'input Events<'de>,
+    pub(super) event: &'input Event<'de>,
+    pub(super) scalar: &'input astral_yaml::Scalar<'de>,
+}
+
+impl<'de> Input<'de> for ScalarEvent<'_, 'de> {
+    const UNIQUE_KEYS: bool = true;
+    type Node<'input>
+        = ScalarEvent<'input, 'de>
+    where
+        Self: 'input,
+        'de: 'input;
+    type Entry = astral_yaml::Entry;
+
+    fn node(&self, _: NodeId) -> Result<Self::Node<'_>, Error> {
+        Ok(*self)
+    }
+
+    fn comments(&self, id: NodeId, budget: &Budget) -> Result<Vec<AttachedComment<'de>>, Error> {
+        Ok(self
+            .events
+            .buffer_document()?
+            .comments(id, budget)?
+            .to_vec())
+    }
+}
+
+impl<'input, 'de: 'input> Node<'input, 'de> for ScalarEvent<'input, 'de> {
+    type Scalar = ParsedScalar<'input, 'de>;
+    type Entry = astral_yaml::Entry;
+
+    fn kind(self) -> Kind<'input, Self::Scalar, Self::Entry> {
+        Kind::Scalar(ParsedScalar {
+            scalar: self.scalar,
+            span: self.event.scalar_span(),
+        })
+    }
+
+    fn tag(self) -> Option<&'input str> {
+        self.event.tag().map(|tag| tag.value.as_ref())
+    }
+
+    fn span(self) -> Option<Span> {
+        Some(self.event.span)
+    }
+}
+
+/// Random access is only needed when a visitor must revisit part of a document.
+impl<'de> Input<'de> for &BufferedDocument<'de> {
+    const UNIQUE_KEYS: bool = true;
+    type Node<'input>
+        = &'input astral_yaml::Node<'de>
+    where
+        Self: 'input,
+        'de: 'input;
+    type Entry = astral_yaml::Entry;
+
+    fn node(&self, id: NodeId) -> Result<Self::Node<'_>, Error> {
+        Ok(BufferedDocument::node(self, id).expect("ID belongs to the current document"))
+    }
+
+    fn comments(&self, id: NodeId, budget: &Budget) -> Result<Vec<AttachedComment<'de>>, Error> {
+        Ok(BufferedDocument::comments(self, id, budget)?.to_vec())
+    }
 }
 
 pub(super) struct Parsed<'input, 'de> {
@@ -76,7 +147,10 @@ impl<'input, 'de: 'input> Node<'input, 'de> for &'input astral_yaml::Node<'de> {
         use astral_yaml::NodeKind as Parsed;
 
         match &self.kind {
-            Parsed::Scalar(scalar) => Kind::Scalar(ParsedScalar { node: self, scalar }),
+            Parsed::Scalar(scalar) => Kind::Scalar(ParsedScalar {
+                span: self.scalar_span(),
+                scalar,
+            }),
             Parsed::Sequence { items, .. } => Kind::Sequence { items },
             Parsed::Mapping { entries, .. } => Kind::Mapping { entries },
             Parsed::Alias { target, .. } => Kind::Alias { target: *target },
@@ -190,8 +264,8 @@ pub(super) trait Scalar<'input, 'de>: Copy {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ParsedScalar<'input, 'de> {
-    node: &'input astral_yaml::Node<'de>,
-    scalar: &'input astral_yaml::Scalar<'de>,
+    pub(super) span: Option<Span>,
+    pub(super) scalar: &'input astral_yaml::Scalar<'de>,
 }
 
 impl<'input, 'de> Scalar<'input, 'de> for ParsedScalar<'input, 'de> {
@@ -215,7 +289,7 @@ impl<'input, 'de> Scalar<'input, 'de> for ParsedScalar<'input, 'de> {
     }
 
     fn span(self) -> Option<Span> {
-        self.node.scalar_span()
+        self.span
     }
 }
 

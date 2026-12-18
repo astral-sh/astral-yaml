@@ -1,4 +1,5 @@
-mod events;
+#[doc(hidden)]
+pub mod events;
 mod tree;
 
 use events::{CollectionStart, Event, EventKind};
@@ -107,7 +108,12 @@ pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Stream<
     tree::parse(source, options).map_err(|error| error.with_source(source))
 }
 
-fn new_parser(source: &str, options: ParseOptions) -> Result<Parser<'_>> {
+fn new_parser(
+    source: &str,
+    options: ParseOptions,
+    collect: bool,
+    checkpoint: Option<(usize, usize)>,
+) -> Result<Parser<'_>> {
     let input_error = |message| Error::new(message, Span::default()).with_source(source);
     if !(1..=128).contains(&options.max_depth) {
         return Err(input_error("max_depth must be between 1 and 128"));
@@ -118,11 +124,12 @@ fn new_parser(source: &str, options: ParseOptions) -> Result<Parser<'_>> {
 
     Ok(Parser {
         source,
-        pos: 0,
+        pos: checkpoint.map_or(0, |(pos, _)| pos),
         options,
+        collect,
         next_index: 0,
         characters: Characters {
-            offset: if unrestricted_characters(source) {
+            offset: if checkpoint.is_some() || unrestricted_characters(source) {
                 source.len()
             } else {
                 0
@@ -138,7 +145,7 @@ fn new_parser(source: &str, options: ParseOptions) -> Result<Parser<'_>> {
         document_end_markers: Vec::new(),
         elements: Budget::new(options.max_nodes),
         deepest_node: 0,
-        line_start: 0,
+        line_start: checkpoint.map_or(0, |(_, line_start)| line_start),
         lf_window: Cell::new(Span::default()),
         line_end_cache: Cell::new(None),
         colon_cache: Cell::new(None),
@@ -239,6 +246,7 @@ struct Parser<'source> {
     source: &'source str,
     pos: usize,
     options: ParseOptions,
+    collect: bool,
     next_index: usize,
     characters: Characters,
     comments: Vec<Comment<'source>>,
@@ -360,13 +368,15 @@ impl<'source> Parser<'source> {
         let start = self.pos;
         self.pos = self.line_end();
 
-        self.comments.push(Comment {
-            span: Span {
-                start,
-                end: self.pos,
-            },
-            text: &self.source[start + 1..self.pos],
-        });
+        if self.collect {
+            self.comments.push(Comment {
+                span: Span {
+                    start,
+                    end: self.pos,
+                },
+                text: &self.source[start + 1..self.pos],
+            });
+        }
         Ok(())
     }
 
@@ -512,19 +522,29 @@ impl<'source> Parser<'source> {
         }
     }
 
-    fn document_prefixes(&mut self) -> Result<()> {
+    // Comments in the gap between documents belong to the preceding root.
+    // Consume the entire gap before handing that document to the caller.
+    fn document_gap(&mut self) -> Result<bool> {
+        let mut ended = false;
         loop {
             self.block_space()?;
+            if self.marker("...") {
+                self.end_marker()?;
+                ended = true;
+                continue;
+            }
             if self.column() != 0 || !self.rest().starts_with('\u{feff}') {
-                return Ok(());
+                return Ok(ended);
             }
 
             self.reserve_element()?;
             self.characters.allow(self.source, self.pos, self.pos + 3);
-            self.byte_order_marks.push(Span {
-                start: self.pos,
-                end: self.pos + 3,
-            });
+            if self.collect {
+                self.byte_order_marks.push(Span {
+                    start: self.pos,
+                    end: self.pos + 3,
+                });
+            }
             self.pos += 3;
             self.line_start = self.pos;
         }
@@ -537,77 +557,71 @@ impl<'source> Parser<'source> {
             end: self.pos + 3,
         };
 
-        self.document_end_markers.push(span);
+        if self.collect {
+            self.document_end_markers.push(span);
+        }
         self.pos += 3;
         self.finish_line()?;
         Ok(span)
     }
 
-    fn document_start(&mut self, mut previous_ended: bool) -> Result<Option<Header<'source>>> {
-        loop {
-            self.document_prefixes()?;
-            if self.byte().is_none() {
-                return Ok(None);
-            }
+    fn document_start(&mut self, previous_ended: bool) -> Result<Option<Header<'source>>> {
+        if self.pos == 0 {
+            self.document_gap()?;
+        }
+        if self.byte().is_none() {
+            return Ok(None);
+        }
 
-            if self.marker("...") {
-                self.end_marker()?;
-                previous_ended = true;
-                continue;
-            }
+        self.latest_anchor = None;
+        clear_document_table(&mut self.earlier_anchors);
+        clear_document_table(&mut self.tags);
 
-            self.latest_anchor = None;
-            clear_document_table(&mut self.earlier_anchors);
-            clear_document_table(&mut self.tags);
+        let start = self.pos;
+        if !previous_ended && self.byte() == Some(b'%') {
+            return Err(self.error("directives require a preceding document end marker"));
+        }
 
-            let start = self.pos;
-            if !previous_ended && self.byte() == Some(b'%') {
-                return Err(self.error("directives require a preceding document end marker"));
-            }
-
-            let directives = self.directives()?;
-            let start_marker = if self.marker("---") {
-                let span = Span {
-                    start: self.pos,
-                    end: self.pos + 3,
-                };
-
-                self.pos += 3;
-                self.spaces();
-                if self.byte() == Some(b'#') {
-                    self.comment()?;
-                }
-
-                if self.newline() {
-                    self.block_space()?;
-                } else if self.indicator(b'-')
-                    || self.indicator(b'?')
-                    || self.simple_colon().is_some()
-                {
-                    return Err(
-                        self.error("block collections cannot start on the document marker line")
-                    );
-                }
-
-                Some(span)
-            } else {
-                if !directives.is_empty() {
-                    return Err(self.error("directives require a document start marker"));
-                }
-
-                if !previous_ended {
-                    return Err(self.error("expected a document start marker"));
-                }
-
-                None
+        let directives = self.directives()?;
+        let start_marker = if self.marker("---") {
+            let span = Span {
+                start: self.pos,
+                end: self.pos + 3,
             };
 
-            return Ok(Some(Header {
-                start,
-                start_marker,
-                directives,
-            }));
-        }
+            self.pos += 3;
+            self.spaces();
+            if self.byte() == Some(b'#') {
+                self.comment()?;
+            }
+
+            if self.newline() {
+                self.block_space()?;
+            } else if self.indicator(b'-') || self.indicator(b'?') || self.simple_colon().is_some()
+            {
+                return Err(
+                    self.error("block collections cannot start on the document marker line")
+                );
+            }
+
+            Some(span)
+        } else {
+            if !directives.is_empty() {
+                return Err(self.error("directives require a document start marker"));
+            }
+
+            if !previous_ended {
+                return Err(self.error("expected a document start marker"));
+            }
+
+            None
+        };
+
+        Ok(Some(Header {
+            start,
+            start_marker,
+            directives,
+        }))
     }
 
     fn root(&mut self, start_marker: Option<Span>) -> Result<Event<'source>> {

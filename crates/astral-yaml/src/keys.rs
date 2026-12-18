@@ -15,49 +15,72 @@ pub(crate) fn check_deferred(
     nodes: &[Node<'_>],
     mappings: &[NodeId],
     options: ParseOptions,
-) -> Result<(), Error> {
+) -> Result<ParseOptions, Error> {
     let mut keys = Keys::<&str>::new(options);
     for id in mappings {
         let entries = nodes[id.index()]
             .kind
             .mapping_entries()
             .expect("only mappings have deferred keys");
-        keys.check_mapping(&nodes, entries)
+        keys.check_mapping(&nodes, entries.iter().map(|entry| entry.key))
             .map_err(|(_, error)| error)?;
     }
-    Ok(())
+    // Node identities are document-local, but the work limit spans the stream.
+    Ok(ParseOptions {
+        max_nodes: keys.limits.visits.remaining(),
+        max_input_bytes: keys.limits.tag_bytes.remaining(),
+        ..options
+    })
 }
 
 /// Return false if a key needs general node comparison. Most mappings have
 /// just a few string keys and need no allocation.
-pub(crate) fn check_immediate(nodes: &[Node<'_>], entries: &[crate::Entry]) -> Result<bool, Error> {
-    if entries.len() < 2 {
+pub(crate) fn check_immediate(
+    nodes: &[Node<'_>],
+    ids: impl ExactSizeIterator<Item = NodeId> + Clone,
+) -> Result<bool, Error> {
+    check_keys(ids.map(|id| {
+        let node = &nodes[id.index()];
+        match &node.kind {
+            NodeKind::Scalar(scalar) => Some((scalar, node.tag(), node.span)),
+            _ => None,
+        }
+    }))
+}
+
+type KeyRef<'a> = (&'a Scalar<'a>, Option<&'a Property<'a>>, Span);
+
+#[inline]
+pub(crate) fn check_keys<'a>(
+    keys: impl ExactSizeIterator<Item = Option<KeyRef<'a>>> + Clone,
+) -> Result<bool, Error> {
+    let len = keys.len();
+    if len < 2 {
         return Ok(true);
     }
 
     let mut small = [""; 16];
     let mut large = None;
 
-    for (index, entry) in entries.iter().enumerate() {
-        let node = &nodes[entry.key.index()];
-        let NodeKind::Scalar(scalar) = &node.kind else {
+    for (index, key) in keys.clone().enumerate() {
+        let Some((scalar, tag, span)) = key else {
             return Ok(false);
         };
-        if scalar.resolved_type != ScalarType::String || node.tag().is_some() {
+        if scalar.resolved_type != ScalarType::String || tag.is_some() {
             drop(large);
-            return check_scalars(nodes, entries);
+            return check_scalars(keys);
         }
 
         let text = scalar.value.as_ref();
-        let duplicate = if entries.len() <= small.len() {
+        let duplicate = if len <= small.len() {
             small[index] = text;
             small[..index].contains(&text)
         } else {
-            let seen = large.get_or_insert_with(|| HashSet::with_capacity(entries.len()));
+            let seen = large.get_or_insert_with(|| HashSet::with_capacity(len));
             !seen.insert(text)
         };
         if duplicate {
-            return Err(Error::new(DUPLICATE, node.span));
+            return Err(Error::new(DUPLICATE, span));
         }
     }
     Ok(true)
@@ -65,19 +88,17 @@ pub(crate) fn check_immediate(nodes: &[Node<'_>], entries: &[crate::Entry]) -> R
 
 // Scalar keys need no traversal or document-wide identity table.
 #[cold]
-fn check_scalars(nodes: &[Node<'_>], entries: &[crate::Entry]) -> Result<bool, Error> {
-    let mut seen = HashSet::with_capacity(entries.len());
-    for entry in entries {
-        let node = &nodes[entry.key.index()];
-        let NodeKind::Scalar(scalar) = &node.kind else {
+fn check_scalars<'a>(
+    keys: impl ExactSizeIterator<Item = Option<KeyRef<'a>>>,
+) -> Result<bool, Error> {
+    let mut seen = HashSet::with_capacity(keys.len());
+    for key in keys {
+        let Some((scalar, tag, span)) = key else {
             return Ok(false);
         };
-        let key = ScalarKey {
-            scalar,
-            tag: node.tag(),
-        };
+        let key = ScalarKey { scalar, tag };
         if !seen.insert(key) {
-            return Err(Error::new(DUPLICATE, node.span));
+            return Err(Error::new(DUPLICATE, span));
         }
     }
     Ok(true)
@@ -206,7 +227,7 @@ pub fn check_draft<'a, E: Entry + 'a, I: Input<'a, E>>(
         check_nested: true,
         ..Keys::new(ParseOptions::default())
     };
-    keys.check_mapping(input, entries)
+    keys.check_mapping(input, entries.iter().map(|entry| entry.ids().0))
 }
 
 // Keys that need parsing get separate syntax trees. Intern their text so the
@@ -361,14 +382,13 @@ impl<T: Eq + Hash> Keys<T> {
     fn check_mapping<'a, E: Entry + 'a, I: Input<'a, E>>(
         &mut self,
         input: &I,
-        entries: &[E],
+        ids: impl ExactSizeIterator<Item = NodeId>,
     ) -> Result<(), (usize, I::Error)>
     where
         T: From<&'a str>,
     {
-        let mut seen = HashSet::with_capacity(entries.len());
-        for (index, entry) in entries.iter().enumerate() {
-            let (id, _) = entry.ids();
+        let mut seen = HashSet::with_capacity(ids.len());
+        for (index, id) in ids.enumerate() {
             let identity = self.identity(input, id).map_err(|error| (index, error))?;
             if !seen.insert(identity) {
                 return Err((index, input.error(id, Failure::Duplicate)));

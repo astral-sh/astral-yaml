@@ -596,13 +596,16 @@ mod protocol {
 
                 fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                     assert_eq!(seq.size_hint(), Some(3));
-                    let start: usize = seq.next_element::<usize>()?.unwrap();
+                    // A failed value read still advances past the payload.
+                    let value = seq.next_element::<usize>();
                     assert_eq!(seq.size_hint(), Some(2));
-                    let end: usize = seq.next_element::<usize>()?.unwrap();
+                    let start = seq.next_element::<usize>()?.unwrap();
                     assert_eq!(seq.size_hint(), Some(1));
 
-                    if end - start > 1 {
-                        let _: usize = seq.next_element::<usize>()?.unwrap();
+                    if !matches!(value, Ok(Some(1))) {
+                        let end = seq.next_element::<usize>()?.unwrap();
+                        value?;
+                        assert_eq!(end - start, 2);
                         assert_eq!(seq.size_hint(), Some(0));
                         assert!(seq.next_element::<usize>()?.is_none());
                         assert!(seq.next_element::<usize>()?.is_none());
@@ -620,7 +623,7 @@ mod protocol {
     fn spanned_visitors_must_consume_the_value() {
         astral_yaml_serde::from_str::<SpanProtocol>("42 # comment").unwrap();
 
-        let snapshots = ["1", "bad"].map(|source| {
+        let snapshots = ["1", "bad", "[42]"].map(|source| {
             let error = astral_yaml_serde::from_str::<SpanProtocol>(source).unwrap_err();
             super::diagnostic_snapshot(source, error)
         });
@@ -632,6 +635,10 @@ mod protocol {
           |
         1 | bad
           | ^^^ $: expected an integer
+
+          |
+        1 | [42]
+          | ^^^^ $: expected a scalar
         ");
 
         let error = SpanProtocol::deserialize(
@@ -683,7 +690,7 @@ mod protocol {
         use Wire::{Number as N, Sequence as S, Text};
         use astral_yaml_serde::Spanned;
 
-        let value = Spanned::<usize>::deserialize(S(vec![N(0), N(2), N(42)])).unwrap();
+        let value = Spanned::<usize>::deserialize(S(vec![N(42), N(0), N(2)])).unwrap();
         assert_eq!(value.value, 42);
         assert_eq!(value.span, astral_yaml::Span::new(0, 2).unwrap());
 
@@ -693,8 +700,8 @@ mod protocol {
             (vec![], "invalid length 0"),
             (vec![N(0)], "invalid length 1"),
             (vec![N(0), N(1)], "invalid length 2"),
-            (vec![N(0), N(1), N(42), N(99)], "invalid length 4"),
-            (vec![N(2), N(1), N(42)], "span starts after its end"),
+            (vec![N(42), N(0), N(1), N(99)], "invalid length 4"),
+            (vec![N(42), N(2), N(1)], "span starts after its end"),
         ] {
             let error = Spanned::<usize>::deserialize(S(values)).unwrap_err();
             assert!(error.to_string().contains(expected), "{error}");

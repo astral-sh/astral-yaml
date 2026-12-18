@@ -315,11 +315,7 @@ impl<'de> Deserialize<'de> for ProtocolMap {
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                if map.size_hint() == Some(0) {
-                    map.next_value::<u8>()?;
-                }
-
-                while let Some(key) = map.next_key::<String>()? {
+                if let Some(key) = map.next_key::<String>()? {
                     if key == "partial" {
                         return Ok(ProtocolMap);
                     }
@@ -327,10 +323,9 @@ impl<'de> Deserialize<'de> for ProtocolMap {
                     if key == "key" {
                         map.next_key::<String>()?;
                     }
-
-                    map.next_value::<u8>()?;
                 }
 
+                map.next_value::<u8>()?;
                 Ok(ProtocolMap)
             }
         }
@@ -421,14 +416,42 @@ impl<'de> Deserialize<'de> for ProtocolSeq {
 #[test]
 fn sequence_visitors_must_consume_all_elements() {
     from_str::<ProtocolSeq>("[1, 2, 3]").unwrap();
+    let source = "[255, 0]";
+    let error = from_str::<ProtocolSeq>(source).unwrap_err();
+    assert_eq!(error.message, "sequence was not fully consumed");
+    let parsed = astral_yaml::parse(source).unwrap();
     assert_eq!(
-        from_str::<ProtocolSeq>("[255, 0]").unwrap_err().message,
-        "sequence was not fully consumed"
+        astral_yaml_serde::from_stream::<ProtocolSeq>(&parsed).unwrap_err(),
+        error
     );
     assert_eq!(
         from_str::<ProtocolSeq>("{}").unwrap_err().message,
         "expected a sequence"
     );
+}
+
+#[test]
+fn unread_nodes_are_validated_without_repeating_deserialize() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    #[derive(Debug)]
+    struct Skip;
+
+    impl<'de> Deserialize<'de> for Skip {
+        fn deserialize<D: de::Deserializer<'de>>(_: D) -> Result<Self, D::Error> {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            Ok(Self)
+        }
+    }
+
+    let source = "--- [{nested: [1, 2]}, 42]\n--- [{a: 1, a: 2}, 7]";
+    let mut docs = astral_yaml_serde::documents::<(Skip, u8)>(source);
+    assert!(matches!(docs.next(), Some(Ok((Skip, 42)))));
+    assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+    assert_eq!(docs.next().unwrap().unwrap_err().kind, ErrorKind::Syntax);
+    assert_eq!(CALLS.load(Ordering::Relaxed), 2);
 }
 
 struct BadSerializer(u8);

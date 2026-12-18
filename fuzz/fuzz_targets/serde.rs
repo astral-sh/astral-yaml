@@ -1,7 +1,7 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
-use astral_yaml_serde::{Tagged, Value, from_str, to_string};
+use astral_yaml_serde::{Tagged, Value, from_str, from_stream, to_string};
 use libfuzzer_sys::fuzz_target;
 use serde::{Deserialize, Serialize};
 
@@ -29,7 +29,13 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(from_str::<String>(&quoted).unwrap(), source);
     }
 
-    match from_str::<Value>(source) {
+    let direct = from_str::<Value>(source);
+    let parsed = astral_yaml::parse(source)
+        .map_err(astral_yaml_serde::Error::from)
+        .and_then(|stream| from_stream::<Value>(&stream));
+    assert_eq!(direct, parsed);
+
+    match direct {
         Ok(value) => {
             if let Ok(encoded) = to_string(&value)
                 && let Some(decoded) = roundtrip::read::<Value>(&encoded)

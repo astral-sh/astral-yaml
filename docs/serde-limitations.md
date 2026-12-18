@@ -1,5 +1,29 @@
 # Serde limitations
 
+## Streaming deserialization
+
+`from_str` starts deserializing as the parser reads the input. A custom
+`Deserialize` implementation can run before the parser finds a duplicate
+key or another syntax error later in the stream. `from_str` still reports
+the syntax error, even if deserialization failed first. To validate the
+entire input before running any visitors, use `astral_yaml::parse` followed
+by `astral_yaml_serde::from_stream`.
+
+`documents` reads one document at a time and stops at the first error.
+An earlier document can succeed even if a later document is invalid.
+The iterator checks only the documents you request.
+
+The parser emits scalars, aliases, and collection boundaries in source
+order. It keeps the keys of open mappings for duplicate detection. Serde
+can borrow scalar text from the input. A collection's length can be
+unknown when its visitor starts, so visitors must handle a missing size hint.
+
+Following an alias, comparing complex mapping keys, or requesting
+`Commented<T>` can require random access. In those cases the parser
+reads the current document again to build a syntax tree. The tree is
+shared across these requests and released at the end of the document.
+The second pass never calls the user's `Deserialize` implementation.
+
 ## Enums and flattened fields
 
 Suppose your configuration accepts a single `Device`. You add an untagged
@@ -108,7 +132,7 @@ accepts `256`, but deserializing it as a `u8` fails with `ErrorKind::Serde`.
 ## Duplicate mapping keys
 
 The parser reports [duplicate keys](conformance.md#duplicate-mapping-keys)
-as `ErrorKind::Syntax` before deserialization.
+as `ErrorKind::Syntax`, including in ignored fields.
 
 The following mapping passes the parser's check because one key is an
 integer and the other is a string.
