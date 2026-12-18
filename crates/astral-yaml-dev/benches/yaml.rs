@@ -1,9 +1,15 @@
 use std::collections::BTreeMap;
 
 use astral_yaml_dev::benchmarks::{FIXTURES, documents};
-use astral_yaml_serde::{Spanned, Value, from_str, to_string};
+use astral_yaml_serde::{Spanned, Value, from_stream, to_string};
 
 type Fields = Spanned<BTreeMap<String, Spanned<Value>>>;
+
+// Read the emitted YAML through the syntax tree to check the round trip.
+fn parsed_value(source: &str) -> Value {
+    let stream = astral_yaml::parse(source).unwrap();
+    from_stream(&stream).unwrap()
+}
 
 fn main() {
     for &(_, source) in FIXTURES {
@@ -16,14 +22,8 @@ fn main() {
         for ((value, spanned), fields) in values.iter().zip(&spanned).zip(&fields) {
             assert_eq!(value, &spanned.value);
             assert_eq!(spanned.span, fields.span);
-            assert_eq!(
-                *value,
-                from_str::<Value>(&to_string(fields).unwrap()).unwrap()
-            );
-            assert_eq!(
-                *value,
-                from_str::<Value>(&to_string(value).unwrap()).unwrap()
-            );
+            assert_eq!(*value, parsed_value(&to_string(fields).unwrap()));
+            assert_eq!(*value, parsed_value(&to_string(value).unwrap()));
         }
     }
 

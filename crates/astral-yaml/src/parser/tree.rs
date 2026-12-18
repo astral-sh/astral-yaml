@@ -2,9 +2,12 @@
 
 use super::events::{CollectionStart, Event, EventKind, Events};
 use super::{Header, ParseOptions, Result};
+use crate::comments::{AttachedComment, CommentIndex};
 use crate::{
-    Collection, CollectionStyle, Document, Entry, Node, NodeId, NodeKind, Span, Stream, keys,
+    Budget, Collection, CollectionStyle, Document, Entry, Node, NodeId, NodeKind, Span, Stream,
+    keys,
 };
+use std::cell::OnceCell;
 
 const MAX_INITIAL_NODES: usize = 512 + 1;
 
@@ -35,6 +38,55 @@ pub(super) fn parse(source: &str, options: ParseOptions) -> Result<Stream<'_>> {
         keys::check_deferred(&tree.nodes, &tree.deferred, options)?;
     }
     Ok(tree.finish(documents))
+}
+
+/// A document indexed by event number. This is only needed for operations
+/// that revisit nodes, such as following aliases or assigning comments.
+#[derive(Debug)]
+pub struct BufferedDocument<'source> {
+    stream: Stream<'source>,
+    deferred: Vec<NodeId>,
+    start: usize,
+    comments: OnceCell<Result<CommentIndex<'source>>>,
+}
+
+impl<'source> BufferedDocument<'source> {
+    /// Return the node at the given document-relative index.
+    #[must_use]
+    pub fn node(&self, id: NodeId) -> Option<&Node<'source>> {
+        self.stream.node(id)
+    }
+
+    /// Return the comments attached to a node and its descendants.
+    ///
+    /// # Errors
+    /// Returns an error if indexing the comments exhausts the work budget.
+    pub fn comments(&self, id: NodeId, budget: &Budget) -> Result<&[AttachedComment<'source>]> {
+        let index = self
+            .comments
+            .get_or_init(|| CommentIndex::for_document(&self.stream, 0, self.start, budget))
+            .as_ref()
+            .map_err(|&error| error)?;
+        Ok(index.subtree(id))
+    }
+
+    pub(super) fn check_keys(&self, limits: ParseOptions) -> Result<ParseOptions> {
+        keys::check_deferred(self.stream.nodes(), &self.deferred, limits)
+    }
+}
+
+pub(super) fn buffer(events: Events<'_>) -> Result<BufferedDocument<'_>> {
+    let first = events.parser.pos == 0;
+    let mut tree = Builder::new(events, 0);
+    let (header, root) = tree.events.start_document()?.expect("active document");
+    let document = tree.document(header, root)?;
+    let deferred = std::mem::take(&mut tree.deferred);
+    Ok(BufferedDocument {
+        start: if first { 0 } else { document.span.start },
+        comments: OnceCell::new(),
+        stream: tree.finish(vec![document]),
+        deferred,
+    })
 }
 
 struct Builder<'source> {
@@ -141,7 +193,7 @@ impl<'source> Builder<'source> {
         node.kind = kind;
 
         if let Some(entries) = self.nodes[id.0].kind.mapping_entries()
-            && !keys::check_immediate(&self.nodes, entries)?
+            && !keys::check_immediate(&self.nodes, entries.iter().map(|entry| entry.key))?
         {
             self.deferred.push(id);
         }

@@ -6,7 +6,8 @@ use test_case::test_case;
 
 use astral_yaml_dev::span_snapshot;
 use astral_yaml_serde::{
-    AttachedComment, CommentPlacement, Commented, from_document, from_str, to_string,
+    AttachedComment, CommentPlacement, Commented, Spanned, documents, from_document, from_str,
+    to_string,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -338,6 +339,17 @@ alias: *items # use
     assert_borrowed(&value, source);
 }
 
+// https://yaml.org/spec/1.2.2/#71-alias-nodes
+#[test]
+fn streamed_aliases_retain_comment_ownership_in_later_documents() {
+    type Items<'a> = Vec<Commented<'a, Vec<Commented<'a, &'a str>>>>;
+
+    let source = "--- [[first]]\n---\n- [discarded]\n- &xs [one, two # note\n  ]\n- *xs # alias\n";
+    let stream = astral_yaml::parse(source).unwrap();
+    let second: Items<'_> = from_document(&stream, 1).unwrap();
+    assert_eq!(documents(source).nth(1), Some(Ok(second)));
+}
+
 #[test]
 fn properties_and_block_scalar_headers_belong_to_their_node() {
     let source = r"value: &value # anchor
@@ -457,6 +469,28 @@ fn document_markers_and_gaps_stay_with_the_correct_root() {
     assert_eq!(stream.comments()[0].text, " only a comment");
 }
 
+// https://yaml.org/spec/1.2.2/#92-streams
+#[test]
+fn document_metadata_does_not_require_a_valid_suffix() {
+    let source = "--- first # note\n...\n... # gap\n  ... # scalar\n--- [broken";
+    let mut docs = documents::<Commented<'_, Spanned<&str>>>(source);
+    let first = docs.next().unwrap().unwrap();
+    let text = first.span.slice(source).unwrap();
+    assert_eq!(text, "first");
+    assert_eq!(comments(&first), [(" note", Inline), (" gap", Inline)]);
+
+    // Only an unindented ellipsis is a document marker.
+    // https://yaml.org/spec/1.2.2/#912-document-markers
+    let second = docs.next().unwrap().unwrap();
+    assert_eq!(second.value.value, "...");
+    assert_eq!(comments(&second), [(" scalar", Inline)]);
+
+    let error = docs.next().unwrap().unwrap_err();
+    assert_eq!(error, astral_yaml::parse(source).unwrap_err().into());
+    assert!(docs.next().is_none());
+    assert!(std::ptr::eq(first.value.value, text));
+}
+
 // https://yaml.org/spec/1.2.2/#52-character-encodings
 #[test_case("utf16")]
 #[test_case("utf32")]
@@ -565,8 +599,6 @@ fn aggregation_does_not_expand_cyclic_aliases() {
 
 #[test]
 fn spans_and_comments_compose_in_either_order() {
-    use astral_yaml_serde::Spanned;
-
     let source = "# before\n42 # after";
     let first: Spanned<Commented<'_, u8>> = from_str(source).unwrap();
     let second: Commented<'_, Spanned<u8>> = from_str(source).unwrap();

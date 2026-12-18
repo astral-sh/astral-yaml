@@ -28,8 +28,8 @@ pub use astral_yaml::{
 pub use commented::Commented;
 pub use comments::{AttachedComment, CommentPlacement};
 pub use de::{
-    from_document, from_document_with_work_budget, from_str, from_str_with_options, from_stream,
-    from_stream_with_work_budget,
+    documents, documents_with_options, from_document, from_document_with_work_budget, from_str,
+    from_str_with_options, from_stream, from_stream_with_work_budget,
 };
 #[cfg(feature = "editable")]
 pub use editable::{Editable, EditableYaml};

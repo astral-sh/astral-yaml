@@ -5,8 +5,8 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
 
-// The private newtype protocol requests (start, end, value) from the
-// deserializer. Offsets come from the parser, not YAML fields.
+// The private newtype protocol requests (value, start, end) so the parser
+// can finish reading a collection before reporting its end offset.
 pub(crate) const NAME: &str = "$astral_yaml::Spanned";
 
 /// A deserialized value and its source [`Span`].
@@ -100,7 +100,7 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for SpannedVisitor<T> {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        let (start, end, value) =
+        let (value, start, end) =
             Deserialize::deserialize(de::value::SeqAccessDeserializer::new(&mut seq))?;
         let span =
             Span::new(start, end).ok_or_else(|| de::Error::custom("span starts after its end"))?;

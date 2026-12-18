@@ -1,7 +1,7 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
-use astral_yaml_serde::{Commented, Spanned, from_stream, to_string};
+use astral_yaml_serde::{Commented, Spanned, from_str, from_stream, to_string};
 use libfuzzer_sys::fuzz_target;
 use serde::de::{self, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -84,11 +84,17 @@ impl<'de> Deserialize<'de> for Bytes {
     }
 }
 
-// Expand each type twice so borrowed wrappers can use independent input lifetimes.
+// Expand each type separately so borrowed wrappers can use independent input lifetimes.
 macro_rules! check {
-    ($ty:ty, $source:expr, $stream:expr) => {
-        match from_stream::<Spanned<Commented<'_, $ty>>>($stream) {
+    ($ty:ty, $source:expr, $stream:expr) => {{
+        let direct = from_str::<Spanned<Commented<'_, $ty>>>($source);
+        let parsed = from_stream::<Spanned<Commented<'_, $ty>>>($stream);
+        assert_eq!(direct.as_ref().err(), parsed.as_ref().err());
+        match direct {
             Ok(value) => {
+                let expected = parsed.unwrap();
+                assert_eq!(value.span, expected.span);
+                assert_eq!(value.comments, expected.comments);
                 let root = $stream.node($stream.documents()[0].root).unwrap();
                 assert_eq!(value.span, root.span);
                 assert!(value.span.slice($source).is_some());
@@ -112,7 +118,9 @@ macro_rules! check {
                     ));
                 }
 
-                if let Ok(encoded) = to_string(&value)
+                let encoded = to_string(&value);
+                assert_eq!(encoded, to_string(&expected));
+                if let Ok(encoded) = encoded
                     && let Some(decoded) = roundtrip::read::<Spanned<Commented<'_, $ty>>>(&encoded)
                 {
                     assert!(decoded.comments.is_empty());
@@ -129,7 +137,7 @@ macro_rules! check {
                 "{error:?}"
             ),
         }
-    };
+    }};
 }
 
 fuzz_target!(|data: &[u8]| {

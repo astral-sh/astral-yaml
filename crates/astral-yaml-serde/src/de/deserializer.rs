@@ -10,6 +10,11 @@ use serde::de::{
     self, Deserialize, DeserializeSeed, EnumAccess, IntoDeserializer, MapAccess, SeqAccess,
     VariantAccess, Visitor,
 };
+use std::borrow::Cow;
+
+mod streaming;
+
+pub use streaming::{documents, documents_with_options};
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -36,6 +41,10 @@ const DEFAULT_WORK_LIMIT: usize = 1_000_000;
 ///
 /// The [parser](astral_yaml::parse) checks numeric limits even for fields
 /// that `T` ignores or deserializes as strings.
+///
+/// Deserialization starts before parsing finishes. A syntax error anywhere
+/// in the stream takes precedence over a deserialization error. To validate
+/// all input before invoking `T`, call [`astral_yaml::parse`] and [`from_stream`].
 ///
 /// # Errors
 /// Returns an error if `source` is invalid YAML, contains more than one
@@ -69,8 +78,7 @@ pub fn from_str_with_options<'de, T: Deserialize<'de>>(
     source: &'de str,
     options: ParseOptions,
 ) -> Result<T> {
-    let stream = astral_yaml::parse_with_options(source, options)?;
-    from_stream_with_work_budget(&stream, &Budget::new(options.max_nodes))
+    streaming::single(source, options).map_err(|error| error.with_source(source))
 }
 
 /// Deserialize a single value from a parsed stream.
@@ -131,7 +139,7 @@ pub fn from_document_with_work_budget<'de, T: Deserialize<'de>>(
         Error::at("document index out of bounds", stream.span()).with_source(stream.source())
     })?;
 
-    Context::new(Parsed::new(stream, index), budget)
+    Context::new(Parsed::new(stream, index), budget, &scalar_budget())
         .deserialize(doc.root)
         .map_err(|error| error.with_source(stream.source()))
 }
@@ -154,9 +162,10 @@ pub(crate) fn read_edit<T: de::DeserializeOwned>(
     buffered: Option<&BufferedVariants>,
 ) -> Result<T> {
     let budget = Budget::new(DEFAULT_WORK_LIMIT);
+    let scalar_budget = scalar_budget();
     let context = Context {
         buffered,
-        ..Context::new(Parsed::new(stream, 0), &budget)
+        ..Context::new(Parsed::new(stream, 0), &budget, &scalar_budget)
     };
     context
         .deserialize(stream.documents()[0].root)
@@ -166,8 +175,14 @@ pub(crate) fn read_edit<T: de::DeserializeOwned>(
 #[cfg(feature = "editable")]
 impl<'de> crate::syntax::ValueRef<'de> {
     pub(crate) fn deserialize<T: Deserialize<'de>>(self) -> Result<T> {
-        Context::new(self, &Budget::new(DEFAULT_WORK_LIMIT)).deserialize(self.root())
+        Context::new(self, &Budget::new(DEFAULT_WORK_LIMIT), &scalar_budget())
+            .deserialize(self.root())
     }
+}
+
+// Shared by expanded scalar text, enum names, and tags used as mapping keys.
+fn scalar_budget() -> Budget {
+    Budget::new(64 * 1024 * 1024)
 }
 
 struct Context<'budget, I> {
@@ -175,16 +190,15 @@ struct Context<'budget, I> {
     buffered: Option<&'budget BufferedVariants>,
     input: I,
     budget: &'budget Budget,
-    // Shared by expanded scalar text, enum names, and tags used as mapping keys.
-    scalar_budget: Budget,
+    scalar_budget: &'budget Budget,
 }
 
 impl<'budget, I> Context<'budget, I> {
-    fn new(input: I, budget: &'budget Budget) -> Self {
+    fn new(input: I, budget: &'budget Budget, scalar_budget: &'budget Budget) -> Self {
         Self {
             input,
             budget,
-            scalar_budget: Budget::new(64 * 1024 * 1024),
+            scalar_budget,
             #[cfg(feature = "editable")]
             buffered: None,
         }
@@ -194,23 +208,24 @@ impl<'budget, I> Context<'budget, I> {
     where
         I: Input<'de>,
     {
-        let de = self.deserializer(id);
-        T::deserialize(de).map_err(|error| {
-            let mut error = de.locate(error);
-            error.path.get_or_insert_with(|| "$".to_owned());
-            error
-        })
+        let de = self.deserializer(id, 0);
+        T::deserialize(de).map_err(|error| root_error(de.locate(error)))
     }
 
-    fn deserializer(&self, id: NodeId) -> Deserializer<&Self> {
+    fn deserializer(&self, id: NodeId, depth: usize) -> Deserializer<&Self> {
         Deserializer {
             context: self,
             id,
-            depth: 0,
+            depth,
             tag_state: TagState::Unconsumed,
             yaml_tag: false,
         }
     }
+}
+
+fn root_error(mut error: Error) -> Error {
+    error.path.get_or_insert_with(|| "$".to_owned());
+    error
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -264,13 +279,7 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
     }
 
     fn child(self, id: NodeId) -> Self {
-        Self {
-            id,
-            depth: self.depth + 1,
-            tag_state: TagState::Unconsumed,
-            yaml_tag: false,
-            ..self
-        }
+        self.context.deserializer(id, self.depth + 1)
     }
 
     fn locate(self, error: Error) -> Error {
@@ -282,27 +291,6 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
 
     fn deserialize_seed<T: DeserializeSeed<'de>>(self, seed: T) -> Result<T::Value> {
         seed.deserialize(self).map_err(|error| self.locate(error))
-    }
-
-    fn metadata<V: Visitor<'de>>(self, visitor: V, metadata: Metadata) -> Result<V::Value> {
-        let span = metadata.span();
-        let mut access = MetadataAccess {
-            de: Self {
-                depth: self.depth + 1,
-                ..self
-            },
-            metadata,
-            index: 0,
-        };
-
-        let value = visitor
-            .visit_seq(&mut access)
-            .map_err(|error| error.located(span))?;
-        if access.index != metadata.len() {
-            return Err(Error::at("metadata value was not fully consumed", span));
-        }
-
-        Ok(value)
     }
 
     fn tagged<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
@@ -339,26 +327,14 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
 
         // Serde's untagged-enum buffer accepts maps but rejects enum input.
         // Keep this conversion confined to the explicitly opted-in node.
-        let mut map = TagMapping {
-            variant,
-            payload: Self {
-                tag_state: TagState::BufferedVariant,
-                yaml_tag: false,
-                ..self
-            },
-            state: TagMappingState::Key,
+        let payload = Self {
+            tag_state: TagState::BufferedVariant,
+            yaml_tag: false,
+            ..self
         };
-        let value = visitor
-            .visit_map(&mut map)
-            .map_err(|error: Error| error.located(node.span()))?;
-        if map.state != TagMappingState::End {
-            return Err(Error::at(
-                "tagged mapping was not fully consumed",
-                node.span(),
-            ));
-        }
-
-        Ok(value)
+        TagMapping::new(variant, payload, self.context.scalar_budget)
+            .visit(visitor)
+            .map_err(|error| error.located(node.span()))
     }
 
     fn comments<T: DeserializeSeed<'de>>(self, seed: T) -> Result<T::Value> {
@@ -425,18 +401,6 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
             .and_then(yaml_tag::local_name)
     }
 
-    fn variant_name(self, name: &'input str) -> Result<de::value::StrDeserializer<'input, Error>> {
-        self.context
-            .scalar_budget
-            .try_charge(name.len())
-            .ok_or_else(|| {
-                let span = self.context.input.node(self.id).ok().and_then(Node::span);
-                Error::at("expanded scalar byte limit exceeded", span)
-            })?;
-
-        Ok(de::value::StrDeserializer::new(name))
-    }
-
     #[inline]
     fn scalar_value(self, node: I::Node<'input>) -> Result<(ScalarOf<'input, 'de, I>, ScalarType)> {
         let NodeKind::Scalar(s) = node.kind() else {
@@ -454,8 +418,17 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         Ok((s, kind))
     }
 
+    #[inline]
     fn text<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
-        let (scalar, _) = self.scalar(ScalarType::String)?;
+        let node = self.node()?;
+        // Untagged scalars can always be read as text, regardless of their
+        // implicit type. Only an explicit tag can constrain the destination.
+        if node.tag().is_none()
+            && let NodeKind::Scalar(scalar) = node.kind()
+        {
+            return Self::visit_text(scalar, visitor);
+        }
+        let (scalar, _) = self.scalar_node(node, ScalarType::String)?;
         Self::visit_text(scalar, visitor)
     }
 
@@ -537,6 +510,13 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         visit_number: impl FnOnce(ScalarOf<'input, 'de, I>, ScalarType, V) -> Result<V::Value>,
     ) -> Result<V::Value> {
         let node = self.raw_node()?;
+
+        if node.tag().is_none()
+            && let NodeKind::Scalar(scalar) = node.kind()
+            && scalar.resolved_type() == ScalarType::String
+        {
+            return Self::visit_text(scalar, visitor);
+        }
 
         if CAPTURE_TAGS
             && self.tag_state == TagState::Unconsumed
@@ -746,17 +726,16 @@ impl<'input, 'de: 'input, I: Input<'de>> de::Deserializer<'de>
         name: &'static str,
         visitor: V,
     ) -> Result<V::Value> {
-        if name == spanned::NAME {
-            let span = self
-                .raw_node()?
-                .span()
-                .ok_or_else(|| Error::new("new node has no source span until the edit commits"))?;
-            return self.metadata(visitor, Metadata::Span(span));
-        }
-
-        if name == commented::NAME {
+        if name == spanned::NAME || name == commented::NAME {
             let span = self.raw_node()?.span();
-            return self.metadata(visitor, Metadata::Comments(span));
+            let metadata = Metadata::new(name, span)?;
+            let payload = Self {
+                depth: self.depth + 1,
+                ..self
+            };
+            return metadata
+                .visit(payload, visitor)
+                .map_err(|error| error.located(span));
         }
 
         if name == tagged::NAME {
@@ -863,8 +842,8 @@ impl<'input, 'de: 'input, I: Input<'de>> de::Deserializer<'de>
     }
 }
 
-struct MetadataAccess<'input, I> {
-    de: Deserializer<&'input Context<'input, I>>,
+struct MetadataAccess<D> {
+    de: D,
     metadata: Metadata,
     index: usize,
 }
@@ -872,34 +851,81 @@ struct MetadataAccess<'input, I> {
 #[derive(Clone, Copy)]
 enum Metadata {
     Span(Span),
-    Comments(Option<Span>),
+    Comments,
 }
 
 impl Metadata {
-    fn span(self) -> Option<Span> {
-        match self {
-            Self::Span(span) => Some(span),
-            Self::Comments(span) => span,
+    fn new(name: &str, span: Option<Span>) -> Result<Self> {
+        if name == spanned::NAME {
+            Ok(Self::Span(span.ok_or_else(|| {
+                Error::new("new node has no source span until the edit commits")
+            })?))
+        } else {
+            Ok(Self::Comments)
         }
     }
 
     fn len(self) -> usize {
         match self {
             Self::Span(_) => 3,
-            Self::Comments(_) => 2,
+            Self::Comments => 2,
         }
+    }
+
+    fn visit<'de, V: Visitor<'de>>(
+        self,
+        de: impl MetadataSource<'de>,
+        visitor: V,
+    ) -> Result<V::Value> {
+        let mut access = MetadataAccess {
+            de,
+            metadata: self,
+            index: 0,
+        };
+        let value = visitor.visit_seq(&mut access)?;
+        if access.index != self.len() {
+            return Err(Error::new("metadata value was not fully consumed"));
+        }
+        Ok(value)
     }
 }
 
-impl<'input, 'de: 'input, I: Input<'de>> SeqAccess<'de> for &mut MetadataAccess<'input, I> {
+// The parser can determine a collection's end only after reading its value.
+trait MetadataSource<'de> {
+    fn value<S: DeserializeSeed<'de>>(&mut self, seed: S) -> Result<S::Value>;
+    fn comments<S: DeserializeSeed<'de>>(&self, seed: S) -> Result<S::Value>;
+    fn end(&self, span: Span) -> usize {
+        span.end()
+    }
+}
+
+impl<'input, 'de: 'input, I: Input<'de>> MetadataSource<'de>
+    for Deserializer<&'input Context<'input, I>>
+{
+    fn value<S: DeserializeSeed<'de>>(&mut self, seed: S) -> Result<S::Value> {
+        seed.deserialize(*self)
+    }
+
+    fn comments<S: DeserializeSeed<'de>>(&self, seed: S) -> Result<S::Value> {
+        (*self).comments(seed)
+    }
+}
+
+impl<'de, D: MetadataSource<'de>> SeqAccess<'de> for &mut MetadataAccess<D> {
     type Error = Error;
 
     fn next_element_seed<T: DeserializeSeed<'de>>(&mut self, seed: T) -> Result<Option<T::Value>> {
+        // A visitor can catch a type error. The payload has still been
+        // consumed and a streaming collection cannot be read a second time.
+        if self.index == 0 {
+            self.index += 1;
+            return self.de.value(seed).map(Some);
+        }
+
         let value = match (self.metadata, self.index) {
-            (Metadata::Span(span), 0) => seed.deserialize(span.start().into_deserializer()),
-            (Metadata::Span(span), 1) => seed.deserialize(span.end().into_deserializer()),
-            (Metadata::Span(_), 2) | (Metadata::Comments(_), 0) => seed.deserialize(self.de),
-            (Metadata::Comments(_), 1) => self.de.comments(seed),
+            (Metadata::Span(span), 1) => seed.deserialize(span.start().into_deserializer()),
+            (Metadata::Span(span), 2) => seed.deserialize(self.de.end(span).into_deserializer()),
+            (Metadata::Comments, 1) => self.de.comments(seed),
             _ => return Ok(None),
         }?;
 
@@ -1004,54 +1030,92 @@ impl<'input, 'de: 'input, I: Input<'de>> super::mapping::DeserializeEntry<'de, &
                 && node.tag().is_none_or(is_core_tag)
                 && scalar.resolved_type() == ScalarType::String
             {
-                error.in_path(format_args!("[{:?}]", scalar.value()))
+                MappingKey::Name(Cow::Borrowed(scalar.value())).locate(error)
             } else {
-                error.in_path(format_args!(".value_at({index})"))
+                MappingKey::Index(index).locate(error)
             }
         })
     }
 }
 
-struct TagMapping<'input, I> {
-    variant: &'input str,
-    payload: Deserializer<&'input Context<'input, I>>,
-    state: TagMappingState,
+/// Keep only the part of a key needed to locate errors in its value.
+enum MappingKey<'de> {
+    Name(Cow<'de, str>),
+    Index(usize),
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum TagMappingState {
-    Key,
-    Value,
-    End,
+impl MappingKey<'_> {
+    fn locate(self, error: Error) -> Error {
+        match self {
+            Self::Name(name) => error.in_path(format_args!("[{name:?}]")),
+            Self::Index(index) => error.in_path(format_args!(".value_at({index})")),
+        }
+    }
 }
 
-impl<'input, 'de: 'input, I: Input<'de>> MapAccess<'de> for TagMapping<'input, I> {
+fn variant_name<'a>(
+    name: &'a str,
+    budget: &Budget,
+) -> Result<de::value::StrDeserializer<'a, Error>> {
+    budget
+        .try_charge(name.len())
+        .ok_or_else(|| Error::new("expanded scalar byte limit exceeded"))?;
+    Ok(de::value::StrDeserializer::new(name))
+}
+
+/// Present a YAML tag and its payload as a single-entry mapping.
+struct TagMapping<'a, D> {
+    variant: Option<&'a str>,
+    payload: Option<D>,
+    budget: &'a Budget,
+}
+
+impl<'a, D> TagMapping<'a, D> {
+    fn new(variant: &'a str, payload: D, budget: &'a Budget) -> Self {
+        Self {
+            variant: Some(variant),
+            payload: Some(payload),
+            budget,
+        }
+    }
+
+    fn visit<'de, V: Visitor<'de>>(mut self, visitor: V) -> Result<V::Value>
+    where
+        D: de::Deserializer<'de, Error = Error>,
+    {
+        let value = visitor.visit_map(&mut self)?;
+        if self.payload.is_some() {
+            return Err(Error::new("tagged mapping was not fully consumed"));
+        }
+        Ok(value)
+    }
+}
+
+impl<'de, D: de::Deserializer<'de, Error = Error>> MapAccess<'de> for TagMapping<'_, D> {
     type Error = Error;
 
     fn next_key_seed<K: DeserializeSeed<'de>>(&mut self, seed: K) -> Result<Option<K::Value>> {
-        match self.state {
-            TagMappingState::Key => {
-                let name = self.payload.variant_name(self.variant)?;
-                let key = seed.deserialize(name)?;
-                self.state = TagMappingState::Value;
-                Ok(Some(key))
-            }
-            TagMappingState::Value => Err(Error::new("mapping key has no value")),
-            TagMappingState::End => Ok(None),
+        if let Some(variant) = self.variant {
+            let key = seed.deserialize(variant_name(variant, self.budget)?)?;
+            self.variant = None;
+            Ok(Some(key))
+        } else if self.payload.is_some() {
+            Err(Error::new("mapping key has no value"))
+        } else {
+            Ok(None)
         }
     }
 
     fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value> {
-        if self.state != TagMappingState::Value {
-            return Err(Error::new("mapping value has no key"));
-        }
-
-        self.state = TagMappingState::End;
-        seed.deserialize(self.payload)
+        let payload = self
+            .payload
+            .take_if(|_| self.variant.is_none())
+            .ok_or_else(|| Error::new("mapping value has no key"))?;
+        seed.deserialize(payload)
     }
 
     fn size_hint(&self) -> Option<usize> {
-        Some(usize::from(self.state != TagMappingState::End))
+        Some(usize::from(self.payload.is_some()))
     }
 }
 
@@ -1100,7 +1164,8 @@ impl<'input, 'de: 'input, I: Input<'de>> EnumAccess<'de> for Enumeration<'input,
             // Scalar names and mapping keys already charged their text.
             VariantValue::Unit | VariantValue::Node(_) => self.variant.into_deserializer(),
             VariantValue::CoreTag | VariantValue::ApplicationTag(_) => {
-                self.de.variant_name(self.variant)?
+                variant_name(self.variant, self.de.context.scalar_budget)
+                    .map_err(|error| self.de.locate(error))?
             }
         };
         let variant = seed.deserialize(name)?;
@@ -1153,10 +1218,8 @@ mod tests {
     fn tagged_aliases_charge_the_key_byte_budget(bytes: usize, accepted: bool) {
         let stream = astral_yaml::parse("[&a !shared x, {*a : 1}]").unwrap();
         let budget = Budget::new(100);
-        let context = Context {
-            scalar_budget: Budget::new(bytes),
-            ..Context::new(super::Parsed::new(&stream, 0), &budget)
-        };
+        let bytes_budget = Budget::new(bytes);
+        let context = Context::new(super::Parsed::new(&stream, 0), &budget, &bytes_budget);
         let entries = stream
             .nodes()
             .iter()
@@ -1166,7 +1229,7 @@ mod tests {
             })
             .unwrap();
         let result = astral_yaml::keys::check_draft(
-            &context.deserializer(stream.documents()[0].root),
+            &context.deserializer(stream.documents()[0].root, 0),
             entries,
         );
         if accepted {
@@ -1196,10 +1259,8 @@ mod tests {
 
         let stream = astral_yaml::parse("!Text hello").unwrap();
         let visits = Budget::new(visits);
-        let context = Context {
-            scalar_budget: Budget::new(100),
-            ..Context::new(super::Parsed::new(&stream, 0), &visits)
-        };
+        let bytes_budget = Budget::new(100);
+        let context = Context::new(super::Parsed::new(&stream, 0), &visits, &bytes_budget);
         let de = Deserializer {
             context: &context,
             id: stream.documents()[0].root,
@@ -1221,10 +1282,8 @@ mod tests {
 
         for bytes in [7, 8] {
             let visits = Budget::new(10);
-            let context = Context {
-                scalar_budget: Budget::new(bytes),
-                ..Context::new(super::Parsed::new(&stream, 0), &visits)
-            };
+            let bytes_budget = Budget::new(bytes);
+            let context = Context::new(super::Parsed::new(&stream, 0), &visits, &bytes_budget);
             let de = Deserializer {
                 context: &context,
                 id: stream.documents()[0].root,
@@ -1263,10 +1322,8 @@ mod tests {
     fn spans_do_not_index_comments() {
         let stream = astral_yaml::parse("# before\n42 # after").unwrap();
         let visits = Budget::new(2);
-        let context = Context {
-            scalar_budget: Budget::new(100),
-            ..Context::new(super::Parsed::new(&stream, 0), &visits)
-        };
+        let bytes_budget = Budget::new(100);
+        let context = Context::new(super::Parsed::new(&stream, 0), &visits, &bytes_budget);
         let de = Deserializer {
             context: &context,
             id: stream.documents()[0].root,
@@ -1286,10 +1343,7 @@ mod tests {
             let visits = Budget::new(budget);
             let bytes = Budget::new(100);
             let de = Deserializer {
-                context: &Context {
-                    scalar_budget: bytes,
-                    ..Context::new(super::Parsed::new(&stream, 0), &visits)
-                },
+                context: &Context::new(super::Parsed::new(&stream, 0), &visits, &bytes),
                 id: stream.documents()[0].root,
                 depth: 0,
                 tag_state: TagState::Unconsumed,
@@ -1398,10 +1452,7 @@ mod tests {
         let visits = Budget::new(2);
         let bytes = Budget::new(3);
         let de = Deserializer {
-            context: &Context {
-                scalar_budget: bytes,
-                ..Context::new(super::Parsed::new(&stream, 0), &visits)
-            },
+            context: &Context::new(super::Parsed::new(&stream, 0), &visits, &bytes),
             id: stream.documents()[0].root,
             depth: 0,
             tag_state: TagState::Unconsumed,
@@ -1440,10 +1491,7 @@ mod tests {
         let visits = Budget::new(4);
         let bytes = Budget::new(6);
         let de = Deserializer {
-            context: &Context {
-                scalar_budget: bytes,
-                ..Context::new(super::Parsed::new(&stream, 0), &visits)
-            },
+            context: &Context::new(super::Parsed::new(&stream, 0), &visits, &bytes),
             id: alias.unwrap(),
             depth: 0,
             tag_state: TagState::ConsumedApplication,

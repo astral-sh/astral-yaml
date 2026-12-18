@@ -18,11 +18,18 @@ fn yaml_test_suite_values() {
     for path in fixtures::yaml_test_suite() {
         let directory = path.parent().unwrap();
         let case = directory.file_name().unwrap().to_str().unwrap();
+        let source = fs::read_to_string(&path).unwrap();
         if directory.join("error").exists() || fixtures::DUPLICATE_KEYS.contains(&case) {
+            let error = astral_yaml::parse(&source).unwrap_err();
+            assert_eq!(
+                astral_yaml_serde::from_str::<Value>(&source).unwrap_err(),
+                astral_yaml_serde::Error::from(error),
+                "{}",
+                path.display()
+            );
             continue;
         }
 
-        let source = fs::read_to_string(&path).unwrap();
         let stream = astral_yaml::parse(&source)
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         check_yaml_round_trip(&path, &stream);
@@ -32,9 +39,7 @@ fn yaml_test_suite_values() {
             continue;
         }
         json_count += 1;
-        let actual: Result<Vec<Value>, _> = (0..stream.documents().len())
-            .map(|index| astral_yaml_serde::from_document(&stream, index))
-            .collect();
+        let actual: Result<Vec<Value>, _> = astral_yaml_serde::documents(&source).collect();
 
         if CASES_WITH_NON_CORE_TAGS.contains(&case) {
             let error = actual.expect_err(&format!("{} must reject its tag", path.display()));

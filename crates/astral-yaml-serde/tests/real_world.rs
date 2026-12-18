@@ -29,6 +29,7 @@ fn real_world_values_comments_and_serialization() {
             assert_eq!(comments, stream.comments(), "root comments: {name}");
         }
 
+        let mut streamed = astral_yaml_serde::documents(&source);
         for value in values {
             let yaml = astral_yaml_serde::to_string(&value).unwrap();
             assert_eq!(
@@ -36,6 +37,8 @@ fn real_world_values_comments_and_serialization() {
                 value,
                 "{name}"
             );
+            assert_eq!(streamed.next(), Some(Ok(value)), "{name}");
         }
+        assert!(streamed.next().is_none(), "{name}");
     }
 }

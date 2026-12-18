@@ -53,6 +53,8 @@ pub use model::{
     Anchor, Collection, CollectionStyle, Comment, Directive, Document, Entry, Node, NodeId,
     NodeKind, Property, Scalar, ScalarStyle, Span, Stream,
 };
+#[doc(hidden)]
+pub use parser::events;
 pub use parser::{ParseOptions, parse, parse_with_options};
 
 pub use source::{Encoding, Source};

@@ -1,23 +1,25 @@
 //! Document and node events in source order. A mapping alternates keys and
 //! values. An end event carries the span of the entire collection.
 
-use super::{BlockEntry, Header, Parser, Result, new_parser};
+pub use super::tree::BufferedDocument;
+use super::{BlockEntry, Header, Parser, Result, new_parser, tree};
 use crate::model::Properties;
 use crate::schema::{self, CoreType};
 use crate::{
-    Collection, CollectionStyle, Error, ParseOptions, Property, Scalar, ScalarStyle, Span,
+    Collection, CollectionStyle, Error, ParseOptions, Property, Scalar, ScalarStyle, Span, keys,
 };
+use std::cell::OnceCell;
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct CollectionStart {
-    pub(super) kind: Collection,
-    pub(super) style: CollectionStyle,
+pub struct CollectionStart {
+    pub kind: Collection,
+    pub style: CollectionStyle,
     pub(super) indent: isize,
     pub(super) finish_line: bool,
 }
 
 #[derive(Debug)]
-pub(super) enum EventKind<'source> {
+pub enum EventKind<'source> {
     Scalar(Scalar<'source>),
     Alias { name: &'source str, target: usize },
     Collection(CollectionStart),
@@ -25,10 +27,10 @@ pub(super) enum EventKind<'source> {
 }
 
 #[derive(Debug)]
-pub(super) struct Event<'source> {
-    pub(super) kind: EventKind<'source>,
-    pub(super) span: Span,
-    pub(super) index: usize,
+pub struct Event<'source> {
+    pub kind: EventKind<'source>,
+    pub span: Span,
+    pub index: usize,
     pub(super) properties: Properties<'source>,
     pub(super) entry_start: usize,
 }
@@ -45,8 +47,14 @@ impl<'source> Event<'source> {
         }
     }
 
-    fn tag(&self) -> Option<&Property<'source>> {
+    #[must_use]
+    pub fn tag(&self) -> Option<&Property<'source>> {
         self.properties.tag()
+    }
+
+    #[must_use]
+    pub fn scalar_span(&self) -> Option<Span> {
+        self.properties.scalar_span(self.span)
     }
 
     fn json_key(&self) -> bool {
@@ -108,36 +116,63 @@ struct Frame {
     index: usize,
     indent: isize,
     depth: usize,
+    keys: usize,
     wrong_tag: bool,
     finish_line: bool,
 }
 
-/// A forward-only reader. Each call to `start_document` starts a root, and
+#[derive(Debug)]
+struct Key<'source> {
+    scalar: Option<Scalar<'source>>,
+    tag: Option<Box<Property<'source>>>,
+    span: Span,
+}
+
+/// A forward-only reader. Each call to `next_document` starts a root, and
 /// `next_event` advances through its children until the matching end.
 #[derive(Debug)]
-pub(super) struct Events<'source> {
+pub struct Events<'source> {
     pub(super) parser: Parser<'source>,
     frames: Vec<Frame>,
     buffered: Option<Event<'source>>,
     last_span: Span,
     previous_ended: bool,
     failed: Option<Error>,
+    keys: Vec<Key<'source>>,
+    needs_graph: bool,
+    key_limits: Result<ParseOptions>,
+    checkpoint: (usize, usize),
+    document: OnceCell<Result<BufferedDocument<'source>>>,
 }
 
 impl<'source> Events<'source> {
+    pub fn new(source: &'source str, options: ParseOptions) -> Result<Self> {
+        Ok(Self::from_parser(new_parser(source, options, false, None)?))
+    }
+
     pub(super) fn for_tree(source: &'source str, options: ParseOptions) -> Result<Self> {
-        Ok(Self {
-            parser: new_parser(source, options)?,
+        Ok(Self::from_parser(new_parser(source, options, true, None)?))
+    }
+
+    fn from_parser(parser: Parser<'source>) -> Self {
+        Self {
+            key_limits: Ok(parser.options),
+            parser,
             frames: Vec::new(),
             buffered: None,
             last_span: Span::default(),
             previous_ended: true,
             failed: None,
-        })
+            keys: Vec::new(),
+            needs_graph: false,
+            checkpoint: (0, 0),
+            document: OnceCell::new(),
+        }
     }
 
     pub(super) fn start_document(&mut self) -> Result<Option<(Header<'source>, Event<'source>)>> {
         let p = &mut self.parser;
+        self.checkpoint = (p.pos, p.line_start);
         let Some(header) = p.document_start(self.previous_ended)? else {
             return Ok(None);
         };
@@ -146,21 +181,77 @@ impl<'source> Events<'source> {
         Ok(Some((header, self.emit(root, 0))))
     }
 
+    pub fn next_document(&mut self) -> Result<Option<Event<'source>>> {
+        if let Some((_, root)) = self.start_document()? {
+            return Ok(Some(root));
+        }
+        self.validate()?;
+        Ok(None)
+    }
+
+    fn validate(&mut self) -> Result<()> {
+        let p = &mut self.parser;
+        p.characters.finish(p.source, p.pos)?;
+        self.key_limits?;
+        Ok(())
+    }
+
     pub(super) fn end_document(&mut self) -> Result<Option<Span>> {
         if let Some(error) = self.failed {
             return Err(error);
         }
         let marker = self.parser.document_end()?;
-        self.previous_ended = marker.is_some();
+        let suffix = self.parser.document_gap()?;
+        self.previous_ended = marker.is_some() || suffix;
+        if self.needs_graph {
+            self.key_limits = self
+                .key_limits
+                .and_then(|limits| self.buffer_document()?.check_keys(limits));
+            self.needs_graph = false;
+        }
+        self.document.take();
         Ok(marker)
     }
 
+    pub fn finish_collection(&mut self, index: usize) -> Result<Span> {
+        while self.frames.last().is_some_and(|frame| frame.index >= index) {
+            self.next_event()?;
+        }
+        if let Some(error) = self.failed {
+            return Err(error);
+        }
+        Ok(self.last_span)
+    }
+
+    pub fn finish_document(&mut self) -> Result<()> {
+        self.finish_collection(0)?;
+        self.end_document()?;
+        self.validate()
+    }
+
+    // Single-document reads give syntax errors anywhere in the stream
+    // precedence over character, key comparison, and document count errors.
+    pub fn finish_stream(&mut self) -> Result<bool> {
+        let mut multiple = false;
+        loop {
+            self.finish_collection(0)?;
+            self.end_document()?;
+            if self.next_document()?.is_none() {
+                return Ok(multiple);
+            }
+            multiple = true;
+        }
+    }
+
+    // A visitor can catch an error. Keep the first failure so that it
+    // cannot resume in the middle of a malformed node.
     #[inline]
-    pub(super) fn next_event(&mut self) -> Result<Event<'source>> {
+    pub fn next_event(&mut self) -> Result<Event<'source>> {
         if let Some(error) = self.failed {
             return Err(error);
         }
         self.advance()
+            .inspect_err(|&error| self.failed = Some(error))
     }
 
     #[expect(
@@ -199,6 +290,7 @@ impl<'source> Events<'source> {
             index: event.index,
             indent: start.indent,
             depth,
+            keys: self.keys.len(),
             wrong_tag,
             finish_line: start.finish_line,
         });
@@ -212,7 +304,7 @@ impl<'source> Events<'source> {
         let event = match frame.state {
             State::BlockKey { first } => {
                 if !first && !p.more_block_entries(parent.cast_unsigned())? {
-                    return Ok(self.close(self.last_span.end));
+                    return self.close(self.last_span.end);
                 }
                 let start = p.pos;
                 frame.state = State::BlockValue {
@@ -234,7 +326,7 @@ impl<'source> Events<'source> {
             }
             State::BlockItem { first } => {
                 if !first && !p.more_block_items(parent.cast_unsigned())? {
-                    return Ok(self.close(self.last_span.end));
+                    return self.close(self.last_span.end);
                 }
                 frame.state = State::BlockItem { first: false };
                 p.block_entry(parent.cast_unsigned(), depth, BlockEntry::SequenceItem)?
@@ -242,7 +334,7 @@ impl<'source> Events<'source> {
             State::FlowKey { first } => {
                 if !p.more_flow(first, parent, b'}')? {
                     let end = p.pos;
-                    return Ok(self.close(end));
+                    return self.close(end);
                 }
                 let start = p.pos;
                 let key = p.flow_key(parent, depth)?;
@@ -267,7 +359,7 @@ impl<'source> Events<'source> {
                 }
                 if !p.more_flow(first, parent, b']')? {
                     let end = p.pos;
-                    return Ok(self.close(end));
+                    return self.close(end);
                 }
                 frame.state = State::FlowItem {
                     first: false,
@@ -300,7 +392,7 @@ impl<'source> Events<'source> {
             State::PairEnd { previous } => {
                 p.reserve_element()?;
                 p.deepest_node = p.deepest_node.max(previous);
-                return Ok(self.close(self.last_span.end));
+                return self.close(self.last_span.end);
             }
         };
         Ok(self.emit(event, depth))
@@ -313,17 +405,39 @@ impl<'source> Events<'source> {
     #[inline(always)]
     fn key(&mut self, mut event: Event<'source>, start: usize, depth: usize) -> Event<'source> {
         event.entry_start = start;
+        if !self.parser.collect {
+            self.keys.push(Key {
+                scalar: match &event.kind {
+                    EventKind::Scalar(scalar) => Some(scalar.clone()),
+                    _ => None,
+                },
+                tag: event.tag().cloned().map(Box::new),
+                span: event.span,
+            });
+        }
         self.emit(event, depth)
     }
 
     #[inline(never)]
-    fn close(&mut self, end: usize) -> Event<'source> {
+    fn close(&mut self, end: usize) -> Result<Event<'source>> {
         let frame = self.frames.pop().expect("matching collection start");
         let span = Span {
             start: frame.start,
             end,
         };
         let p = &mut self.parser;
+        if self.keys.len() > frame.keys {
+            let keys = self.keys[frame.keys..].iter().map(|key| {
+                key.scalar
+                    .as_ref()
+                    .map(|scalar| (scalar, key.tag.as_deref(), key.span))
+            });
+            if !keys::check_keys(keys)? {
+                self.needs_graph = true;
+            }
+            self.keys.truncate(frame.keys);
+        }
+
         // The tree consumer checks for duplicate keys at the end event.
         // A tag or line error at the same boundary comes after that check.
         if frame.wrong_tag {
@@ -334,7 +448,7 @@ impl<'source> Events<'source> {
         self.last_span = span;
         let mut end = Event::new(span, EventKind::End);
         end.index = frame.index;
-        end
+        Ok(end)
     }
 
     // A sequence item followed by ':' is a one-entry mapping. Buffer its
@@ -399,10 +513,29 @@ impl<'source> Events<'source> {
             index: pair.index,
             indent: parent,
             depth,
+            keys: self.keys.len(),
             wrong_tag: false,
             finish_line: false,
         });
         Ok(pair)
+    }
+
+    /// Build the current document once if a consumer needs random access.
+    /// This leaves the reader in place and never visits earlier documents.
+    #[cold]
+    pub fn buffer_document(&self) -> Result<&BufferedDocument<'source>> {
+        self.document
+            .get_or_init(|| {
+                let parser = new_parser(
+                    self.parser.source,
+                    self.parser.options,
+                    true,
+                    Some(self.checkpoint),
+                )?;
+                tree::buffer(Self::from_parser(parser))
+            })
+            .as_ref()
+            .map_err(|&error| error)
     }
 }
 

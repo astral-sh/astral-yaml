@@ -5,8 +5,8 @@ use test_case::test_case;
 mod support;
 
 use astral_yaml_serde::{
-    Commented, ErrorKind, Value, from_document_with_work_budget, from_str, from_str_with_options,
-    from_stream, from_stream_with_work_budget, to_string,
+    Commented, ErrorKind, Value, documents, documents_with_options, from_document_with_work_budget,
+    from_str, from_str_with_options, from_stream, from_stream_with_work_budget, to_string,
 };
 use serde::de;
 use serde::{Deserialize, Serialize};
@@ -111,7 +111,10 @@ fn derived_types() {
     }
 
     roundtrip(&Wrapper(42));
-    roundtrip(&Pair(-1, "x".into()));
+    let pair = Some(Pair(-1, "x".into()));
+    let yaml = roundtrip(&pair);
+    let parsed = astral_yaml::parse(&yaml).unwrap();
+    assert_eq!(from_stream::<Option<Pair>>(&parsed).unwrap(), pair);
     roundtrip(&Unit);
     roundtrip(&(1, "x".to_owned()));
     roundtrip(&Some("null".to_owned()));
@@ -142,6 +145,26 @@ fn struct_values_require_mappings() {
 fn struct_variant_values_require_mappings() {
     let value = from_str::<Value>("{Struct: [42]}").unwrap();
     insta::assert_snapshot!(Kind::deserialize(&value).unwrap_err(), @"expected a mapping");
+}
+
+// https://yaml.org/spec/1.2.2/#71-alias-nodes
+#[test]
+fn enum_name_can_be_an_alias() {
+    let value = from_str::<(&str, Result<u8, String>)>("[&name Ok, {*name : 7}]").unwrap();
+    assert_eq!(value, ("Ok", Ok(7)));
+}
+
+#[test_case("[]"; "sequence")]
+#[test_case("{}"; "empty mapping")]
+#[test_case("{Other: [2]}"; "unknown variant")]
+#[test_case("{Other: [2], Ok: 7}"; "extra entry after an unknown variant")]
+fn streaming_preserves_enum_errors(source: &str) {
+    let stream = astral_yaml::parse(source).unwrap();
+    let expected = from_stream::<Result<u8, String>>(&stream).unwrap_err();
+    assert_eq!(
+        from_str::<Result<u8, String>>(source).unwrap_err(),
+        expected
+    );
 }
 
 #[test_case("[]"; "sequence")]
@@ -490,6 +513,7 @@ fn error_display_includes_the_path_position_and_utf8_byte_offsets() {
 #[test_case("# comment\n\n# another comment"; "comments")]
 fn zero_document_stream_deserializes_as_null(source: &str) {
     assert_eq!(from_str::<Option<String>>(source).unwrap(), None);
+    assert!(documents::<Value>(source).next().is_none());
 
     let stream = astral_yaml::parse(source).unwrap();
     assert_eq!(from_stream::<Value>(&stream).unwrap(), Value::Null);
@@ -541,11 +565,99 @@ fn zero_document_stream_requires_a_null_compatible_type() {
 // https://yaml.org/spec/1.2.2/#914-explicit-documents
 #[test]
 fn explicit_empty_document_can_be_deserialized_by_index() {
-    let stream = astral_yaml::parse("---\n# comment").unwrap();
+    let source = "---\n# comment";
+    assert_eq!(documents::<Value>(source).next(), Some(Ok(Value::Null)));
+    let stream = astral_yaml::parse(source).unwrap();
     assert_eq!(
         astral_yaml_serde::from_document::<Value>(&stream, 0).unwrap(),
         Value::Null
     );
+}
+
+#[test]
+fn documents_stop_after_a_type_error() {
+    let mut docs = documents::<u8>("--- 1\n--- bad\n--- 3");
+    assert_eq!(docs.next(), Some(Ok(1)));
+    assert_eq!(docs.next().unwrap().unwrap_err().kind, ErrorKind::Serde);
+    assert!(docs.next().is_none());
+}
+
+#[test]
+fn invalid_options_are_reported_even_without_documents() {
+    let options = ParseOptions {
+        max_depth: 0,
+        ..ParseOptions::default()
+    };
+    let mut docs = documents_with_options::<Value>("", options);
+    let error = from_str_with_options::<Value>("", options).unwrap_err();
+    assert_eq!(docs.next(), Some(Err(error)));
+    assert!(docs.next().is_none());
+}
+
+fn node_limit(max_nodes: usize) -> ParseOptions {
+    ParseOptions {
+        max_nodes,
+        ..ParseOptions::default()
+    }
+}
+
+// The parser charges three nodes per document. Serde needs four visits to
+// expand each alias and starts each document with a fresh allowance.
+#[test]
+fn documents_share_parser_limits_and_reset_visits() {
+    let source = "--- [&n 1, *n]\n--- [&n 2, *n]\n--- [3]";
+    let options = node_limit(6);
+    let mut docs = documents_with_options::<Vec<u8>>(source, options);
+    assert_eq!(docs.next(), Some(Ok(vec![1, 1])));
+    assert_eq!(docs.next(), Some(Ok(vec![2, 2])));
+    let error = astral_yaml::parse_with_options(source, options).unwrap_err();
+    assert_eq!(docs.next(), Some(Err(error.into())));
+    assert!(docs.next().is_none());
+}
+
+// https://yaml.org/spec/1.2.2/#92-streams
+#[test_case("--- [&n 1, *n]\n...\n... invalid"; "invalid suffix after an alias")]
+#[test_case("--- [1, 1]\n...\n... # bad \x1c"; "invalid character in a trailing comment")]
+fn document_errors_include_the_gap_before_the_next_document(source: &str) {
+    let expected = astral_yaml::parse(source).unwrap_err();
+    let mut plain = documents::<Vec<u8>>(source);
+    let mut commented = documents::<Commented<'_, Vec<u8>>>(source);
+    assert_eq!(plain.next().unwrap().unwrap_err(), expected.into());
+    assert_eq!(commented.next().unwrap().unwrap_err(), expected.into());
+}
+
+// A recursive key can require more comparisons than there are nodes.
+// https://yaml.org/spec/1.2.2/#3213-node-comparison
+#[test]
+fn key_comparison_work_is_bounded_across_documents() {
+    let document = "--- [&a [*a, *a], &b [*a, *a], &c [*b, *b], &d [*c, *c], {*d : x, other: y}]\n";
+    let source = document.repeat(2);
+    let error = from_str_with_options::<Value>(&source, node_limit(36)).unwrap_err();
+    assert_eq!(error.message, "mapping key work limit exceeded");
+    assert!(error.location.unwrap().span.start() >= document.len());
+}
+
+#[test_case("[bad, {1: x, 01: y}]"; "duplicate after type error")]
+#[test_case("[bad, {key: [1, 2}]"; "malformed nested value")]
+#[test_case("[[x]\n: 1]"; "implicit key spanning two lines")]
+#[test_case("[:\n:\n"; "second colon after a compact pair")]
+#[test_case("|\n  \x17\n."; "invalid character before a missing marker")]
+#[test_case("[bad]\n--- [unfinished"; "invalid second document")]
+#[test_case("[bad]\n--- [2]"; "multiple documents")]
+fn whole_stream_errors_take_precedence_over_type_errors(source: &str) {
+    let expected = astral_yaml::parse(source)
+        .map_err(astral_yaml_serde::Error::from)
+        .and_then(|stream| from_stream::<Vec<u8>>(&stream));
+    assert_eq!(from_str::<Vec<u8>>(source), expected);
+}
+
+#[test]
+fn invalid_suffix_takes_precedence_over_a_comment_index_limit() {
+    let source = "x # note\n--- [";
+    let options = node_limit(3);
+    let error = astral_yaml::parse_with_options(source, options).unwrap_err();
+    let result = from_str_with_options::<Commented<'_, String>>(source, options);
+    assert_eq!(result, Err(error.into()));
 }
 
 #[test]
@@ -563,6 +675,7 @@ fn located_failures_and_document_count() {
     }
 
     assert!(from_str::<Unit>("x").is_err());
+    assert!(from_str::<Unit>("[]").is_err());
     assert!(from_str::<Kind>("[1]").is_err());
     assert!(from_str::<Kind>("Newtype").is_err());
     assert!(from_str::<Kind>("!Unit value").is_err());
@@ -601,10 +714,7 @@ fn serde_work_budget_shares_alias_costs_across_documents() {
 #[test]
 fn max_nodes_sets_a_separate_visit_limit_for_string_deserialization() {
     let source = "[&item 1, *item]";
-    let mut options = ParseOptions {
-        max_nodes: 3,
-        ..ParseOptions::default()
-    };
+    let options = node_limit(3);
     let stream = astral_yaml::parse_with_options(source, options).unwrap();
     from_stream::<Vec<u8>>(&stream).unwrap();
     astral_yaml_serde::from_document::<Vec<u8>>(&stream, 0).unwrap();
@@ -612,8 +722,7 @@ fn max_nodes_sets_a_separate_visit_limit_for_string_deserialization() {
     let error = from_str_with_options::<Vec<u8>>(source, options).unwrap_err();
     assert_eq!(error.message, "deserialization resource limit exceeded");
 
-    options.max_nodes = 4;
-    let values: Vec<u8> = from_str_with_options(source, options).unwrap();
+    let values: Vec<u8> = from_str_with_options(source, node_limit(4)).unwrap();
     assert_eq!(values, [1, 1]);
 }
 
@@ -869,6 +978,7 @@ fn duplicate_yaml_keys_are_syntax_errors(source: &str) {
     assert_eq!(error.message, "duplicate mapping key");
     assert_eq!(error.path, None);
     assert_eq!(from_str::<de::IgnoredAny>(source).unwrap_err(), error);
+    assert_eq!(documents::<Value>(source).next(), Some(Err(error)));
 }
 
 #[test]

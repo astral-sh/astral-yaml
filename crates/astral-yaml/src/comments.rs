@@ -59,15 +59,25 @@ impl<'source> CommentIndex<'source> {
         document: usize,
         budget: &Budget,
     ) -> Result<Self, Error> {
-        Self::build(stream, document, budget).map_err(|error| error.with_source(stream.source()))
+        let start = stream
+            .documents()
+            .get(document)
+            .filter(|_| document != 0)
+            .map_or(0, |doc| doc.span.start());
+        Self::for_document(stream, document, start, budget)
+            .map_err(|error| error.with_source(stream.source()))
     }
 
-    fn build(stream: &Stream<'source>, document: usize, budget: &Budget) -> Result<Self, Error> {
+    pub(crate) fn for_document(
+        stream: &Stream<'source>,
+        document: usize,
+        start: usize,
+        budget: &Budget,
+    ) -> Result<Self, Error> {
         let doc = stream
             .documents()
             .get(document)
             .ok_or_else(|| Error::new("document index out of bounds", stream.span()))?;
-        let start = if document == 0 { 0 } else { doc.span.start() };
         let end = stream
             .documents()
             .get(document + 1)
