@@ -34,8 +34,9 @@ mod astral {
     use astral_yaml_dev::benchmarks::{
         FIXTURES, ServiceConfig, documents, fixture, services_fixture,
     };
-    use astral_yaml_serde::{Spanned, Value, to_string};
+    use astral_yaml_serde::{Spanned, Value, from_str, to_string};
     use divan::{Bencher, black_box};
+    use serde::de::IgnoredAny;
 
     use super::Fields;
 
@@ -109,6 +110,16 @@ mod astral {
 
         bencher.bench_local(|| {
             black_box(documents::<ServiceConfig>(black_box(&source)));
+        });
+    }
+
+    #[divan::bench(args = [128, 1024])]
+    fn deserialize_ignored_sequence(bencher: Bencher, count: usize) {
+        // Keep the result size fixed as the input grows.
+        let source = "- name: web\n  ports: [80, 443]\n".repeat(count);
+
+        bencher.bench_local(|| {
+            black_box(from_str::<IgnoredAny>(black_box(&source)).unwrap());
         });
     }
 
