@@ -256,11 +256,9 @@ pub(crate) struct Tagged<'source> {
     pub(crate) scalar_offset: usize,
 }
 
-impl<'source> Node<'source> {
-    /// The anchor introduced on this node, if present.
-    #[must_use]
-    pub fn anchor(&self) -> Option<Anchor<'source>> {
-        match &self.properties {
+impl<'source> Properties<'source> {
+    pub(crate) fn anchor(&self, start: usize) -> Option<Anchor<'source>> {
+        match self {
             Properties::Anchor(prefix) => {
                 let end = prefix
                     .bytes()
@@ -268,20 +266,41 @@ impl<'source> Node<'source> {
                     .unwrap_or(prefix.len());
                 Some(Anchor {
                     name: &prefix[..end],
-                    start: self.span.start,
+                    start,
                 })
             }
             Properties::Tag(tag) => tag.as_ref().and_then(|tag| tag.anchor),
         }
     }
 
-    /// The explicit tag on this node, if present.
-    #[must_use]
-    pub fn tag(&self) -> Option<&Property<'source>> {
-        match &self.properties {
+    pub(crate) fn tag(&self) -> Option<&Property<'source>> {
+        match self {
             Properties::Tag(Some(tagged)) => Some(&tagged.tag),
             _ => None,
         }
+    }
+
+    pub(crate) fn scalar_span(&self, span: Span) -> Option<Span> {
+        let offset = match self {
+            Properties::Tag(None) => return Some(span),
+            Properties::Anchor(prefix) => 1 + prefix.len(),
+            Properties::Tag(Some(tagged)) => tagged.scalar_offset,
+        };
+        Span::new(span.start.checked_add(offset)?, span.end)
+    }
+}
+
+impl<'source> Node<'source> {
+    /// The anchor introduced on this node, if present.
+    #[must_use]
+    pub fn anchor(&self) -> Option<Anchor<'source>> {
+        self.properties.anchor(self.span.start)
+    }
+
+    /// The explicit tag on this node, if present.
+    #[must_use]
+    pub fn tag(&self) -> Option<&Property<'source>> {
+        self.properties.tag()
     }
 
     /// The scalar token, including its delimiters and excluding node properties.
@@ -295,12 +314,7 @@ impl<'source> Node<'source> {
         if !matches!(self.kind, NodeKind::Scalar(_)) {
             return None;
         }
-        let offset = match &self.properties {
-            Properties::Tag(None) => return Some(self.span),
-            Properties::Anchor(prefix) => 1 + prefix.len(),
-            Properties::Tag(Some(tagged)) => tagged.scalar_offset,
-        };
-        Span::new(self.span.start.checked_add(offset)?, self.span.end)
+        self.properties.scalar_span(self.span)
     }
 
     /// The source ranges of the anchor and tag, in that order, when present.

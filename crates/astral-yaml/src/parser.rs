@@ -1,17 +1,19 @@
+mod events;
+mod tree;
+
+use events::{CollectionStart, Event, EventKind};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
 
 use crate::model::{Properties, Tagged};
-use crate::schema::{self, CoreType, ScalarError};
+use crate::schema::{self, ScalarError};
 use crate::{
-    Anchor, Budget, Collection, CollectionStyle, Comment, Directive, Document, Entry, Error, Node,
-    NodeId, NodeKind, Property, Scalar, ScalarStyle, Span, Stream,
+    Anchor, Budget, Collection, CollectionStyle, Comment, Directive, Error, Property, Scalar,
+    ScalarStyle, Span, Stream,
 };
 
 type Result<T> = std::result::Result<T, Error>;
-
-const MAX_INITIAL_NODES: usize = 512 + 1;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum YamlVersion {
@@ -102,6 +104,10 @@ pub fn parse(source: &str) -> Result<Stream<'_>> {
 /// # Errors
 /// Returns a located error for invalid YAML, invalid options, or an exceeded limit.
 pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Stream<'_>> {
+    tree::parse(source, options).map_err(|error| error.with_source(source))
+}
+
+fn new_parser(source: &str, options: ParseOptions) -> Result<Parser<'_>> {
     let input_error = |message| Error::new(message, Span::default()).with_source(source);
     if !(1..=128).contains(&options.max_depth) {
         return Err(input_error("max_depth must be between 1 and 128"));
@@ -110,53 +116,141 @@ pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Stream<
         return Err(input_error("input byte limit exceeded"));
     }
 
-    // Allow for short keys in small inputs. As indentation and scalar text
-    // take up more of the source, taper the estimate from one node per
-    // 8 bytes to one per 12, then one per 24 beyond 3 KiB. Cap it at a root
-    // and 512 children so one large scalar doesn't size the arena.
-    let node_capacity = (source.len() / 8 + 4)
-        .min(source.len() / 12 + 16)
-        .min(source.len() / 24 + 144)
-        .min(MAX_INITIAL_NODES)
-        .min(source.len())
-        .min(options.max_nodes);
-
-    Parser {
+    Ok(Parser {
         source,
         pos: 0,
         options,
-        nodes: Vec::with_capacity(node_capacity),
+        next_index: 0,
+        characters: Characters {
+            offset: if unrestricted_characters(source) {
+                source.len()
+            } else {
+                0
+            },
+            error: None,
+        },
         comments: Vec::new(),
-        anchors: HashMap::new(),
+        latest_anchor: None,
+        earlier_anchors: HashMap::new(),
         tags: HashMap::new(),
         tag_bytes: Budget::new(options.max_input_bytes),
         byte_order_marks: Vec::new(),
         document_end_markers: Vec::new(),
         elements: Budget::new(options.max_nodes),
-        deferred_keys: Vec::new(),
         deepest_node: 0,
         line_start: 0,
         lf_window: Cell::new(Span::default()),
         line_end_cache: Cell::new(None),
         colon_cache: Cell::new(None),
-    }
-    .stream()
-    .map_err(|error| error.with_source(source))
+    })
 }
 
+// Quoted scalars and document BOMs admit characters excluded elsewhere.
+// Remember the first failure until syntax parsing has finished.
+#[derive(Debug)]
+struct Characters {
+    offset: usize,
+    error: Option<Error>,
+}
+
+fn unrestricted_characters(source: &str) -> bool {
+    // Only C2 and EF can start a restricted non-ASCII character in UTF-8.
+    // A full reduction lets the compiler vectorize this common check.
+    let content = source.strip_prefix('\u{feff}').unwrap_or(source);
+    #[allow(clippy::needless_bitwise_bool)]
+    content.bytes().fold(true, |valid, byte| {
+        valid
+            & ((byte >= b' ') | (byte == b'\t') | (byte == b'\r') | (byte == b'\n'))
+            & (byte != 0x7f)
+            & (byte != 0xc2)
+            & (byte != 0xef)
+    })
+}
+
+impl Characters {
+    #[inline]
+    fn allow(&mut self, source: &str, start: usize, end: usize) {
+        if self.offset < end {
+            self.advance(source, start, end);
+        }
+    }
+
+    #[cold]
+    fn advance(&mut self, source: &str, start: usize, end: usize) {
+        for (index, c) in source[self.offset..end].char_indices() {
+            let at = self.offset + index;
+            if (c < ' ' || at < start) && (c == '\u{feff}' || non_printable(c)) {
+                self.error = Some(Error::new(
+                    "character is not allowed in this context",
+                    Span {
+                        start: at,
+                        end: at + c.len_utf8(),
+                    },
+                ));
+                self.offset = source.len();
+                return;
+            }
+        }
+        self.offset = end;
+    }
+
+    fn finish(&mut self, source: &str, end: usize) -> Result<()> {
+        self.allow(source, end, end);
+        self.error.map_or(Ok(()), Err)
+    }
+}
+
+// Properties are parsed before the kind of a node is known.
+struct Prefix<'source> {
+    start: usize,
+    properties: Properties<'source>,
+}
+
+impl<'source> Prefix<'source> {
+    fn new(start: usize) -> Self {
+        Self {
+            start,
+            properties: Properties::Tag(None),
+        }
+    }
+
+    #[inline]
+    fn event(self, end: usize, kind: EventKind<'source>) -> Event<'source> {
+        let mut event = Event::new(
+            Span {
+                start: self.start,
+                end,
+            },
+            kind,
+        );
+        event.properties = self.properties;
+        event
+    }
+}
+
+struct Header<'source> {
+    start: usize,
+    start_marker: Option<Span>,
+    directives: Vec<Directive<'source>>,
+}
+
+#[derive(Debug)]
 struct Parser<'source> {
     source: &'source str,
     pos: usize,
     options: ParseOptions,
-    nodes: Vec<Node<'source>>,
+    next_index: usize,
+    characters: Characters,
     comments: Vec<Comment<'source>>,
-    anchors: HashMap<&'source str, NodeId>,
+    // Most documents use at most one anchor. Delay allocating the table
+    // until a second definition needs to preserve the first.
+    latest_anchor: Option<(&'source str, usize)>,
+    earlier_anchors: HashMap<&'source str, usize>,
     tags: HashMap<&'source str, &'source str>,
     tag_bytes: Budget,
     byte_order_marks: Vec<Span>,
     document_end_markers: Vec<Span>,
     elements: Budget,
-    deferred_keys: Vec<NodeId>,
     deepest_node: usize,
     line_start: usize,
     lf_window: Cell<Span>,
@@ -164,7 +258,7 @@ struct Parser<'source> {
     colon_cache: Cell<Option<KeyLookahead>>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct KeyLookahead {
     start: usize,
     colon: Option<usize>,
@@ -184,44 +278,6 @@ enum BlockEntry {
 enum SequenceIndent {
     Required,
     Optional,
-}
-
-// Buffer up to three children so short collections need just one
-// allocation of exactly the right size. Longer collections grow in a Vec.
-enum Children<T> {
-    Empty,
-    One(T),
-    Two(T, T),
-    Three(T, T, T),
-    Many(Vec<T>),
-}
-
-impl<T: Copy> Children<T> {
-    #[inline]
-    fn push(&mut self, child: T) {
-        match *self {
-            Self::Many(ref mut children) => children.push(child),
-            Self::Empty => *self = Self::One(child),
-            Self::One(first) => *self = Self::Two(first, child),
-            Self::Two(first, second) => *self = Self::Three(first, second, child),
-            Self::Three(first, second, third) => {
-                let mut children = Vec::with_capacity(8);
-                children.extend([first, second, third, child]);
-                *self = Self::Many(children);
-            }
-        }
-    }
-
-    #[inline]
-    fn finish(self) -> Box<[T]> {
-        match self {
-            Self::Empty => [].into(),
-            Self::One(child) => [child].into(),
-            Self::Two(first, second) => [first, second].into(),
-            Self::Three(first, second, third) => [first, second, third].into(),
-            Self::Many(children) => children.into_boxed_slice(),
-        }
-    }
 }
 
 impl<'source> Parser<'source> {
@@ -374,6 +430,7 @@ impl<'source> Parser<'source> {
             .count()
     }
 
+    #[inline]
     fn check_block_indentation(&self) -> Result<()> {
         if self.source.as_bytes()[self.line_start..self.pos].contains(&b'\t') {
             return Err(self.error("tab in block indentation"));
@@ -440,10 +497,10 @@ impl<'source> Parser<'source> {
     }
 
     #[inline]
-    fn empty(&mut self, offset: usize) -> Result<NodeId> {
+    fn empty(&mut self, offset: usize) -> Result<Event<'source>> {
         self.reserve_element()?;
         let span = Span::empty(offset);
-        Ok(self.push_node(span, NodeKind::Scalar(Scalar::empty())))
+        Ok(Event::new(span, EventKind::Scalar(Scalar::empty())))
     }
 
     fn check_depth(&mut self, depth: usize) -> Result<()> {
@@ -463,6 +520,7 @@ impl<'source> Parser<'source> {
             }
 
             self.reserve_element()?;
+            self.characters.allow(self.source, self.pos, self.pos + 3);
             self.byte_order_marks.push(Span {
                 start: self.pos,
                 end: self.pos + 3,
@@ -485,14 +543,11 @@ impl<'source> Parser<'source> {
         Ok(span)
     }
 
-    fn stream(mut self) -> Result<Stream<'source>> {
-        let mut documents = Vec::new();
-        let mut previous_ended = true;
-
+    fn document_start(&mut self, mut previous_ended: bool) -> Result<Option<Header<'source>>> {
         loop {
             self.document_prefixes()?;
             if self.byte().is_none() {
-                break;
+                return Ok(None);
             }
 
             if self.marker("...") {
@@ -501,7 +556,8 @@ impl<'source> Parser<'source> {
                 continue;
             }
 
-            clear_document_table(&mut self.anchors);
+            self.latest_anchor = None;
+            clear_document_table(&mut self.earlier_anchors);
             clear_document_table(&mut self.tags);
 
             let start = self.pos;
@@ -546,110 +602,30 @@ impl<'source> Parser<'source> {
                 None
             };
 
-            let root = if let Some(marker) = start_marker
-                && self.boundary()
-            {
-                self.empty(marker.end)?
-            } else {
-                self.block(-1, 0, SequenceIndent::Required)?
-            };
-
-            let content_end = self.nodes[root.0].span.end;
-            let end_marker = if self.marker("...") {
-                Some(self.end_marker()?)
-            } else {
-                None
-            };
-
-            previous_ended = end_marker.is_some();
-            // At EOF we know how many documents the stream contains. In
-            // particular, a single document only needs one slot.
-            if self.pos == self.source.len() {
-                documents.reserve_exact(1);
-            }
-            documents.push(Document {
-                span: Span {
-                    start,
-                    end: end_marker.map_or(content_end, |s| s.end),
-                },
-                root,
+            return Ok(Some(Header {
+                start,
                 start_marker,
-                end_marker,
                 directives,
-            });
+            }));
         }
-
-        self.validate_characters()?;
-        if !self.deferred_keys.is_empty() {
-            crate::keys::check_deferred(&self.nodes, &self.deferred_keys, self.options)?;
-        }
-
-        Ok(Stream {
-            source: self.source,
-            nodes: self.nodes,
-            documents,
-            comments: self.comments,
-            byte_order_marks: self.byte_order_marks,
-            document_end_markers: self.document_end_markers,
-        })
     }
 
-    // JSON-compatible quoted scalars admit non-C0 characters excluded elsewhere.
-    fn validate_characters(&self) -> Result<()> {
-        // Only C2 and EF can start a restricted non-ASCII character in UTF-8.
-        // A full reduction lets the compiler vectorize this common check.
-        let content = self.source.strip_prefix('\u{feff}').unwrap_or(self.source);
-        #[allow(clippy::needless_bitwise_bool)]
-        let unrestricted = content.bytes().fold(true, |valid, byte| {
-            valid
-                & ((byte >= b' ') | (byte == b'\t') | (byte == b'\r') | (byte == b'\n'))
-                & (byte != 0x7f)
-                & (byte != 0xc2)
-                & (byte != 0xef)
-        });
-        if unrestricted {
-            return Ok(());
+    fn root(&mut self, start_marker: Option<Span>) -> Result<Event<'source>> {
+        if let Some(marker) = start_marker
+            && self.boundary()
+        {
+            self.empty(marker.end)
+        } else {
+            self.block(-1, 0, SequenceIndent::Required)
         }
+    }
 
-        // Quoted scalars and document prefixes each arrive in source order.
-        // Advance only as far as the next character that needs context.
-        let mut quoted = self
-            .nodes
-            .iter()
-            .filter_map(|node| match &node.kind {
-                NodeKind::Scalar(s)
-                    if matches!(
-                        s.style,
-                        ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted
-                    ) =>
-                {
-                    node.scalar_span()
-                }
-                _ => None,
-            })
-            .peekable();
-        let mut marks = self.byte_order_marks.iter().peekable();
-
-        for (offset, c) in self.source.char_indices() {
-            if c != '\u{feff}' && !non_printable(c) {
-                continue;
-            }
-            if c == '\u{feff}' && marks.next_if(|span| span.start == offset).is_some() {
-                continue;
-            }
-            while quoted.next_if(|span| span.end <= offset).is_some() {}
-            if c < ' ' || quoted.peek().is_none_or(|span| span.start > offset) {
-                return Err(Error::new(
-                    "character is not allowed in this context",
-                    Span {
-                        start: offset,
-                        end: offset + c.len_utf8(),
-                    },
-                ));
-            }
+    fn document_end(&mut self) -> Result<Option<Span>> {
+        if self.marker("...") {
+            Ok(Some(self.end_marker()?))
+        } else {
+            Ok(None)
         }
-
-        Ok(())
     }
 
     fn directives(&mut self) -> Result<Vec<Directive<'source>>> {
@@ -748,21 +724,20 @@ impl<'source> Parser<'source> {
         parent: isize,
         depth: usize,
         sequence_indent: SequenceIndent,
-    ) -> Result<NodeId> {
+    ) -> Result<Event<'source>> {
         self.check_depth(depth)?;
-
-        let mut existing = None;
-        let (id, property_end) = loop {
+        let mut properties = None;
+        let (prefix, property_end) = loop {
             let start = self.pos;
             let indent = self.column();
-            let prefix = &self.source.as_bytes()[self.line_start..self.pos];
-            if prefix.contains(&b'\t') {
+            let line = &self.source.as_bytes()[self.line_start..self.pos];
+            if line.contains(&b'\t') {
                 let block_collection = self.indicator(b'-')
                     || self.indicator(b'?')
                     || self.indicator(b':')
                     || self.simple_colon().is_some();
                 if block_collection
-                    || (prefix.iter().copied().all(is_space)
+                    || (line.iter().copied().all(is_space)
                         && signed(self.leading_spaces()) <= parent)
                 {
                     return Err(self.error("tab in block indentation"));
@@ -771,60 +746,62 @@ impl<'source> Parser<'source> {
 
             // A property preceding a mapping key belongs to that key, not the mapping.
             if self.indicator(b'-') {
-                return self.block_sequence(indent, depth, existing);
+                return self.block_collection(properties, indent, Collection::Sequence);
             }
-
             if self.indicator(b'?') || self.indicator(b':') || self.simple_colon().is_some() {
-                return self.block_mapping(indent, depth, existing);
+                return self.block_collection(properties, indent, Collection::Mapping);
+            }
+            if properties.is_none() && !matches!(self.byte(), Some(b'!' | b'&' | b'|' | b'>')) {
+                return self.inline_block(parent, depth);
             }
 
-            if existing.is_none() && !matches!(self.byte(), Some(b'!' | b'&' | b'|' | b'>')) {
-                let id = self.inline(CollectionStyle::Block, parent, depth)?;
-                self.finish_line()?;
-                return Ok(id);
-            }
-
-            let id = if let Some(id) = existing {
-                id
+            let mut prefix = if let Some(prefix) = properties {
+                prefix
             } else {
-                self.empty(start)?
+                self.reserve_element()?;
+                Prefix::new(start)
             };
-
-            let property_end = self.properties(id, CollectionStyle::Block, parent)?;
+            let end = self.properties(&mut prefix, CollectionStyle::Block, parent)?;
             if self.byte() == Some(b'#') {
                 self.comment()?;
             }
-
             if !self.newline() {
-                break (id, property_end);
+                break (prefix, end);
             }
-
             self.block_space()?;
             if !self.starts_nested_block(parent, sequence_indent) {
-                let kind = self.empty_scalar(Some(id), property_end)?;
-                return self.finish_node(id, kind);
+                return self.empty_scalar(prefix, end);
             }
-
-            // The next line continues this node's properties or begins its content.
-            existing = Some(id);
+            properties = Some(prefix);
         };
 
-        // Block scalar scanning already stops at the next content line.
         if matches!(self.byte(), Some(b'|' | b'>')) {
-            let kind = self.block_scalar(parent, id)?;
-            return self.finish_node(id, kind);
+            return self.block_scalar(parent, prefix);
         }
 
-        let kind = self.inline_kind(
-            CollectionStyle::Block,
-            parent,
-            depth,
-            property_end,
-            Some(id),
-        )?;
-        self.finish_node(id, kind)?;
-        self.finish_line()?;
-        Ok(id)
+        let event = self.inline_kind(CollectionStyle::Block, parent, property_end, prefix)?;
+        self.end_inline(event)
+    }
+
+    fn block_collection(
+        &self,
+        prefix: Option<Prefix<'source>>,
+        indent: usize,
+        kind: Collection,
+    ) -> Result<Event<'source>> {
+        if prefix.is_none() {
+            self.reserve_element()?;
+        }
+        let prefix = prefix.unwrap_or_else(|| Prefix::new(self.pos));
+        Ok(prefix.event(
+            self.pos,
+            EventKind::Collection(CollectionStart {
+                kind,
+                style: CollectionStyle::Block,
+                indent: signed(indent),
+                finish_line: false,
+            }),
+        ))
     }
 
     fn starts_nested_block(&self, parent: isize, sequence_indent: SequenceIndent) -> bool {
@@ -836,7 +813,17 @@ impl<'source> Parser<'source> {
                     && self.indicator(b'-')))
     }
 
-    fn block_entry(&mut self, indent: usize, depth: usize, entry: BlockEntry) -> Result<NodeId> {
+    #[expect(
+        clippy::inline_always,
+        reason = "Specialize the indicator handling for each block production"
+    )]
+    #[inline(always)]
+    fn block_entry(
+        &mut self,
+        indent: usize,
+        depth: usize,
+        entry: BlockEntry,
+    ) -> Result<Event<'source>> {
         self.pos += 1;
         let indicator_end = self.pos;
         self.spaces();
@@ -865,40 +852,17 @@ impl<'source> Parser<'source> {
         self.block(signed(indent), depth, sequence_indent)
     }
 
-    fn block_sequence(
-        &mut self,
-        indent: usize,
-        depth: usize,
-        existing: Option<NodeId>,
-    ) -> Result<NodeId> {
-        let id = if let Some(id) = existing {
-            id
-        } else {
-            self.empty(self.pos)?
-        };
-
-        let mut items = Children::Empty;
-        let mut end = self.pos;
-
-        loop {
-            let item = self.block_entry(indent, depth + 1, BlockEntry::SequenceItem)?;
-            end = end.max(self.nodes[item.0].span.end);
-            items.push(item);
-            if self.column() != indent || !self.indicator(b'-') {
-                break;
-            }
-
-            self.check_block_indentation()?;
+    #[inline]
+    fn more_block_items(&self, indent: usize) -> Result<bool> {
+        if self.column() != indent || !self.indicator(b'-') {
+            return Ok(false);
         }
-
-        let kind = NodeKind::Sequence {
-            items: items.finish(),
-            style: CollectionStyle::Block,
-        };
-        self.finish_node_at(id, kind, end)
+        self.check_block_indentation()?;
+        Ok(true)
     }
 
     /// Finds a same-line implicit key separator outside quotes and flow brackets.
+    #[inline]
     fn simple_colon(&self) -> Option<usize> {
         if let Some(cached) = self
             .colon_cache
@@ -920,6 +884,7 @@ impl<'source> Parser<'source> {
 
     // Find the next colon, comment indicator or line break. Cache a bounded
     // carriage-return-free range so LF input needs one delimiter search.
+    #[inline]
     fn plain_key_delimiter(&self, mut start: usize) -> usize {
         const WINDOW_BYTES: usize = 4096;
 
@@ -945,6 +910,7 @@ impl<'source> Parser<'source> {
         }
     }
 
+    #[inline]
     fn find_simple_colon(&self, lookahead: &mut KeyLookahead) -> Option<usize> {
         let bytes = self.source.as_bytes();
         let mut i = self.pos;
@@ -990,10 +956,10 @@ impl<'source> Parser<'source> {
             }
         }
 
-        self.find_complex_key_colon(i)
+        self.find_complex_key_colon::<false>(i)
     }
 
-    fn find_complex_key_colon(&self, start: usize) -> Option<usize> {
+    fn find_complex_key_colon<const FLOW: bool>(&self, start: usize) -> Option<usize> {
         // A longer quoted scalar or flow collection cannot be an implicit
         // block key. Allow four UTF-8 bytes per character, plus the colon
         // and its following byte, without scanning an entire JSON document.
@@ -1036,6 +1002,7 @@ impl<'source> Parser<'source> {
                         plain = false;
                         json_node = false;
                     }
+                    b']' | b',' if FLOW && level == 0 => break,
                     b']' | b'}' => {
                         level = level.saturating_sub(1);
                         plain = true;
@@ -1046,7 +1013,9 @@ impl<'source> Parser<'source> {
                         json_node = false;
                     }
                     b'#' if i == self.pos || is_space(bytes[i - 1]) => break,
-                    b':' if level == 0 && bytes.get(i + 1).is_none_or(|b| is_space(*b)) => {
+                    b':' if level == 0
+                        && (FLOW || bytes.get(i + 1).is_none_or(|b| is_space(*b))) =>
+                    {
                         return Some(i);
                     }
                     b':' if level > 0
@@ -1091,85 +1060,59 @@ impl<'source> Parser<'source> {
         None
     }
 
-    fn block_mapping(
+    fn block_key(&mut self, indent: usize, depth: usize) -> Result<Event<'source>> {
+        if self.indicator(b'?') {
+            self.block_entry(indent, depth, BlockEntry::ExplicitMapping)
+        } else if self.indicator(b':') {
+            self.empty(self.pos)
+        } else {
+            self.implicit_block_key(indent, depth)
+        }
+    }
+
+    fn block_value(
         &mut self,
         indent: usize,
         depth: usize,
-        existing: Option<NodeId>,
-    ) -> Result<NodeId> {
-        let id = if let Some(id) = existing {
-            id
-        } else {
-            self.empty(self.pos)?
-        };
-
-        let mut entries = Children::Empty;
-        let mut end = self.pos;
-
-        loop {
-            let start = self.pos;
-            let explicit = self.indicator(b'?');
-            let key = if explicit {
-                self.block_entry(indent, depth + 1, BlockEntry::ExplicitMapping)?
-            } else if self.indicator(b':') {
-                self.empty(self.pos)?
-            } else {
-                let key = self.implicit_block_key(indent, depth + 1)?;
-                if !self.valid_implicit_key(start) {
-                    return Err(self
-                        .error("an implicit key must fit on one line of at most 1024 characters"));
-                }
-
-                key
-            };
-
-            let has_value = self.indicator(b':') && (!explicit || self.column() == indent);
-            let value = if has_value {
-                let entry = if explicit {
-                    self.check_block_indentation()?;
-                    BlockEntry::ExplicitMapping
-                } else {
-                    BlockEntry::ImplicitMappingValue
-                };
-                self.block_entry(indent, depth + 1, entry)?
-            } else if explicit {
-                self.empty(self.nodes[key.0].span.end)?
-            } else {
-                return Err(self.error("expected ':' after mapping key"));
-            };
-
-            end = end
-                .max(self.nodes[key.0].span.end)
-                .max(self.nodes[value.0].span.end);
-            entries.push(Entry {
-                key,
-                value,
-                span: Span { start, end },
-            });
-            if self.column() != indent
-                || (indent == 0 && self.boundary())
-                || !(self.indicator(b'?') || self.indicator(b':') || self.simple_colon().is_some())
-            {
-                break;
+        start: usize,
+        end: usize,
+        explicit: bool,
+    ) -> Result<Event<'source>> {
+        if !explicit {
+            self.spaces();
+            if !self.valid_implicit_key(start) {
+                return Err(
+                    self.error("an implicit key must fit on one line of at most 1024 characters")
+                );
             }
-
-            self.check_block_indentation()?;
         }
-
-        let kind = NodeKind::Mapping {
-            entries: entries.finish(),
-            style: CollectionStyle::Block,
-        };
-        self.finish_node_at(id, kind, end)
+        if self.indicator(b':') && (!explicit || self.column() == indent) {
+            let entry = if explicit {
+                self.check_block_indentation()?;
+                BlockEntry::ExplicitMapping
+            } else {
+                BlockEntry::ImplicitMappingValue
+            };
+            self.block_entry(indent, depth, entry)
+        } else if explicit {
+            self.empty(end)
+        } else {
+            Err(self.error("expected ':' after mapping key"))
+        }
     }
 
-    fn check_mapping(&mut self, id: NodeId, entries: &[Entry]) -> Result<()> {
-        // Scalar keys can be compared now. Aliases in other keys may refer
-        // to an enclosing collection that is still being parsed.
-        if !crate::keys::check_immediate(&self.nodes, entries)? {
-            self.deferred_keys.push(id);
+    #[inline]
+    fn more_block_entries(&self, indent: usize) -> Result<bool> {
+        if self.column() != indent
+            || (indent == 0 && self.boundary())
+            || !(self.indicator(b'?') || self.indicator(b':') || self.simple_colon().is_some())
+        {
+            return Ok(false);
         }
-        Ok(())
+
+        self.check_block_indentation()?;
+
+        Ok(true)
     }
 
     /// The cursor is at the colon, after any separation following the key.
@@ -1179,7 +1122,7 @@ impl<'source> Parser<'source> {
     }
 
     #[inline]
-    fn implicit_block_key(&mut self, indent: usize, depth: usize) -> Result<NodeId> {
+    fn implicit_block_key(&mut self, indent: usize, depth: usize) -> Result<Event<'source>> {
         // Lookahead has already scanned a plain key up to the colon. Keep the
         // separation before the colon out of the scalar's span and value.
         let start = self.pos;
@@ -1188,22 +1131,14 @@ impl<'source> Parser<'source> {
             self.next_byte().is_none_or(is_space),
         ) && let Some((end, colon)) = self.plain_lookahead()
         {
-            self.check_depth(depth)?;
-            self.reserve_element()?;
-            self.pos = colon;
-            let span = Span { start, end };
-            let value = Cow::Borrowed(&self.source[start..end]);
-            let kind = self.scalar(None, value, ScalarStyle::Plain, span)?;
-            return Ok(self.push_node(span, kind));
+            return self.scanned_plain(depth, end, colon);
         }
 
-        let key = self.inline(CollectionStyle::Block, signed(indent), depth)?;
-        self.spaces();
-        Ok(key)
+        self.inline(CollectionStyle::Block, signed(indent), depth)
     }
 
     #[inline]
-    fn implicit_mapping_value(&mut self, indent: usize, depth: usize) -> Result<NodeId> {
+    fn implicit_mapping_value(&mut self, indent: usize, depth: usize) -> Result<Event<'source>> {
         // Quoted scalars and flow collections have an explicit end. Parse them
         // once and let finish_line reject a trailing mapping separator.
         if !matches!(self.byte(), Some(b'[' | b'{' | b'\'' | b'"')) {
@@ -1216,9 +1151,57 @@ impl<'source> Parser<'source> {
             }
         }
 
-        let value = self.inline(CollectionStyle::Block, signed(indent), depth)?;
-        self.finish_line()?;
-        Ok(value)
+        self.inline_block(signed(indent), depth)
+    }
+
+    #[inline]
+    fn scanned_plain(&mut self, depth: usize, end: usize, next: usize) -> Result<Event<'source>> {
+        self.check_depth(depth)?;
+        self.reserve_element()?;
+        let span = Span {
+            start: self.pos,
+            end,
+        };
+        let value = Cow::Borrowed(&self.source[self.pos..end]);
+        self.pos = next;
+        self.scalar(Prefix::new(span.start), value, ScalarStyle::Plain, span)
+    }
+
+    #[inline]
+    fn inline_block(&mut self, parent: isize, depth: usize) -> Result<Event<'source>> {
+        // Lookahead already found the end of this line. If the next
+        // nonempty line is a sibling, consume its indentation only once.
+        let bytes = self.source.as_bytes();
+        if let Some((end, delimiter)) = self.plain_lookahead()
+            && end > self.pos
+            && bytes.get(delimiter) == Some(&b'\n')
+            && plain_start(bytes[self.pos], self.next_byte().is_none_or(is_space))
+        {
+            let next = delimiter + 1;
+            let mut pos = next;
+            while bytes.get(pos) == Some(&b' ') {
+                pos += 1;
+            }
+            if signed(pos - next) <= parent
+                && !matches!(bytes.get(pos), Some(b'\r' | b'\n' | b'\t' | b'#'))
+            {
+                let event = self.scanned_plain(depth, end, pos)?;
+                self.line_start = next;
+                return Ok(event);
+            }
+        }
+        let value = self.inline(CollectionStyle::Block, parent, depth)?;
+        self.end_inline(value)
+    }
+
+    #[inline]
+    fn end_inline(&mut self, mut event: Event<'source>) -> Result<Event<'source>> {
+        if let EventKind::Collection(start) = &mut event.kind {
+            start.finish_line = true;
+        } else {
+            self.finish_line()?;
+        }
+        Ok(event)
     }
 
     fn tag_prefix(&self, handle: &str) -> Option<&'source str> {
@@ -1286,7 +1269,12 @@ impl<'source> Parser<'source> {
     }
 
     /// Returns the end of the last property, before trailing separation.
-    fn properties(&mut self, id: NodeId, context: CollectionStyle, parent: isize) -> Result<usize> {
+    fn properties(
+        &mut self,
+        node: &mut Prefix<'source>,
+        context: CollectionStyle,
+        parent: isize,
+    ) -> Result<usize> {
         // The property delimiters are all ASCII. Scanning by byte therefore
         // leaves the cursor on a character boundary even for non-ASCII names.
         let mut end = self.pos;
@@ -1309,20 +1297,23 @@ impl<'source> Parser<'source> {
                     return Err(self.error("empty anchor name"));
                 }
 
-                if self.nodes[id.0].anchor().is_some() {
+                if node.properties.anchor(node.start).is_some() {
                     return Err(self.error("duplicate anchor property"));
                 }
 
-                let node = &mut self.nodes[id.0];
                 if let Properties::Tag(Some(tagged)) = &mut node.properties {
                     tagged.anchor = Some(Anchor { name, start });
                 } else {
-                    debug_assert_eq!(start, node.span.start);
+                    debug_assert_eq!(start, node.start);
                     node.properties = Properties::Anchor(name);
                 }
-                self.anchors.insert(name, id);
+                if let Some((previous, target)) =
+                    self.latest_anchor.replace((name, self.next_index))
+                {
+                    self.earlier_anchors.insert(previous, target);
+                }
             } else {
-                if self.nodes[id.0].tag().is_some() {
+                if node.properties.tag().is_some() {
                     return Err(self.error(schema::DUPLICATE_TAG));
                 }
 
@@ -1363,10 +1354,9 @@ impl<'source> Parser<'source> {
                     },
                     value,
                 };
-                let node = &mut self.nodes[id.0];
                 node.properties = Properties::Tag(Some(Box::new(Tagged {
                     tag,
-                    anchor: node.anchor(),
+                    anchor: node.properties.anchor(node.start),
                     scalar_offset: 0,
                 })));
             }
@@ -1393,161 +1383,69 @@ impl<'source> Parser<'source> {
     }
 
     #[inline]
-    fn inline(&mut self, context: CollectionStyle, parent: isize, depth: usize) -> Result<NodeId> {
+    fn inline(
+        &mut self,
+        context: CollectionStyle,
+        parent: isize,
+        depth: usize,
+    ) -> Result<Event<'source>> {
         self.check_depth(depth)?;
-
-        // Scalars and aliases have no children or properties to register before
-        // parsing. Append their completed node without an empty placeholder.
-        if !matches!(self.byte(), Some(b'!' | b'&' | b'[' | b'{')) {
-            self.reserve_element()?;
-            let start = self.pos;
-            let kind = self.inline_kind(context, parent, depth, start, None)?;
-            return Ok(self.push_node(
-                Span {
-                    start,
-                    end: self.pos,
-                },
-                kind,
-            ));
-        }
-
-        let id = self.empty(self.pos)?;
-        let property_end = self.properties(id, context, parent)?;
-        let kind = self.inline_kind(context, parent, depth, property_end, Some(id))?;
-        self.finish_node(id, kind)
-    }
-
-    #[inline]
-    fn push_node(&mut self, span: Span, kind: NodeKind<'source>) -> NodeId {
-        let id = NodeId(self.nodes.len());
-        let node = Node {
-            span,
-            properties: Properties::Tag(None),
-            kind,
-        };
-        if self.nodes.len() == self.nodes.capacity() {
-            self.grow_and_push_node(node);
+        self.reserve_element()?;
+        let mut prefix = Prefix::new(self.pos);
+        let property_end = if matches!(self.byte(), Some(b'!' | b'&')) {
+            self.properties(&mut prefix, context, parent)?
         } else {
-            self.nodes.push(node);
-        }
-        id
-    }
-
-    #[cold]
-    fn grow_and_push_node(&mut self, node: Node<'source>) {
-        let len = self.nodes.len();
-        if self.rest().len() < self.source.len() / 4 {
-            // Near the end of the input, growing by a quarter usually fits
-            // the remaining nodes without doubling the whole arena.
-            let additional = len.div_ceil(4).min(self.options.max_nodes - len);
-            self.nodes.reserve_exact(additional);
-        } else if len == MAX_INITIAL_NODES {
-            // The first few hundred nodes give us a better estimate of the
-            // input density. Skip intermediate copies, but bound the estimate
-            // in case the rest of the input is one long scalar.
-            let factor = self.source.len().div_ceil(self.pos.max(1)).clamp(2, 16);
-            let capacity = (len * factor).min(self.options.max_nodes);
-            self.nodes.reserve_exact(capacity - len);
-        }
-        self.nodes.push(node);
-    }
-
-    fn finish_node(&mut self, id: NodeId, kind: NodeKind<'source>) -> Result<NodeId> {
-        let end = match &kind {
-            NodeKind::Scalar(_) => self.nodes[id.0].span.end,
-            _ => self.pos,
+            self.pos
         };
-        self.finish_node_at(id, kind, end)
+        self.inline_kind(context, parent, property_end, prefix)
     }
 
-    #[inline]
-    fn finish_node_at(
-        &mut self,
-        id: NodeId,
-        kind: NodeKind<'source>,
-        end: usize,
-    ) -> Result<NodeId> {
-        if let Some(entries) = kind.mapping_entries() {
-            self.check_mapping(id, entries)?;
-        }
-        let node = &mut self.nodes[id.0];
-        if matches!(kind, NodeKind::Alias { .. })
-            && !matches!(node.properties, Properties::Tag(None))
-        {
-            return Err(self.error("aliases cannot have node properties"));
-        }
-
-        node.span.end = end;
-        node.kind = kind;
-
-        let collection = match node.kind {
-            NodeKind::Sequence { .. } => Collection::Sequence,
-            NodeKind::Mapping { .. } => Collection::Mapping,
-            NodeKind::Scalar(_) | NodeKind::Alias { .. } => return Ok(id),
-        };
-        if let Some(tag) = node.tag()
-            && let Some(core) = CoreType::from_tag(&tag.value)
-            && !core.matches_collection(collection)
-        {
-            return Err(Error::new(schema::TAG_KIND_MISMATCH, node.span));
-        }
-        Ok(id)
+    fn empty_scalar(&self, prefix: Prefix<'source>, offset: usize) -> Result<Event<'source>> {
+        self.scalar(
+            prefix,
+            Cow::Borrowed(""),
+            ScalarStyle::Plain,
+            Span::empty(offset),
+        )
     }
 
-    fn empty_scalar(
-        &mut self,
-        existing: Option<NodeId>,
-        offset: usize,
-    ) -> Result<NodeKind<'source>> {
-        let span = Span::empty(offset);
-        self.scalar(existing, Cow::Borrowed(""), ScalarStyle::Plain, span)
-    }
-
-    // An anchor or tag can reserve a node before we read its content.
-    // Resolve the scalar once, with that node's tag if it has one.
-    #[inline]
+    #[expect(
+        clippy::inline_always,
+        reason = "Specialize scalar resolution for plain text without properties"
+    )]
+    #[inline(always)]
     fn scalar(
-        &mut self,
-        existing: Option<NodeId>,
+        &self,
+        mut prefix: Prefix<'source>,
         value: Cow<'source, str>,
         style: ScalarStyle,
         span: Span,
-    ) -> Result<NodeKind<'source>> {
-        let node = existing.map(|id| &mut self.nodes[id.0]);
-        let tag = node
-            .as_deref()
-            .and_then(Node::tag)
-            .map(|tag| tag.value.as_ref());
+    ) -> Result<Event<'source>> {
+        let tag = prefix.properties.tag().map(|tag| tag.value.as_ref());
         let resolved_type = schema::resolve(&value, style, tag).map_err(|error| {
-            let span = match (error, node.as_deref()) {
-                (ScalarError::WrongKind, Some(node)) => Span {
-                    start: node.span.start,
+            let span = if matches!(error, ScalarError::WrongKind) {
+                Span {
+                    start: prefix.start,
                     end: span.end,
-                },
-                _ => span,
+                }
+            } else {
+                span
             };
             Error::new(error.message(), span)
         })?;
-
-        if let Some(node) = node {
-            // The cursor may already be past a block scalar or an omitted
-            // value. Save the token end before finishing the reserved node.
-            node.span.end = span.end;
-            match &mut node.properties {
-                Properties::Anchor(prefix) => {
-                    *prefix = &self.source[node.span.start + 1..span.start];
-                }
-                Properties::Tag(Some(tagged)) => {
-                    tagged.scalar_offset = span.start - node.span.start;
-                }
-                Properties::Tag(None) => {}
-            }
+        match &mut prefix.properties {
+            Properties::Anchor(name) => *name = &self.source[prefix.start + 1..span.start],
+            Properties::Tag(Some(tagged)) => tagged.scalar_offset = span.start - prefix.start,
+            Properties::Tag(None) => {}
         }
-        Ok(NodeKind::Scalar(Scalar {
-            value,
-            style,
-            resolved_type,
-        }))
+        Ok(prefix.event(
+            span.end,
+            EventKind::Scalar(Scalar {
+                value,
+                style,
+                resolved_type,
+            }),
+        ))
     }
 
     #[inline]
@@ -1555,210 +1453,121 @@ impl<'source> Parser<'source> {
         &mut self,
         context: CollectionStyle,
         parent: isize,
-        depth: usize,
         empty_at: usize,
-        existing: Option<NodeId>,
-    ) -> Result<NodeKind<'source>> {
+        prefix: Prefix<'source>,
+    ) -> Result<Event<'source>> {
         match self.byte() {
             None | Some(b'\r' | b'\n' | b'#' | b',' | b']' | b'}') => {
-                self.empty_scalar(existing, empty_at)
+                self.empty_scalar(prefix, empty_at)
             }
             Some(b':') if context.is_node_separator(self.next_byte()) => {
-                self.empty_scalar(existing, empty_at)
+                self.empty_scalar(prefix, empty_at)
             }
-            Some(b'[') => self.flow_sequence(parent, depth),
-            Some(b'{') => self.flow_mapping(parent, depth),
-            Some(b'\'' | b'"') => self.quoted(parent, existing),
+            Some(open @ (b'[' | b'{')) => {
+                let kind = if open == b'[' {
+                    Collection::Sequence
+                } else {
+                    Collection::Mapping
+                };
+                let event = prefix.event(
+                    self.pos,
+                    EventKind::Collection(CollectionStart {
+                        kind,
+                        style: CollectionStyle::Flow,
+                        indent: parent,
+                        finish_line: false,
+                    }),
+                );
+                self.pos += 1;
+                self.flow_space(parent)?;
+                Ok(event)
+            }
+            Some(b'\'' | b'"') => self.quoted(parent, prefix),
             Some(b'*') => {
                 self.pos += 1;
                 let start = self.pos;
-
                 while self
                     .byte()
                     .is_some_and(|b| !is_space(b) && !b"[]{},".contains(&b))
                 {
-                    self.pos += self.rest().chars().next().map_or(0, char::len_utf8);
+                    self.pos += 1;
                 }
-
                 let name = &self.source[start..self.pos];
                 let target = self
-                    .anchors
-                    .get(name)
-                    .copied()
+                    .latest_anchor
+                    .filter(|(anchor, _)| *anchor == name)
+                    .map(|(_, target)| target)
+                    .or_else(|| self.earlier_anchors.get(name).copied())
                     .ok_or_else(|| self.error("unknown alias"))?;
-                Ok(NodeKind::Alias { name, target })
+                if !matches!(prefix.properties, Properties::Tag(None)) {
+                    return Err(self.error("aliases cannot have node properties"));
+                }
+                Ok(prefix.event(self.pos, EventKind::Alias { name, target }))
             }
-            Some(first) => self.plain(first, context, parent, existing),
+            Some(first) => self.plain(first, context, parent, prefix),
         }
     }
 
-    fn flow_value_start(&mut self, key: NodeId) -> Result<()> {
-        self.pos += 1;
-        let json_key = matches!(
-            &self.nodes[key.0].kind,
-            NodeKind::Sequence { .. }
-                | NodeKind::Mapping { .. }
-                | NodeKind::Scalar(Scalar {
-                    style: ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted,
-                    ..
-                })
-        );
-        if !json_key && !CollectionStyle::Flow.is_node_separator(self.byte()) {
-            return Err(self.error("a flow value after a YAML key must be separated by whitespace"));
-        }
-
-        Ok(())
-    }
-
-    fn flow_pair(
+    #[inline]
+    fn flow_value(
         &mut self,
-        start: usize,
-        key: NodeId,
+        json_key: bool,
+        end: usize,
         closing: u8,
         parent: isize,
         depth: usize,
-    ) -> Result<Entry> {
-        let value = if self.byte() == Some(b':') {
-            self.flow_value_start(key)?;
-            let indicator_end = self.pos;
-            self.flow_space(parent)?;
-            if self
-                .byte()
-                .is_some_and(|byte| byte == b',' || byte == closing)
-            {
-                self.empty(indicator_end)?
-            } else {
-                self.inline(CollectionStyle::Flow, parent, depth)?
-            }
+    ) -> Result<Event<'source>> {
+        if self.byte() != Some(b':') {
+            return self.empty(end);
+        }
+        self.pos += 1;
+        if !json_key && !CollectionStyle::Flow.is_node_separator(self.byte()) {
+            return Err(self.error("a flow value after a YAML key must be separated by whitespace"));
+        }
+        let indicator_end = self.pos;
+        self.flow_space(parent)?;
+        if self
+            .byte()
+            .is_some_and(|byte| byte == b',' || byte == closing)
+        {
+            self.empty(indicator_end)
         } else {
-            self.empty(self.nodes[key.0].span.end)?
-        };
-
-        Ok(Entry {
-            key,
-            value,
-            span: Span {
-                start,
-                end: self.nodes[value.0].span.end,
-            },
-        })
+            self.inline(CollectionStyle::Flow, parent, depth)
+        }
     }
 
-    fn flow_sequence(&mut self, parent: isize, depth: usize) -> Result<NodeKind<'source>> {
-        self.pos += 1;
-        self.flow_space(parent)?;
-
-        let mut items = Children::Empty;
-
-        while self.byte() != Some(b']') {
-            if self.boundary() {
-                return Err(self.error("unterminated flow sequence"));
-            }
-
-            let start = self.pos;
-            let explicit = self.indicator(b'?');
-            if explicit {
-                self.pos += 1;
-                self.flow_space(parent)?;
-            }
-
-            if !explicit && self.byte() == Some(b',') {
-                return Err(self.error("empty flow sequence entry"));
-            }
-
-            // A following colon makes this item a key one level deeper. Track its
-            // deepest descendant so recognizing the pair does not require a second walk.
-            let previous_deepest = std::mem::take(&mut self.deepest_node);
-            let key = self.inline(CollectionStyle::Flow, parent, depth + 1)?;
-
-            self.flow_space(parent)?;
-            if self.byte() == Some(b':') || explicit {
-                self.check_depth(self.deepest_node + 1)?;
-                if !explicit && !self.valid_implicit_key(start) {
-                    return Err(self.error("invalid implicit flow pair key"));
-                }
-
-                let entry = self.flow_pair(start, key, b']', parent, depth + 2)?;
-                let pair = self.empty(start)?;
-                self.nodes[pair.0].span.end = entry.span.end;
-                self.nodes[pair.0].kind = NodeKind::Mapping {
-                    entries: Box::new([entry]),
-                    style: CollectionStyle::Flow,
-                };
-
-                items.push(pair);
-
-                self.flow_space(parent)?;
-            } else {
-                items.push(key);
-            }
-            self.deepest_node = self.deepest_node.max(previous_deepest);
-
-            match self.byte() {
-                Some(b',') => {
-                    self.pos += 1;
-                    self.flow_space(parent)?;
-                }
-                Some(b']') => break,
-                _ => return Err(self.error("expected ',' or ']'")),
-            }
+    #[inline]
+    fn flow_key(&mut self, parent: isize, depth: usize) -> Result<Event<'source>> {
+        if self.boundary() {
+            return Err(self.error("unterminated flow mapping"));
         }
-
-        self.pos += 1;
-        Ok(NodeKind::Sequence {
-            items: items.finish(),
-            style: CollectionStyle::Flow,
-        })
+        if self.byte() == Some(b',') {
+            return Err(self.error("empty flow mapping entry"));
+        }
+        if self.indicator(b'?') {
+            self.pos += 1;
+            self.flow_space(parent)?;
+        }
+        self.inline(CollectionStyle::Flow, parent, depth)
     }
 
-    fn flow_mapping(&mut self, parent: isize, depth: usize) -> Result<NodeKind<'source>> {
-        self.pos += 1;
-        self.flow_space(parent)?;
-
-        let mut entries = Children::Empty;
-
-        while self.byte() != Some(b'}') {
-            if self.boundary() {
-                return Err(self.error("unterminated flow mapping"));
-            }
-
-            let start = self.pos;
-            if self.byte() == Some(b',') {
-                return Err(self.error("empty flow mapping entry"));
-            }
-
-            if self.indicator(b'?') {
+    #[inline]
+    fn flow_separator(&mut self, parent: isize, closing: u8) -> Result<()> {
+        match self.byte() {
+            Some(b',') => {
                 self.pos += 1;
-                self.flow_space(parent)?;
+                self.flow_space(parent)
             }
-
-            let key = self.inline(CollectionStyle::Flow, parent, depth + 1)?;
-
-            self.flow_space(parent)?;
-            entries.push(self.flow_pair(start, key, b'}', parent, depth + 1)?);
-
-            self.flow_space(parent)?;
-
-            match self.byte() {
-                Some(b',') => {
-                    self.pos += 1;
-                    self.flow_space(parent)?;
-                }
-                Some(b'}') => break,
-                _ => return Err(self.error("expected ',' or '}'")),
-            }
+            Some(byte) if byte == closing => Ok(()),
+            _ if closing == b']' => Err(self.error("expected ',' or ']'")),
+            _ => Err(self.error("expected ',' or '}'")),
         }
-
-        self.pos += 1;
-        Ok(NodeKind::Mapping {
-            entries: entries.finish(),
-            style: CollectionStyle::Flow,
-        })
     }
 
     // Mapping lookahead already scanned the first line of a plain scalar,
     // whether it found a key separator or an ordinary value. Return the end
     // of the content and the delimiter after any trailing spaces.
+    #[inline]
     fn plain_lookahead(&self) -> Option<(usize, usize)> {
         let start = self.pos;
         let scanned_end = self
@@ -1779,8 +1588,8 @@ impl<'source> Parser<'source> {
         first: u8,
         context: CollectionStyle,
         parent: isize,
-        existing: Option<NodeId>,
-    ) -> Result<NodeKind<'source>> {
+        prefix: Prefix<'source>,
+    ) -> Result<Event<'source>> {
         let start = self.pos;
         let is_flow_indicator = |byte| {
             context == CollectionStyle::Flow && matches!(byte, b',' | b'[' | b']' | b'{' | b'}')
@@ -1868,7 +1677,7 @@ impl<'source> Parser<'source> {
                 Cow::Owned(text)
             },
         );
-        self.scalar(existing, value, ScalarStyle::Plain, Span { start, end })
+        self.scalar(prefix, value, ScalarStyle::Plain, Span { start, end })
     }
 
     /// Consume folded or escaped breaks, leaving a tab in the indentation for
@@ -1907,7 +1716,7 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-    fn quoted(&mut self, parent: isize, existing: Option<NodeId>) -> Result<NodeKind<'source>> {
+    fn quoted(&mut self, parent: isize, prefix: Prefix<'source>) -> Result<Event<'source>> {
         // A parent of -1 allows continuation at any column.
         let parent = if self.options.allow_under_indented_flow_nodes {
             -1
@@ -1941,6 +1750,7 @@ impl<'source> Parser<'source> {
                                 Cow::Owned(s)
                             },
                         );
+                        self.characters.allow(self.source, start, self.pos);
                         let style = if quote == b'\'' {
                             ScalarStyle::SingleQuoted
                         } else {
@@ -1948,16 +1758,19 @@ impl<'source> Parser<'source> {
                         };
 
                         // A quoted scalar without properties always resolves to a string.
-                        if existing.is_none() {
-                            return Ok(NodeKind::Scalar(Scalar {
-                                value,
-                                style,
-                                resolved_type: schema::ScalarType::String,
-                            }));
+                        if matches!(prefix.properties, Properties::Tag(None)) {
+                            return Ok(prefix.event(
+                                self.pos,
+                                EventKind::Scalar(Scalar {
+                                    value,
+                                    style,
+                                    resolved_type: schema::ScalarType::String,
+                                }),
+                            ));
                         }
 
                         return self.scalar(
-                            existing,
+                            prefix,
                             value,
                             style,
                             Span {
@@ -2083,7 +1896,7 @@ impl<'source> Parser<'source> {
         Ok(value)
     }
 
-    fn block_scalar(&mut self, parent: isize, id: NodeId) -> Result<NodeKind<'source>> {
+    fn block_scalar(&mut self, parent: isize, prefix: Prefix<'source>) -> Result<Event<'source>> {
         let start = self.pos;
         let folded = self.byte() == Some(b'>');
         self.pos += 1;
@@ -2172,7 +1985,7 @@ impl<'source> Parser<'source> {
         };
 
         self.scalar(
-            Some(id),
+            prefix,
             Cow::Owned(content.finish(chomp)),
             style,
             Span { start, end },
