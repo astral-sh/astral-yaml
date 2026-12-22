@@ -1,10 +1,11 @@
 //! Borrowed syntax used by the deserializer, from a parsed stream or a pending edit.
 
-use crate::comments::CommentCache;
 use crate::{AttachedComment, Error};
+use astral_yaml::comments::CommentIndex;
 use astral_yaml::schema::ScalarType;
 use astral_yaml::{Budget, NodeId, ScalarStyle, Span, Stream};
 use std::borrow::Cow;
+use std::cell::OnceCell;
 
 /// The input chooses a borrowed node representation at compile time. A parsed
 /// document can then be deserialized directly from its syntax tree, even when
@@ -35,14 +36,16 @@ pub(super) trait Node<'input, 'de>: Copy {
 
 pub(super) struct Parsed<'input, 'de> {
     stream: &'input Stream<'de>,
-    comments: CommentCache<'de>,
+    document: usize,
+    comments: OnceCell<Result<CommentIndex<'de>, astral_yaml::Error>>,
 }
 
 impl<'input, 'de> Parsed<'input, 'de> {
     pub(super) fn new(stream: &'input Stream<'de>, document: usize) -> Self {
         Self {
             stream,
-            comments: CommentCache::new(document),
+            document,
+            comments: OnceCell::new(),
         }
     }
 }
@@ -63,7 +66,13 @@ impl<'de> Input<'de> for Parsed<'_, 'de> {
     }
 
     fn comments(&self, id: NodeId, budget: &Budget) -> Result<Vec<AttachedComment<'de>>, Error> {
-        Ok(self.comments.get(self.stream, id, budget)?.to_vec())
+        let index = self
+            .comments
+            .get_or_init(|| CommentIndex::with_work_budget(self.stream, self.document, budget));
+        match index {
+            Ok(index) => Ok(index.subtree(id).to_vec()),
+            Err(error) => Err((*error).into()),
+        }
     }
 }
 
@@ -251,5 +260,56 @@ impl<'input, 'de: 'input> Scalar<'input, 'de> for EditedScalar<'de> {
 
     fn span(self) -> Option<Span> {
         self.span
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Budget, Input, Parsed};
+
+    #[test]
+    fn indexing_is_bounded_and_cached_including_failures() {
+        let stream = astral_yaml::parse("42 # note\n").unwrap();
+        let root = stream.documents()[0].root;
+        let mut spans = Vec::new();
+
+        // Two lines, one node, and one comment ownership record.
+        for limit in 0..=4 {
+            let budget = Budget::new(limit);
+            let parsed = Parsed::new(&stream, 0);
+            let result = parsed.comments(root, &budget);
+            if limit == 4 {
+                assert_eq!(result.unwrap().len(), 1);
+                assert_eq!(budget.remaining(), 0);
+                assert_eq!(parsed.comments(root, &budget).unwrap().len(), 1);
+            } else {
+                let error = result.unwrap_err();
+                let budget = Budget::new(100);
+                assert_eq!(parsed.comments(root, &budget).unwrap_err(), error);
+                assert_eq!(budget.remaining(), 100);
+                spans.push((
+                    format!("budget {limit}: {}", error.message),
+                    error.location.unwrap().span,
+                ));
+            }
+        }
+        insta::assert_snapshot!(astral_yaml_dev::span_snapshot(stream.source(), spans), @"
+          |
+        1 | 42 # note
+          | ^^ ^^^^^^^ budget 1: deserialization resource limit exceeded
+          | |  |
+          | |  budget 3: deserialization resource limit exceeded
+          | budget 0: deserialization resource limit exceeded
+          | budget 2: deserialization resource limit exceeded
+        ");
+    }
+
+    #[test]
+    fn documents_without_comments_do_not_build_a_tree() {
+        let stream = astral_yaml::parse("---\n1 # first\n---\n2\n").unwrap();
+        let budget = Budget::new(0);
+        let parsed = Parsed::new(&stream, 1);
+        let root = stream.documents()[1].root;
+        assert_eq!(parsed.comments(root, &budget).unwrap(), []);
     }
 }

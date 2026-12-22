@@ -5,7 +5,6 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
 mod commented;
-mod comments;
 mod de;
 #[cfg(feature = "editable")]
 mod editable;
@@ -23,10 +22,10 @@ pub mod with;
 
 pub use astral_yaml::{
     Budget, CollectionStyle, ParseOptions,
+    comments::{AttachedComment, CommentPlacement},
     emit::{EmitOptions, ListIndentation, QuotingStyle},
 };
 pub use commented::Commented;
-pub use comments::{AttachedComment, CommentPlacement};
 pub use de::{
     from_document, from_document_with_work_budget, from_str, from_str_with_options, from_stream,
     from_stream_with_work_budget,
