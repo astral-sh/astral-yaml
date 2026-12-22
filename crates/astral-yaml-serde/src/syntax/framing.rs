@@ -128,9 +128,9 @@ pub(super) fn prepare(
     };
     let mut insertions: Vec<_> = layout
         .inline
-        .slots
+        .end
         .iter()
-        .filter_map(|slot| match slot {
+        .filter_map(|(_, slot)| match slot {
             EndSlot::Retained(_) => None,
             EndSlot::Missing(at) => Some(*at),
         })
@@ -429,8 +429,8 @@ impl RootKind {
 /// Use the root's own headers first, then document markers, preserving comment order.
 struct InlineLayout {
     start: Option<usize>,
-    end: Vec<usize>,
-    slots: Vec<EndSlot>,
+    /// End marker slots in ascending order of comment index.
+    end: Vec<(usize, EndSlot)>,
     moved: HashSet<usize>,
 }
 
@@ -550,11 +550,9 @@ impl InlineLayout {
             .iter()
             .any(|comment| kind.needs_suffix_boundary(comment))
             && end.first().is_some_and(|&index| suffix_start < index);
-        let slots = end_slots(original, root, body, &end, &occupied, reserve_boundary);
         Self {
             start,
-            end,
-            slots,
+            end: end_slots(original, root, body, &end, &occupied, reserve_boundary),
             moved,
         }
     }
@@ -593,7 +591,7 @@ fn end_slots(
     end: &[usize],
     occupied: &HashSet<usize>,
     reserve_boundary: bool,
-) -> Vec<EndSlot> {
+) -> Vec<(usize, EndSlot)> {
     let mut free = original
         .end_marker
         .iter()
@@ -614,7 +612,7 @@ fn end_slots(
     }
     let mut previous = 0;
     let mut suffix = end.iter().copied().peekable();
-    let mut slots = Vec::new();
+    let mut slots = Vec::with_capacity(end.len());
     for (index, comment) in root.comments.iter().enumerate() {
         if suffix.peek() == Some(&index) {
             suffix.next();
@@ -622,8 +620,8 @@ fn end_slots(
                 free.next();
             }
             let next = following[index].map_or(original.text.len(), Span::start);
-            if free.peek().is_some_and(|marker| marker.end() <= next) {
-                slots.push(EndSlot::Retained(free.next().expect("available marker")));
+            let slot = if let Some(marker) = free.next_if(|marker| marker.end() <= next) {
+                EndSlot::Retained(marker)
             } else {
                 let at = if following[index].is_some() {
                     original.text[..next]
@@ -632,8 +630,9 @@ fn end_slots(
                 } else {
                     original.text.len()
                 };
-                slots.push(EndSlot::Missing(at));
-            }
+                EndSlot::Missing(at)
+            };
+            slots.push((index, slot));
         }
         if let Some(span) = comment.span.filter(|&span| !body.contains(span)) {
             previous = span.end();
@@ -935,13 +934,11 @@ impl RootLayout {
                         .map_or(0, |index| index + 1);
                     return Some(Anchor::before_marker(at, comment.placement));
                 }
-                let slot = self.inline.end.partition_point(|&inline| inline <= index);
-                if let Some(slot) = self.inline.slots.get(slot).filter(|slot| {
-                    slot.marker().is_some_and(|marker| {
-                        next.is_none_or(|next| marker.start() <= next.span.start())
-                    })
-                }) {
-                    let marker = slot.marker()?;
+                let end = &self.inline.end;
+                let slot = end.partition_point(|&(inline, _)| inline <= index);
+                if let Some(marker) = end.get(slot).and_then(|(_, slot)| slot.marker())
+                    && next.is_none_or(|next| marker.start() <= next.span.start())
+                {
                     return Some(Anchor::before_marker(marker.start(), comment.placement));
                 }
                 let marker = original
@@ -961,8 +958,11 @@ impl RootLayout {
                 let marker = if self.inline.start == Some(index) {
                     original.start_marker?
                 } else {
-                    let slot = self.inline.end.binary_search(&index).ok()?;
-                    self.inline.slots.get(slot)?.marker()?
+                    let end = &self.inline.end;
+                    let slot = end
+                        .binary_search_by_key(&index, |&(inline, _)| inline)
+                        .ok()?;
+                    end[slot].1.marker()?
                 };
                 Some(Anchor {
                     at: line_end(&original.text, marker.end()),
