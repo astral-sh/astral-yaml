@@ -253,7 +253,7 @@ impl<O: FlowWrite<Error>> Serializer<O> {
         scope: &mut Scope,
     ) -> Result<()> {
         let options = self.options;
-        self.position = Position::Inline(0);
+        let position = std::mem::replace(&mut self.position, Position::Inline(0));
         self.key = KeyState::Key;
 
         // Editable fragments retain explicit keys and stable enum-tag offsets.
@@ -280,6 +280,7 @@ impl<O: FlowWrite<Error>> Serializer<O> {
             self.keys.insert_node(scope, range);
         }
         self.key = KeyState::Value;
+        self.position = position;
         Ok(())
     }
 
@@ -602,9 +603,8 @@ impl<'ser, O: FlowWrite<Error>> ser::Serializer for &'ser mut Serializer<O> {
         let mut scope = self.keys.scope();
         let mut first = true;
         while let Some((key, value)) = next {
-            let position = layout.entry(&mut self.output, first)?;
+            self.position = layout.entry(&mut self.output, first)?;
             self.write_key(&key, layout, &mut scope)?;
-            self.position = position;
             value.serialize(&mut *self)?;
             next = iter.next();
             first = false;
@@ -811,10 +811,8 @@ impl<O: FlowWrite<Error>> SerializeMap for Compound<'_, O> {
         }
 
         self.separator()?;
-        let position = self.serializer.position;
         self.serializer
             .write_key(key, self.layout, &mut self.key_scope)?;
-        self.serializer.position = position;
         self.state = CompoundState::MapValue;
         Ok(())
     }
