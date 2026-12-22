@@ -108,13 +108,32 @@ impl<'a> Input<'a> {
         mode: DocumentMode,
         options: ParseOptions,
     ) -> PyResult<Bound<'py, PyAny>> {
-        match self {
-            Self::Text(text) => documents(py, text, None, mode, options),
+        let source;
+        let (text, encoded) = match self {
+            Self::Text(text) => (text.as_ref(), None),
             Self::Bytes(bytes) => {
-                let source = Source::with_limit(bytes, options.max_input_bytes)
+                source = Source::with_limit(bytes, options.max_input_bytes)
                     .map_err(|err| YAMLError::new_err(err.to_string()))?;
-                documents(py, source.text(), Some(&source), mode, options)
+                (source.text(), Some(&source))
             }
+        };
+
+        let stream = astral_yaml::parse_with_options(text, options)
+            .map_err(|error| load_error(error.message, error.location, encoded))?;
+        let mut loader = Loader {
+            py,
+            stream: &stream,
+            encoded,
+            anchors: HashMap::new(),
+            key_work: Budget::new(MAX_NUMERIC_KEY_WORK),
+        };
+        match mode {
+            DocumentMode::Single => match stream.documents() {
+                [] => Ok(py.None().into_bound(py)),
+                [doc] => loader.value(doc.root),
+                [_, second, ..] => Err(loader.error("expected one YAML document", second.span)),
+            },
+            DocumentMode::All => Ok(loader.all()?.into_any()),
         }
     }
 }
@@ -168,32 +187,6 @@ fn load_error(
         location.span = span;
     }
     YAMLError::new_err(format!("{message} at {location}"))
-}
-
-fn documents<'py>(
-    py: Python<'py>,
-    text: &str,
-    encoded: Option<&Source<'_>>,
-    mode: DocumentMode,
-    options: ParseOptions,
-) -> PyResult<Bound<'py, PyAny>> {
-    let stream = astral_yaml::parse_with_options(text, options)
-        .map_err(|error| load_error(error.message, error.location, encoded))?;
-    let mut loader = Loader {
-        py,
-        stream: &stream,
-        encoded,
-        anchors: HashMap::new(),
-        key_work: Budget::new(MAX_NUMERIC_KEY_WORK),
-    };
-    match mode {
-        DocumentMode::Single => match stream.documents() {
-            [] => Ok(py.None().into_bound(py)),
-            [doc] => loader.value(doc.root),
-            [_, second, ..] => Err(loader.error("expected one YAML document", second.span)),
-        },
-        DocumentMode::All => Ok(loader.all()?.into_any()),
-    }
 }
 
 struct Loader<'py, 'a> {
