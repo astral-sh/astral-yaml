@@ -3,7 +3,7 @@
 use crate::{AttachedComment, Error};
 use astral_yaml::comments::CommentIndex;
 use astral_yaml::schema::ScalarType;
-use astral_yaml::{Budget, NodeId, ScalarStyle, Span, Stream};
+use astral_yaml::{Budget, NodeId, ScalarStyle, Span, Stream, SyntaxNode};
 use std::borrow::Cow;
 use std::cell::OnceCell;
 
@@ -34,14 +34,14 @@ pub(super) trait Node<'input, 'de>: Copy {
     fn span(self) -> Option<Span>;
 }
 
-pub(super) struct Parsed<'input, 'de> {
-    stream: &'input Stream<'de>,
+pub(super) struct Parsed<'input, 'de, N> {
+    stream: &'input Stream<'de, N>,
     document: usize,
     comments: OnceCell<Result<CommentIndex<'de>, astral_yaml::Error>>,
 }
 
-impl<'input, 'de> Parsed<'input, 'de> {
-    pub(super) fn new(stream: &'input Stream<'de>, document: usize) -> Self {
+impl<'input, 'de, N> Parsed<'input, 'de, N> {
+    pub(super) fn new(stream: &'input Stream<'de, N>, document: usize) -> Self {
         Self {
             stream,
             document,
@@ -50,11 +50,11 @@ impl<'input, 'de> Parsed<'input, 'de> {
     }
 }
 
-impl<'de> Input<'de> for Parsed<'_, 'de> {
+impl<'de, N: SyntaxNode<'de>> Input<'de> for Parsed<'_, 'de, N> {
     const UNIQUE_KEYS: bool = true;
 
     type Node<'input>
-        = &'input astral_yaml::Node<'de>
+        = &'input N
     where
         Self: 'input,
         'de: 'input;
@@ -76,15 +76,15 @@ impl<'de> Input<'de> for Parsed<'_, 'de> {
     }
 }
 
-impl<'input, 'de: 'input> Node<'input, 'de> for &'input astral_yaml::Node<'de> {
-    type Scalar = ParsedScalar<'input, 'de>;
+impl<'input, 'de: 'input, N: SyntaxNode<'de>> Node<'input, 'de> for &'input N {
+    type Scalar = ParsedScalar<'input, 'de, &'input N>;
     type Entry = astral_yaml::Entry;
 
     #[inline]
     fn kind(self) -> Kind<'input, Self::Scalar, Self::Entry> {
         use astral_yaml::NodeKind as Parsed;
 
-        match &self.kind {
+        match self.contents() {
             Parsed::Scalar(scalar) => Kind::Scalar(ParsedScalar { node: self, scalar }),
             Parsed::Sequence { items, .. } => Kind::Sequence { items },
             Parsed::Mapping { entries, .. } => Kind::Mapping { entries },
@@ -93,11 +93,11 @@ impl<'input, 'de: 'input> Node<'input, 'de> for &'input astral_yaml::Node<'de> {
     }
 
     fn tag(self) -> Option<&'input str> {
-        astral_yaml::Node::tag(self).map(|tag| tag.value.as_ref())
+        self.explicit_tag()
     }
 
     fn span(self) -> Option<Span> {
-        Some(self.span)
+        Some(SyntaxNode::span(self))
     }
 }
 
@@ -198,12 +198,12 @@ pub(super) trait Scalar<'input, 'de>: Copy {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct ParsedScalar<'input, 'de> {
-    node: &'input astral_yaml::Node<'de>,
+pub(super) struct ParsedScalar<'input, 'de, N> {
+    node: N,
     scalar: &'input astral_yaml::Scalar<'de>,
 }
 
-impl<'input, 'de> Scalar<'input, 'de> for ParsedScalar<'input, 'de> {
+impl<'input, 'de, N: SyntaxNode<'de>> Scalar<'input, 'de> for ParsedScalar<'input, 'de, &'input N> {
     fn value(self) -> &'input str {
         &self.scalar.value
     }

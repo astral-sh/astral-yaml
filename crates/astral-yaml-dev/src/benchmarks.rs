@@ -26,11 +26,7 @@ pub const FIXTURES: &[(&str, &str)] = &[
 /// Panics if the input cannot be parsed or deserialized.
 #[must_use]
 pub fn documents<'a, T: Deserialize<'a>>(source: &'a str) -> Vec<T> {
-    let stream = astral_yaml::parse(source).unwrap();
-
-    (0..stream.documents().len())
-        .map(|i| astral_yaml_serde::from_document(&stream, i).unwrap())
-        .collect()
+    astral_yaml_serde::from_documents(source).unwrap()
 }
 
 /// Returns a fixed benchmark fixture by name.

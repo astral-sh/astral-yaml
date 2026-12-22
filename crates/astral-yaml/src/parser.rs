@@ -593,11 +593,11 @@ impl<'source> Parser<'source> {
 
         Ok(Stream {
             source: self.source,
-            nodes: self.nodes,
-            documents,
-            comments: self.comments,
-            byte_order_marks: self.byte_order_marks,
-            document_end_markers: self.document_end_markers,
+            nodes: self.nodes.into_boxed_slice(),
+            documents: documents.into_boxed_slice(),
+            comments: self.comments.into_boxed_slice(),
+            byte_order_marks: self.byte_order_marks.into_boxed_slice(),
+            document_end_markers: self.document_end_markers.into_boxed_slice(),
         })
     }
 
@@ -1874,6 +1874,7 @@ impl<'source> Parser<'source> {
             || Cow::Borrowed(&self.source[start..end]),
             |mut text| {
                 text.push_str(&self.source[segment..end]);
+                text.shrink_to_fit();
                 Cow::Owned(text)
             },
         );
@@ -1947,6 +1948,7 @@ impl<'source> Parser<'source> {
                             || Cow::Borrowed(&self.source[content_start..end]),
                             |mut s| {
                                 s.push_str(&self.source[segment..end]);
+                                s.shrink_to_fit();
                                 Cow::Owned(s)
                             },
                         );
@@ -2432,6 +2434,7 @@ impl BlockScalarValue {
             Chomping::Clip if !self.text.is_empty() => self.text.push('\n'),
             Chomping::Clip | Chomping::Strip => {}
         }
+        self.text.shrink_to_fit();
         self.text
     }
 }

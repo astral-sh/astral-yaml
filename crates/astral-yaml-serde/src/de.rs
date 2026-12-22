@@ -10,8 +10,8 @@ use serde::de::{Error as _, Expected, Unexpected, Visitor};
 use std::fmt;
 
 pub use deserializer::{
-    from_document, from_document_with_work_budget, from_str, from_str_with_options, from_stream,
-    from_stream_with_work_budget,
+    from_document, from_document_with_work_budget, from_documents, from_str, from_str_with_options,
+    from_stream, from_stream_with_work_budget,
 };
 
 #[cfg(feature = "editable")]

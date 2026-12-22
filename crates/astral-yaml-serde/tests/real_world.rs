@@ -17,6 +17,9 @@ fn real_world_values_comments_and_serialization() {
             .map(|index| astral_yaml_serde::from_document(&stream, index))
             .collect::<Result<Vec<Value>, _>>()
             .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let from_source = astral_yaml_serde::from_documents::<Value>(&source)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(from_source, values, "{name}");
 
         if stream.documents().len() == 1 {
             let wrapped: astral_yaml_serde::Commented<'_, Value> =

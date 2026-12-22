@@ -5,7 +5,7 @@ use crate::with::yaml_tag;
 use crate::{AttachedComment, CommentPlacement, Error, commented, spanned, tagged, value};
 use astral_yaml::keys;
 use astral_yaml::schema::{self, ScalarType};
-use astral_yaml::{Budget, NodeId, ParseOptions, ScalarStyle, Span, Stream};
+use astral_yaml::{Budget, NodeId, ParseOptions, ScalarStyle, Span, Stream, SyntaxNode};
 use serde::de::{
     self, Deserialize, DeserializeSeed, EnumAccess, Error as _, Expected, IntoDeserializer,
     MapAccess, SeqAccess, Unexpected, VariantAccess, Visitor,
@@ -70,8 +70,53 @@ pub fn from_str_with_options<'de, T: Deserialize<'de>>(
     source: &'de str,
     options: ParseOptions,
 ) -> Result<T> {
-    let stream = astral_yaml::parse_with_options(source, options)?;
-    from_stream_with_work_budget(&stream, &Budget::new(options.max_nodes))
+    let budget = Budget::new(options.max_nodes);
+    match astral_yaml::parse_with_options(source, options)?.try_compact() {
+        Ok(stream) => single(&stream, &budget),
+        Err(stream) => single(&stream, &budget),
+    }
+}
+
+/// Deserialize every document in a YAML stream, in source order.
+///
+/// An empty stream yields an empty vector. Parsing checks the entire stream
+/// before deserialization starts. The work and byte limits described in
+/// [`from_str`] apply to the entire stream.
+///
+/// ```
+/// use astral_yaml_serde::from_documents;
+///
+/// let names: Vec<&str> = from_documents("--- north\n--- south\n")?;
+/// assert_eq!(names, ["north", "south"]);
+/// # Ok::<(), astral_yaml_serde::Error>(())
+/// ```
+///
+/// # Errors
+/// Returns an error if parsing fails or any document cannot be deserialized as `T`.
+pub fn from_documents<'de, T: Deserialize<'de>>(source: &'de str) -> Result<Vec<T>> {
+    match astral_yaml::parse(source)?.try_compact() {
+        Ok(stream) => documents(&stream),
+        Err(stream) => documents(&stream),
+    }
+}
+
+fn documents<'de, T: Deserialize<'de>>(
+    stream: &Stream<'de, impl SyntaxNode<'de>>,
+) -> Result<Vec<T>> {
+    let budget = Budget::new(DEFAULT_WORK_LIMIT);
+    let mut context = Context::new(Parsed::new(stream, 0), &budget);
+    let mut values = value::collection(Some(stream.documents().len()));
+
+    for (index, doc) in stream.documents().iter().enumerate() {
+        // Each document has its own comment index. Both budgets span the stream.
+        context.input = Parsed::new(stream, index);
+        let value = context
+            .deserialize(doc.root)
+            .map_err(|error| error.with_source(stream.source()))?;
+        values.push(value);
+    }
+
+    Ok(values)
 }
 
 /// Deserialize a single value from a parsed stream.
@@ -95,10 +140,17 @@ pub fn from_stream_with_work_budget<'de, T: Deserialize<'de>>(
     stream: &Stream<'de>,
     budget: &Budget,
 ) -> Result<T> {
+    single(stream, budget)
+}
+
+fn single<'de, T: Deserialize<'de>>(
+    stream: &Stream<'de, impl SyntaxNode<'de>>,
+    budget: &Budget,
+) -> Result<T> {
     match stream.documents() {
         [] => T::deserialize(value::Value::Null.deserializer(Some(budget)))
             .map_err(|error| error.located(stream.span())),
-        [_] => return from_document_with_work_budget(stream, 0, budget),
+        [_] => return document(stream, 0, budget),
         _ => Err(Error::at("expected at most one document", stream.span())),
     }
     .map_err(|error| error.with_source(stream.source()))
@@ -125,6 +177,14 @@ pub fn from_document<'de, T: Deserialize<'de>>(stream: &Stream<'de>, index: usiz
 /// Returns the same kinds of errors as [`from_document`].
 pub fn from_document_with_work_budget<'de, T: Deserialize<'de>>(
     stream: &Stream<'de>,
+    index: usize,
+    budget: &Budget,
+) -> Result<T> {
+    document(stream, index, budget)
+}
+
+fn document<'de, T: Deserialize<'de>>(
+    stream: &Stream<'de, impl SyntaxNode<'de>>,
     index: usize,
     budget: &Budget,
 ) -> Result<T> {

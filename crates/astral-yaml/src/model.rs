@@ -349,16 +349,16 @@ pub struct Document<'source> {
 
 /// A parsed stream with flat ownership of all nodes, including cyclic aliases.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Stream<'source> {
+pub struct Stream<'source, N = Node<'source>> {
     pub(crate) source: &'source str,
-    pub(crate) nodes: Vec<Node<'source>>,
-    pub(crate) documents: Vec<Document<'source>>,
-    pub(crate) comments: Vec<Comment<'source>>,
-    pub(crate) byte_order_marks: Vec<Span>,
-    pub(crate) document_end_markers: Vec<Span>,
+    pub(crate) nodes: Box<[N]>,
+    pub(crate) documents: Box<[Document<'source>]>,
+    pub(crate) comments: Box<[Comment<'source>]>,
+    pub(crate) byte_order_marks: Box<[Span]>,
+    pub(crate) document_end_markers: Box<[Span]>,
 }
 
-impl<'source> Stream<'source> {
+impl<'source, N> Stream<'source, N> {
     /// The complete UTF-8 input against which parser spans are measured.
     #[must_use]
     pub fn source(&self) -> &'source str {
@@ -394,14 +394,14 @@ impl<'source> Stream<'source> {
 
     /// All nodes across all documents. Use [`Self::node`] to follow a node ID.
     #[must_use]
-    pub fn nodes(&self) -> &[Node<'source>] {
+    pub fn nodes(&self) -> &[N] {
         &self.nodes
     }
 
     /// Consume the stream and return its node arena in ID order.
     #[must_use]
-    pub fn into_nodes(self) -> Vec<Node<'source>> {
-        self.nodes
+    pub fn into_nodes(self) -> Vec<N> {
+        self.nodes.into_vec()
     }
 
     /// Byte order marks at document boundaries, excluding any inside scalar content.
@@ -418,7 +418,7 @@ impl<'source> Stream<'source> {
 
     /// Returns a node when the ID lies within this stream's arena.
     #[must_use]
-    pub fn node(&self, id: NodeId) -> Option<&Node<'source>> {
+    pub fn node(&self, id: NodeId) -> Option<&N> {
         self.nodes.get(id.0)
     }
 
@@ -426,5 +426,119 @@ impl<'source> Stream<'source> {
     #[must_use]
     pub fn position(&self, offset: usize) -> Option<Position> {
         Position::from_offset(self.source, offset)
+    }
+}
+
+// Serde can discard the space for properties on streams without anchors
+// or tags. The node kind still owns any decoded text and child IDs.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct CompactNode<'source> {
+    kind: NodeKind<'source>,
+    start: u32,
+    end: u32,
+}
+
+#[doc(hidden)]
+pub trait SyntaxNode<'source> {
+    fn contents(&self) -> &NodeKind<'source>;
+    fn span(&self) -> Span;
+    fn scalar_span(&self) -> Option<Span>;
+    fn explicit_tag(&self) -> Option<&str>;
+    fn properties_end(&self) -> usize;
+}
+
+impl<'source> SyntaxNode<'source> for Node<'source> {
+    #[inline]
+    fn contents(&self) -> &NodeKind<'source> {
+        &self.kind
+    }
+
+    #[inline]
+    fn span(&self) -> Span {
+        self.span
+    }
+
+    #[inline]
+    fn scalar_span(&self) -> Option<Span> {
+        self.scalar_span()
+    }
+
+    #[inline]
+    fn explicit_tag(&self) -> Option<&str> {
+        self.tag().map(|tag| tag.value.as_ref())
+    }
+
+    fn properties_end(&self) -> usize {
+        self.property_spans()
+            .map(Span::end)
+            .max()
+            .unwrap_or(self.span.start)
+    }
+}
+
+impl<'source> SyntaxNode<'source> for CompactNode<'source> {
+    #[inline]
+    fn contents(&self) -> &NodeKind<'source> {
+        &self.kind
+    }
+
+    #[inline]
+    fn span(&self) -> Span {
+        Span {
+            start: self.start as usize,
+            end: self.end as usize,
+        }
+    }
+
+    #[inline]
+    fn scalar_span(&self) -> Option<Span> {
+        matches!(self.kind, NodeKind::Scalar(_)).then(|| self.span())
+    }
+
+    #[inline]
+    fn explicit_tag(&self) -> Option<&str> {
+        None
+    }
+
+    fn properties_end(&self) -> usize {
+        self.start as usize
+    }
+}
+
+impl<'source> Stream<'source> {
+    #[doc(hidden)]
+    pub fn try_compact(self) -> Result<Stream<'source, CompactNode<'source>>, Self> {
+        if u32::try_from(self.source.len()).is_err()
+            || self
+                .nodes
+                .iter()
+                .any(|n| !matches!(n.properties, Properties::Tag(None)))
+        {
+            return Err(self);
+        }
+
+        // All spans refer to this source, so both endpoints fit in u32.
+        // Collecting from the owned arena lets Vec reuse the allocation.
+        #[allow(clippy::cast_possible_truncation)]
+        let nodes: Box<[_]> = self
+            .nodes
+            .into_vec()
+            .into_iter()
+            .map(|node| CompactNode {
+                kind: node.kind,
+                start: node.span.start as u32,
+                end: node.span.end as u32,
+            })
+            .collect();
+
+        Ok(Stream {
+            source: self.source,
+            nodes,
+            documents: self.documents,
+            comments: self.comments,
+            byte_order_marks: self.byte_order_marks,
+            document_end_markers: self.document_end_markers,
+        })
     }
 }

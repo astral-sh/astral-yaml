@@ -5,8 +5,8 @@ use test_case::test_case;
 mod support;
 
 use astral_yaml_serde::{
-    Commented, ErrorKind, Value, from_document_with_work_budget, from_str, from_str_with_options,
-    from_stream, from_stream_with_work_budget, to_string,
+    Commented, ErrorKind, Value, from_document_with_work_budget, from_documents, from_str,
+    from_str_with_options, from_stream, from_stream_with_work_budget, to_string,
 };
 use serde::de;
 use serde::{Deserialize, Serialize};
@@ -565,6 +565,78 @@ fn explicit_empty_document_can_be_deserialized_by_index() {
         astral_yaml_serde::from_document::<Value>(&stream, 0).unwrap(),
         Value::Null
     );
+}
+
+// https://yaml.org/spec/1.2.2/#92-streams
+#[test_case("" => vec![]; "empty stream")]
+#[test_case("# comment\n" => vec![]; "comment only")]
+#[test_case("---\n--- 1\n---\n" => vec![None, Some(1), None]; "explicit empty documents")]
+fn from_documents_preserves_empty_documents(source: &str) -> Vec<Option<u8>> {
+    from_documents(source).unwrap()
+}
+
+#[test]
+fn from_documents_borrows_text_and_keeps_comments_with_their_document() {
+    let source = "first # one\n--- 'second' # two\n";
+    let documents = from_documents::<Commented<'_, &str>>(source).unwrap();
+    let spans = documents.iter().flat_map(|doc| {
+        doc.comments
+            .iter()
+            .map(|comment| (doc.value, comment.comment.span))
+    });
+    insta::assert_snapshot!(astral_yaml_dev::span_snapshot(source, spans), @"
+      |
+    1 | first # one
+      |       ^^^^^ first
+    2 | --- 'second' # two
+      |              ^^^^^ second
+    ");
+}
+
+// https://yaml.org/spec/1.2.2/#692-node-anchors
+#[test]
+fn from_documents_resolves_tags_and_aliases_within_each_document() {
+    let source = "--- [&item !Port 080, *item]\n--- [&item 443, *item]\n";
+    let stream = astral_yaml::parse(source).unwrap();
+    let expected =
+        [0, 1].map(|index| astral_yaml_serde::from_document::<Value>(&stream, index).unwrap());
+    assert_eq!(from_documents::<Value>(source).unwrap(), expected);
+}
+
+#[test]
+fn from_documents_parses_the_whole_stream_before_deserializing() {
+    let error = from_documents::<u8>("wrong type\n--- [").unwrap_err();
+    insta::assert_snapshot!(error, @"unterminated flow sequence at bytes 16..16 (line 2, column 6)");
+}
+
+#[test]
+fn from_documents_locates_errors_in_the_original_stream() {
+    let source = "ports: [80]\n---\nports: [443, http]\n";
+    let error = from_documents::<BTreeMap<&str, Vec<u16>>>(source).unwrap_err();
+    insta::assert_snapshot!(error, @r#"$["ports"][1]: invalid type: string, expected u16 at bytes 29..33 (line 3, column 14)"#);
+}
+
+// https://yaml.org/spec/1.2.2/#71-alias-nodes
+#[test]
+fn from_documents_shares_the_work_budget_across_documents() {
+    // Expanding the aliases uses over half the default work budget in each document.
+    let items = "x,".repeat(999);
+    let aliases = ",*items".repeat(500);
+    let document = format!("--- [&items [{items}x]{aliases}]\n");
+    let error = from_documents::<de::IgnoredAny>(&document.repeat(2)).unwrap_err();
+    assert_eq!(error.message, "deserialization resource limit exceeded");
+    assert_eq!(error.location.unwrap().position.unwrap().line, 2);
+}
+
+// https://yaml.org/spec/1.2.2/#71-alias-nodes
+#[test]
+fn from_documents_shares_the_scalar_budget_across_documents() {
+    let text = "x".repeat(65_536);
+    let aliases = ",*text".repeat(512);
+    let document = format!("--- [&text {text}{aliases}]\n");
+    let error = from_documents::<de::IgnoredAny>(&document.repeat(2)).unwrap_err();
+    assert_eq!(error.message, "expanded scalar byte limit exceeded");
+    assert_eq!(error.location.unwrap().position.unwrap().line, 2);
 }
 
 #[test_case("[]", 0)]

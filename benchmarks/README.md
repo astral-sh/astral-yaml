@@ -35,7 +35,8 @@ cargo bench -p astral-yaml-dev --locked --features compare --bench compare
   `granit-parser` uses strict indentation with comments enabled.
 - **Deserialization.** Each implementation reads the full stream into generic
   values or deserializes a generated configuration into typed service structs.
-  The benchmark checks that the outputs agree before timing their construction
+  Both cases use `astral_yaml_serde::from_documents` for astral-yaml. The
+  benchmark checks that the outputs agree before timing their construction
   and destruction.
 
 ## Python
