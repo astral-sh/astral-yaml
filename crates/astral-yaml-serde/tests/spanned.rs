@@ -471,7 +471,7 @@ fn wrapping_preserves_validation_and_located_errors() {
     insta::assert_snapshot!(diagnostic_snapshot(source, error), @r#"
       |
     1 | count: 256
-      |        ^^^ $["count"]: integer out of range
+      |        ^^^ $["count"]: invalid value: integer out of range, expected u8
     "#);
 
     // The duplicate key and mismatched tag violate YAML rules. The cycle hits a Serde limit.
@@ -631,7 +631,7 @@ mod protocol {
 
           |
         1 | bad
-          | ^^^ $: expected an integer
+          | ^^^ $: invalid type: string, expected usize
         ");
 
         let error = SpanProtocol::deserialize(

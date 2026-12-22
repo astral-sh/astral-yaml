@@ -5,8 +5,9 @@ mod scalar;
 
 use crate::Error;
 use astral_yaml::Budget;
-use astral_yaml::schema::Integer;
-use serde::de::Visitor;
+use astral_yaml::schema::{Integer, ScalarType};
+use serde::de::{Error as _, Expected, Unexpected, Visitor};
+use std::fmt;
 
 pub use deserializer::{
     from_document, from_document_with_work_budget, from_str, from_str_with_options, from_stream,
@@ -16,6 +17,31 @@ pub use deserializer::{
 #[cfg(feature = "editable")]
 pub(crate) use deserializer::{BufferedVariants, read_edit};
 pub(crate) use scalar::ResolvedScalar;
+
+// Serde's scalar variants include the value in the diagnostic.
+#[cold]
+pub(crate) fn unexpected_scalar(kind: ScalarType) -> Unexpected<'static> {
+    Unexpected::Other(match kind {
+        ScalarType::Null => "null",
+        ScalarType::Bool => "boolean",
+        ScalarType::Int => "integer",
+        ScalarType::Float => "float",
+        ScalarType::String => "string",
+    })
+}
+
+#[cold]
+pub(crate) fn invalid_value(reason: &'static str, expected: &dyn Expected) -> Error {
+    Error::invalid_value(Unexpected::Other(reason), expected)
+}
+
+pub(crate) struct EnumExpected<'a>(pub(crate) &'a dyn Expected);
+
+impl Expected for EnumExpected<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} (a variant name or a single-entry mapping)", self.0)
+    }
+}
 
 // Serde visitors may only implement the 64-bit methods.
 #[inline]

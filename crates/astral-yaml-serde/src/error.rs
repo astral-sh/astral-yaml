@@ -28,6 +28,9 @@ pub struct Error {
     /// The layer that reported the error.
     pub kind: ErrorKind,
     /// The diagnostic text without its path or source location.
+    ///
+    /// Type mismatches reported by the YAML deserializer omit scalar contents.
+    /// Messages from Serde and custom visitors can include the rejected value.
     pub message: String,
     /// The position being edited or deserialized, such as `$["ports"][1]`.
     /// A path through an alias describes its use, while the span can refer to its target.

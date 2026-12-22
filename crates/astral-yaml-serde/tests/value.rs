@@ -112,8 +112,8 @@ fn tagged_value_in_a_serde_option() {
     insta::assert_snapshot!(Spanned::<Value>::deserialize(&value).unwrap_err(), @"a YAML value has no source metadata");
 }
 
-#[test_case("340282366920938463463374607431768211456", "integer out of range"; "decimal")]
-#[test_case("1e9999", "float out of range"; "float")]
+#[test_case("340282366920938463463374607431768211456", "invalid value: integer out of range, expected f64"; "decimal")]
+#[test_case("1e9999", "invalid value: float out of range, expected f64"; "float")]
 fn application_tags_preserve_text_until_numeric_conversion(text: &str, message: &str) {
     let source = format!("!Number {text}");
     let value = from_str::<Value>(&source).unwrap();
@@ -128,10 +128,24 @@ fn application_tags_preserve_text_until_numeric_conversion(text: &str, message: 
     );
 }
 
-#[test]
-fn untagged_strings_do_not_coerce_to_integers() {
-    let value = from_str::<Value>("'080'").unwrap();
-    insta::assert_snapshot!(u8::deserialize(&value).unwrap_err(), @"expected an integer");
+#[test_case("null", "null")]
+#[test_case("true", "boolean")]
+#[test_case("1.5", "float")]
+#[test_case("'080'", "string")]
+#[test_case("[]", "sequence")]
+#[test_case("{}", "mapping")]
+#[test_case("!Port 80", "tagged value")]
+fn integer_mismatches_report_the_stored_type(source: &str, kind: &str) {
+    let value = from_str::<Value>(source).unwrap();
+    let error = u8::deserialize(&value).unwrap_err();
+    assert_eq!(error.message, format!("invalid type: {kind}, expected u8"));
+}
+
+#[test_case(&Value::Integer(i128::MIN); "signed")]
+#[test_case(&Value::Unsigned(u128::MAX); "unsigned")]
+fn mapping_mismatches_report_wide_integers(value: &Value) {
+    let error = HashMap::<String, u8>::deserialize(value).unwrap_err();
+    assert_eq!(error.message, "invalid type: integer, expected a map");
 }
 
 #[test]
@@ -265,7 +279,10 @@ fn accessors_check_the_value_type_and_integer_range() {
 fn value_integer_conversions_check_range(source: &str) {
     let tree = from_str::<Value>(source).unwrap();
     let result = u8::deserialize(&tree);
-    assert_eq!(result.unwrap_err().message, "integer out of range");
+    assert_eq!(
+        result.unwrap_err().message,
+        "invalid value: integer out of range, expected u8"
+    );
 }
 
 #[test_case("-2", -2.0; "signed integer")]
@@ -283,7 +300,7 @@ fn floats_decode_from_stored_numbers(source: &str, expected: f32) {
 #[test]
 fn value_float_conversion_rejects_overflow() {
     let tree = from_str::<Value>("1e100").unwrap();
-    insta::assert_snapshot!(f32::deserialize(&tree).unwrap_err(), @"float out of range");
+    insta::assert_snapshot!(f32::deserialize(&tree).unwrap_err(), @"invalid value: float out of range, expected f32");
 }
 
 #[test]
@@ -292,8 +309,8 @@ fn value_conversion_uses_the_stored_type() {
     insta::assert_snapshot!(String::deserialize(&integer).unwrap_err(), @"invalid type: integer `42`, expected a string");
 
     let string = Value::String("42".into());
-    insta::assert_snapshot!(f32::deserialize(&string).unwrap_err(), @"expected a number");
-    insta::assert_snapshot!(f64::deserialize(&string).unwrap_err(), @"expected a number");
+    insta::assert_snapshot!(f32::deserialize(&string).unwrap_err(), @"invalid type: string, expected f32");
+    insta::assert_snapshot!(f64::deserialize(&string).unwrap_err(), @"invalid type: string, expected f64");
 }
 
 // https://yaml.org/spec/1.2.2/#3213-node-comparison

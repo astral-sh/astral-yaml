@@ -1,11 +1,13 @@
 use super::Value;
 use crate::{Error, commented, de, spanned, tagged};
 use astral_yaml::Budget;
-use astral_yaml::schema::Integer;
+use astral_yaml::schema::{Integer, ScalarType};
 use serde::de::value::{
     BorrowedStrDeserializer, MapAccessDeserializer, MapDeserializer, SeqDeserializer,
 };
-use serde::de::{DeserializeSeed, EnumAccess, IntoDeserializer, Visitor};
+use serde::de::{
+    DeserializeSeed, EnumAccess, Error as _, Expected, IntoDeserializer, Unexpected, Visitor,
+};
 use serde::{Deserializer, forward_to_deserialize_any};
 use std::iter;
 
@@ -26,6 +28,21 @@ pub(crate) struct ValueDeserializer<'budget, 'de> {
 }
 
 impl Value {
+    #[cold]
+    fn invalid_type(&self, expected: &dyn Expected) -> Error {
+        let unexpected = match self {
+            Self::Null => de::unexpected_scalar(ScalarType::Null),
+            Self::Bool(_) => de::unexpected_scalar(ScalarType::Bool),
+            Self::Integer(_) | Self::Unsigned(_) => de::unexpected_scalar(ScalarType::Int),
+            Self::Float(_) => de::unexpected_scalar(ScalarType::Float),
+            Self::String(_) => de::unexpected_scalar(ScalarType::String),
+            Self::Sequence(_) => Unexpected::Seq,
+            Self::Mapping(_) => Unexpected::Other("mapping"),
+            Self::Tagged(_) => Unexpected::Other("tagged value"),
+        };
+        Error::invalid_type(unexpected, expected)
+    }
+
     pub(crate) fn deserializer<'budget, 'de>(
         &'de self,
         budget: Option<&'budget Budget>,
@@ -87,21 +104,24 @@ deserialize! {
 
     deserialize_any() => self.visit_any(visitor),
     deserialize_bool() => match self.application_scalar() {
-        Some(scalar) => visitor.visit_bool(scalar.boolean()?),
+        Some(scalar) => {
+            let value = scalar.boolean(&visitor)?;
+            visitor.visit_bool(value)
+        }
         None => self.visit_any(visitor),
     },
     deserialize_unit() => self.visit_unit(visitor),
     deserialize_unit_struct(_name: &'static str) => self.visit_unit(visitor),
-    deserialize_i8() => visitor.visit_i8(self.integer(i8::from_str_radix)?),
-    deserialize_i16() => visitor.visit_i16(self.integer(i16::from_str_radix)?),
-    deserialize_i32() => visitor.visit_i32(self.integer(i32::from_str_radix)?),
-    deserialize_i64() => visitor.visit_i64(self.integer(i64::from_str_radix)?),
-    deserialize_i128() => visitor.visit_i128(self.integer(i128::from_str_radix)?),
-    deserialize_u8() => visitor.visit_u8(self.integer(u8::from_str_radix)?),
-    deserialize_u16() => visitor.visit_u16(self.integer(u16::from_str_radix)?),
-    deserialize_u32() => visitor.visit_u32(self.integer(u32::from_str_radix)?),
-    deserialize_u64() => visitor.visit_u64(self.integer(u64::from_str_radix)?),
-    deserialize_u128() => visitor.visit_u128(self.integer(u128::from_str_radix)?),
+    deserialize_i8() => self.visit_integer(visitor, i8::from_str_radix, Visitor::visit_i8),
+    deserialize_i16() => self.visit_integer(visitor, i16::from_str_radix, Visitor::visit_i16),
+    deserialize_i32() => self.visit_integer(visitor, i32::from_str_radix, Visitor::visit_i32),
+    deserialize_i64() => self.visit_integer(visitor, i64::from_str_radix, Visitor::visit_i64),
+    deserialize_i128() => self.visit_integer(visitor, i128::from_str_radix, Visitor::visit_i128),
+    deserialize_u8() => self.visit_integer(visitor, u8::from_str_radix, Visitor::visit_u8),
+    deserialize_u16() => self.visit_integer(visitor, u16::from_str_radix, Visitor::visit_u16),
+    deserialize_u32() => self.visit_integer(visitor, u32::from_str_radix, Visitor::visit_u32),
+    deserialize_u64() => self.visit_integer(visitor, u64::from_str_radix, Visitor::visit_u64),
+    deserialize_u128() => self.visit_integer(visitor, u128::from_str_radix, Visitor::visit_u128),
     deserialize_f32() => self.visit_f32(visitor),
     deserialize_f64() => self.visit_f64(visitor),
     deserialize_bytes() => self.visit_bytes(visitor),
@@ -134,25 +154,30 @@ impl<'de> ValueDeserializer<'_, 'de> {
         }
     }
 
-    fn integer<T: TryFrom<i128> + TryFrom<u128>>(
+    fn visit_integer<T: TryFrom<i128> + TryFrom<u128>, V: Visitor<'de>>(
         self,
+        visitor: V,
         parse: impl FnOnce(&str, u32) -> Result<T, std::num::ParseIntError>,
-    ) -> Result<T, Error> {
+        visit: impl FnOnce(V, T) -> Result<V::Value, Error>,
+    ) -> Result<V::Value, Error> {
         if let Some(scalar) = self.application_scalar() {
-            return scalar.integer(parse);
+            let number = scalar.integer(parse, &visitor)?;
+            return visit(visitor, number);
         }
 
         let converted = match self.value {
             Value::Integer(value) => T::try_from(*value).ok(),
             Value::Unsigned(value) => T::try_from(*value).ok(),
-            _ => return Err(Error::new("expected an integer")),
+            _ => return Err(self.value.invalid_type(&visitor)),
         };
-        converted.ok_or_else(|| Error::new("integer out of range"))
+        let number =
+            converted.ok_or_else(|| de::invalid_value("integer out of range", &visitor))?;
+        visit(visitor, number)
     }
 
     fn visit_unit<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         if let Some(scalar) = self.application_scalar() {
-            scalar.unit()?;
+            scalar.unit(&visitor)?;
             return visitor.visit_unit();
         }
 
@@ -194,17 +219,22 @@ impl<'de> ValueDeserializer<'_, 'de> {
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
     fn visit_f32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         if let Some(scalar) = self.application_scalar() {
-            return visitor.visit_f32(scalar.float32()?);
+            let number = scalar.float32(&visitor)?;
+            return visitor.visit_f32(number);
         }
 
         let number = match self.value {
             Value::Integer(value) => *value as f32,
             Value::Unsigned(value) => *value as f32,
             Value::Float(value) => *value as f32,
-            _ => return Err(Error::new("expected a number")),
+            _ => return Err(self.value.invalid_type(&visitor)),
         };
-        if number.is_infinite() && !self.value.as_f64().is_some_and(f64::is_infinite) {
-            return Err(Error::new("float out of range"));
+        if number.is_infinite() {
+            match self.value.as_f64() {
+                Some(value) if value.is_infinite() => {}
+                Some(_) => return Err(de::invalid_value("float out of range", &visitor)),
+                None => return Err(de::invalid_value("integer out of range", &visitor)),
+            }
         }
         visitor.visit_f32(number)
     }
@@ -212,14 +242,15 @@ impl<'de> ValueDeserializer<'_, 'de> {
     #[allow(clippy::cast_precision_loss)]
     fn visit_f64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         if let Some(scalar) = self.application_scalar() {
-            return visitor.visit_f64(scalar.float64()?);
+            let number = scalar.float64(&visitor)?;
+            return visitor.visit_f64(number);
         }
 
         let number = match self.value {
             Value::Integer(value) => *value as f64,
             Value::Unsigned(value) => *value as f64,
             Value::Float(value) => *value,
-            _ => return Err(Error::new("expected a number")),
+            _ => return Err(self.value.invalid_type(&visitor)),
         };
         visitor.visit_f64(number)
     }
@@ -261,7 +292,7 @@ impl<'de> ValueDeserializer<'_, 'de> {
 
     fn visit_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         if !matches!(self.value, Value::Mapping(_)) {
-            return Err(Error::new("expected a mapping"));
+            return Err(self.value.invalid_type(&visitor));
         }
         self.visit_any(visitor)
     }
@@ -275,13 +306,21 @@ impl<'de> ValueDeserializer<'_, 'de> {
         if let Value::String(tag) = self.value {
             return BorrowedStrDeserializer::new(tag).deserialize_enum(name, variants, visitor);
         }
-        if let Some([(Value::String(tag), value)]) = self.value.as_mapping() {
-            return visitor.visit_enum(variant(tag, self.child(value)));
-        }
 
-        Err(Error::new(
-            "expected an enum name or a single-entry mapping",
-        ))
+        let Some(entries) = self.value.as_mapping() else {
+            return Err(self.value.invalid_type(&de::EnumExpected(&visitor)));
+        };
+        let [(key, value)] = entries else {
+            return Err(Error::invalid_length(
+                entries.len(),
+                &de::EnumExpected(&visitor),
+            ));
+        };
+        let Value::String(tag) = key else {
+            return Err(key.invalid_type(&"a variant name"));
+        };
+
+        visitor.visit_enum(variant(tag, self.child(value)))
     }
 }
 

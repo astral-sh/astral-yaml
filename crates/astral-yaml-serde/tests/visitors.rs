@@ -48,11 +48,11 @@ fn numeric_and_type_errors_are_located() {
     insta::assert_snapshot!(errors.join("\n\n"), @"
       |
     1 | text
-      | ^^^^ $: expected a number
+      | ^^^^ $: invalid type: string, expected f64
 
       |
     1 | []
-      | ^^ $: expected a scalar
+      | ^^ $: invalid type: sequence, expected f64
 
       |
     1 | !!float 0xff
@@ -245,8 +245,6 @@ fn enum_payloads_and_aliases() {
     );
 
     for source in [
-        "Tuple",
-        "Struct",
         "{Unit: 1}",
         "!Unit []",
         "{[a]: b}",
@@ -257,6 +255,85 @@ fn enum_payloads_and_aliases() {
     }
 }
 
+#[test]
+fn type_errors_omit_scalar_contents() {
+    let secret = "sensitive".repeat(8192);
+    let error = from_str::<u16>(&secret).unwrap_err();
+    insta::assert_snapshot!(error.message, @"invalid type: string, expected u16");
+}
+
+#[test_case("null", from_str::<bool> => "invalid type: null, expected a boolean"; "boolean")]
+#[test_case("true", from_str::<()> => "invalid type: boolean, expected unit"; "unit")]
+#[test_case(
+    "''", from_str::<char> => "invalid value: empty string, expected a character";
+    "empty string"
+)]
+#[test_case(
+    "ab", from_str::<char> => "invalid value: string with multiple characters, expected a character";
+    "multiple characters"
+)]
+#[test_case(
+    "65536", from_str::<u16> => "invalid value: integer out of range, expected u16";
+    "integer range"
+)]
+#[test_case("false", from_str::<Vec<u8>> => "invalid type: boolean, expected a sequence"; "sequence")]
+#[test_case("[]", from_str::<Known> => "invalid type: sequence, expected struct Known"; "struct")]
+#[test_case(
+    "{}", from_str::<Variant>
+    => "invalid length 0, expected enum Variant (a variant name or a single-entry mapping)";
+    "empty enum mapping"
+)]
+#[test_case(
+    "[bad, 2, 3]", from_str::<(u8, u8)> => "invalid type: string, expected u8";
+    "invalid item before extra item"
+)]
+#[test_case(
+    "{}", from_str::<Bytes> => "invalid type: mapping, expected bytes or a sequence of bytes";
+    "custom visitor"
+)]
+#[test_case(
+    "Ok", from_str::<Result<u16, String>> => "invalid type: unit variant, expected newtype variant";
+    "missing newtype payload"
+)]
+#[test_case(
+    "Tuple", from_str::<Variant> => "invalid type: unit variant, expected tuple variant";
+    "missing tuple payload"
+)]
+#[test_case(
+    "Struct", from_str::<Variant> => "invalid type: unit variant, expected struct variant";
+    "missing struct payload"
+)]
+#[test_case(
+    "[1, 2, 3]", from_str::<(u8, u8)> => "invalid length 3, expected a tuple of size 2";
+    "extra tuple item"
+)]
+fn type_errors_describe_the_destination<'de, T: fmt::Debug>(
+    source: &'de str,
+    parse: fn(&'de str) -> Result<T, Error>,
+) -> String {
+    parse(source).unwrap_err().message
+}
+
+type Servers = BTreeMap<String, Vec<BTreeMap<String, u16>>>;
+
+#[test_case("servers:\n  - port: http", from_str::<Servers> => with |diagnostic| insta::assert_snapshot!(diagnostic, @r#"
+  |
+1 | servers:
+2 |   - port: http
+  |           ^^^^ $["servers"][0]["port"]: invalid type: string, expected u16
+"#); "nested port")]
+// An alias denotes the anchored scalar.
+// https://yaml.org/spec/1.2.2/#71-alias-nodes
+#[test_case("[&port http, *port]", from_str::<(String, u16)> => with |diagnostic| insta::assert_snapshot!(diagnostic, @"
+  |
+1 | [&port http, *port]
+  |        ^^^^ $[1]: invalid type: string, expected u16
+"); "alias target")]
+#[test_case("{Tuple: [1, 2, 3]}", from_str::<Variant> => with |diagnostic| insta::assert_snapshot!(diagnostic, @r#"
+  |
+1 | {Tuple: [1, 2, 3]}
+  |         ^^^^^^^^^ $["Tuple"]: invalid length 3, expected a tuple of size 2
+"#); "extra tuple variant item")]
 #[test_case("[1, 0, 3]", from_str::<Vec<NonZeroU8>> => with |diagnostic| insta::assert_snapshot!(diagnostic, @"
   |
 1 | [1, 0, 3]
@@ -372,7 +449,7 @@ impl<'de> Deserialize<'de> for ProtocolMap {
     => with |result| insta::assert_snapshot!(Result::unwrap_err(result), @"
       |
     1 | []
-      | ^^ $: expected a mapping
+      | ^^ $: invalid type: sequence, expected a mapping
     ");
     "wrong type"
 )]
@@ -427,7 +504,7 @@ fn sequence_visitors_must_consume_all_elements() {
     );
     assert_eq!(
         from_str::<ProtocolSeq>("{}").unwrap_err().message,
-        "expected a sequence"
+        "invalid type: mapping, expected a sequence"
     );
 }
 

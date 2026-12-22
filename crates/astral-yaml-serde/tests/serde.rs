@@ -135,25 +135,34 @@ fn derived_types() {
 #[test]
 fn struct_values_require_mappings() {
     let value = from_str::<Value>("[astral, true, 1, 1.5, [], null]").unwrap();
-    insta::assert_snapshot!(Configuration::deserialize(&value).unwrap_err(), @"expected a mapping");
+    let error = Configuration::deserialize(&value).unwrap_err();
+    insta::assert_snapshot!(error, @"invalid type: sequence, expected struct Configuration");
 }
 
 #[test]
 fn struct_variant_values_require_mappings() {
     let value = from_str::<Value>("{Struct: [42]}").unwrap();
-    insta::assert_snapshot!(Kind::deserialize(&value).unwrap_err(), @"expected a mapping");
+    let error = Kind::deserialize(&value).unwrap_err();
+    insta::assert_snapshot!(error, @"invalid type: sequence, expected struct variant Kind::Struct");
 }
 
-#[test_case("[]"; "sequence")]
-#[test_case("{Unit: null, Other: null}"; "multiple variants")]
-#[test_case("{true: null}"; "non-string enum name")]
-#[test_case("!Unit"; "application tag")]
-fn enum_values_require_a_name_or_single_entry(source: &str) {
+#[test_case(
+    "[]" => "invalid type: sequence, expected enum Kind (a variant name or a single-entry mapping)";
+    "sequence"
+)]
+#[test_case(
+    "{Unit: null, Other: null}"
+    => "invalid length 2, expected enum Kind (a variant name or a single-entry mapping)";
+    "multiple variants"
+)]
+#[test_case("{true: null}" => "invalid type: boolean, expected a variant name"; "non-string enum name")]
+#[test_case(
+    "!Unit" => "invalid type: tagged value, expected enum Kind (a variant name or a single-entry mapping)";
+    "application tag"
+)]
+fn enum_values_require_a_name_or_single_entry(source: &str) -> String {
     let value = from_str::<Value>(source).unwrap();
-    assert_eq!(
-        Kind::deserialize(&value).unwrap_err().message,
-        "expected an enum name or a single-entry mapping"
-    );
+    Kind::deserialize(&value).unwrap_err().message
 }
 
 // https://yaml.org/spec/1.2.2/#1032-tag-resolution
@@ -272,16 +281,22 @@ fn integers_convert_to_floats(source: &str, expected: f32) {
 }
 
 // https://yaml.org/spec/1.2.2/#10214-floating-point
-#[test_case("-3.5e38", -3.5e38; "negative float")]
-#[test_case("0xffffffffffffffffffffffffffffffff", 2_f64.powi(128); "rounded integer maximum")]
-fn finite_f64_can_overflow_f32(source: &str, expected: f64) {
+#[test_case("-3.5e38", -3.5e38 => "invalid value: float out of range, expected f32"; "negative float")]
+#[test_case(
+    "0xffffffffffffffffffffffffffffffff", 2_f64.powi(128)
+    => "invalid value: integer out of range, expected f32";
+    "rounded integer maximum"
+)]
+fn finite_f64_can_overflow_f32(source: &str, expected: f64) -> String {
     assert_eq!(
         from_str::<f64>(source).unwrap().to_bits(),
         expected.to_bits()
     );
     let error = from_str::<f32>(source).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Serde);
-    assert_eq!(error.message, "float out of range");
+    let value = from_str::<Value>(source).unwrap();
+    assert_eq!(f32::deserialize(&value).unwrap_err().message, error.message);
+    error.message
 }
 
 // Converting through f64 would round the two midpoint cases down.
@@ -338,7 +353,6 @@ fn all_string_characters_and_complex_keys() {
     text.push_str("\u{2028}\u{2029}\u{feff}\u{fffe}\u{ffff}🌍");
     roundtrip(&text);
     roundtrip(&'🌍');
-    assert!(from_str::<char>("ab").is_err());
 
     let keyed = BTreeMap::from([
         (vec![1, 2], "first".to_owned()),
@@ -479,7 +493,7 @@ fn serialization_escapes_at_different_offsets(padding: usize) {
 #[test]
 fn error_display_includes_the_path_position_and_utf8_byte_offsets() {
     let error = from_str::<BTreeMap<&str, u8>>("# menu\r\ncafé: nope").unwrap_err();
-    insta::assert_snapshot!(error, @r#"$["café"]: expected an integer at bytes 15..19 (line 2, column 7)"#);
+    insta::assert_snapshot!(error, @r#"$["café"]: invalid type: string, expected u8 at bytes 15..19 (line 2, column 7)"#);
     assert!(error.source_range().is_none());
 }
 
@@ -533,7 +547,7 @@ fn zero_document_stream_requires_a_null_compatible_type() {
     insta::assert_snapshot!(diagnostic_snapshot(source, error), @r"
       |
     1 | # comment
-      | ^^^^^^^^^ expected a mapping
+      | ^^^^^^^^^ invalid type: null, expected a map
     ");
 }
 
@@ -555,7 +569,7 @@ fn located_failures_and_document_count() {
     insta::assert_snapshot!(errors.join("\n"), @"
     expected at most one document at bytes 0..8 (line 1, column 1)
     unterminated flow sequence at bytes 1..1 (line 1, column 2)
-    $: integer out of range at bytes 13..16 (line 1, column 14)
+    $: invalid value: integer out of range, expected u8 at bytes 13..16 (line 1, column 14)
     ");
 
     for source in ["[]", "[1]", "[1,2,3]"] {

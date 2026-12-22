@@ -374,5 +374,5 @@ fn typed_failure_discards_generated_framing() {
         .unwrap_err();
     assert_eq!(document.source(), source);
     assert_eq!(document.value(), "old");
-    insta::assert_snapshot!(error.message, @"expected a scalar");
+    insta::assert_snapshot!(error.message, @"invalid type: sequence, expected a string");
 }
