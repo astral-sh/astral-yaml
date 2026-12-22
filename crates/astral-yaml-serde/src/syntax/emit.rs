@@ -1010,12 +1010,8 @@ pub(super) fn block_collection(kind: &NodeKind, flow: bool) -> bool {
 }
 
 pub(super) fn collection_style(kind: &NodeKind, flow: bool) -> Option<CollectionStyle> {
-    let (empty, style) = match kind {
-        NodeKind::Sequence { items, style } => (items.is_empty(), *style),
-        NodeKind::Mapping { entries, style } => (entries.is_empty(), *style),
-        _ => return None,
-    };
-    Some(if flow || empty {
+    let (len, style) = kind.collection_len_and_style()?;
+    Some(if flow || len == 0 {
         CollectionStyle::Flow
     } else {
         style

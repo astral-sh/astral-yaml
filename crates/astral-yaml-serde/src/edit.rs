@@ -101,7 +101,7 @@ pub(crate) fn transaction<R, E: From<Error>>(
 pub struct Cursor<'edit, 'doc, State = ()> {
     editor: &'edit mut syntax::Editor<'doc>,
     id: NodeId,
-    state: State,
+    _state: State,
     context: EditContext<'edit>,
 }
 
@@ -187,11 +187,8 @@ impl<'edit, 'doc> Cursor<'edit, 'doc> {
     /// # Errors
     /// Returns an error if the selected node is not a mapping or an editing limit is exceeded.
     pub fn into_mapping(self) -> Result<MappingMut<'edit, 'doc>, Error> {
-        let len = self
-            .context
-            .with_path(self.editor.entry_ids(self.id))?
-            .len();
-        Ok(self.into_collection(len))
+        self.context.with_path(self.editor.entry_ids(self.id))?;
+        Ok(self.into_collection())
     }
 
     /// Borrow the selected sequence for repeated edits.
@@ -199,19 +196,16 @@ impl<'edit, 'doc> Cursor<'edit, 'doc> {
     /// # Errors
     /// Returns an error if the selected node is not a sequence or an editing limit is exceeded.
     pub fn into_sequence(self) -> Result<SequenceMut<'edit, 'doc>, Error> {
-        let len = self.context.with_path(self.editor.item_ids(self.id))?.len();
-        Ok(self.into_collection(len))
+        self.context.with_path(self.editor.item_ids(self.id))?;
+        Ok(self.into_collection())
     }
 
-    fn into_collection<Kind>(self, len: usize) -> Cursor<'edit, 'doc, Collection<Kind>> {
+    fn into_collection<Kind>(self) -> Cursor<'edit, 'doc, Collection<Kind>> {
         Cursor {
             editor: self.editor,
             id: self.id,
             context: self.context,
-            state: Collection {
-                len,
-                kind: PhantomData,
-            },
+            _state: Collection(PhantomData),
         }
     }
 
@@ -301,7 +295,6 @@ impl<'doc> MappingMut<'_, 'doc> {
             None => EntryState::Vacant {
                 mapping: self.id,
                 name: name.to_owned(),
-                len: &mut self.state.len,
             },
         };
         Ok(Entry {
@@ -323,12 +316,10 @@ impl<'doc> MappingMut<'_, 'doc> {
                 self.editor.replace_value(id, &value)?;
                 Ok(id)
             } else {
-                self.editor.append_string_entry(
-                    self.id,
-                    &mut self.state.len,
-                    name,
-                    |remaining, span| crate::ser::serialize_fragment(&value, remaining, span),
-                )
+                self.editor
+                    .append_string_entry(self.id, name, |remaining, span| {
+                        crate::ser::serialize_fragment(&value, remaining, span)
+                    })
             }
         })?;
         Ok(context.cursor(self.editor, id))
@@ -345,7 +336,6 @@ impl<'doc> MappingMut<'_, 'doc> {
                 return Ok(false);
             };
             self.editor.remove_entry(self.id, index)?;
-            self.state.len -= 1;
             Ok::<_, astral_yaml::Error>(true)
         })
     }
@@ -357,9 +347,7 @@ impl<'doc> MappingMut<'_, 'doc> {
     /// Returns an error if `index` is out of bounds or an editing limit is exceeded.
     pub fn remove_at(&mut self, index: usize) -> Result<(), Error> {
         self.context
-            .mutate(|| self.editor.remove_entry(self.id, index))?;
-        self.state.len -= 1;
-        Ok(())
+            .mutate(|| self.editor.remove_entry(self.id, index))
     }
 
     /// Select the key at `index`, including keys that are not strings.
@@ -440,7 +428,6 @@ impl<'doc> SequenceMut<'_, 'doc> {
             let fragment = self.editor.serialize(&value)?;
             Ok(self.editor.insert_item(self.id, index, fragment)?)
         })?;
-        self.state.len += 1;
         let context = self.context.child(format_args!("[{index}]"));
         Ok(context.cursor(self.editor, id))
     }
@@ -451,9 +438,7 @@ impl<'doc> SequenceMut<'_, 'doc> {
     /// Returns an error if `index` is out of bounds or an editing limit is exceeded.
     pub fn remove(&mut self, index: usize) -> Result<(), Error> {
         self.context
-            .mutate(|| self.editor.remove_item(self.id, index))?;
-        self.state.len -= 1;
-        Ok(())
+            .mutate(|| self.editor.remove_item(self.id, index))
     }
 }
 
@@ -461,18 +446,14 @@ impl<'doc> SequenceMut<'_, 'doc> {
 #[derive(Debug)]
 pub struct Entry<'edit, 'doc> {
     editor: &'edit mut syntax::Editor<'doc>,
-    state: EntryState<'edit>,
+    state: EntryState,
     context: EditContext<'edit>,
 }
 
 #[derive(Debug)]
-enum EntryState<'edit> {
+enum EntryState {
     Occupied(NodeId),
-    Vacant {
-        mapping: NodeId,
-        name: String,
-        len: &'edit mut usize,
-    },
+    Vacant { mapping: NodeId, name: String },
 }
 
 impl<'edit, 'doc> Entry<'edit, 'doc> {
@@ -500,9 +481,9 @@ impl<'edit, 'doc> Entry<'edit, 'doc> {
         let id = self.context.mutate(|| -> Result<_, Error> {
             match self.state {
                 EntryState::Occupied(id) => Ok(id),
-                EntryState::Vacant { mapping, name, len } => self
-                    .editor
-                    .append_string_entry(mapping, len, &name, default),
+                EntryState::Vacant { mapping, name } => {
+                    self.editor.append_string_entry(mapping, &name, default)
+                }
             }
         })?;
         Ok(self.context.cursor(self.editor, id))
@@ -624,7 +605,7 @@ impl<'edit, 'doc, Kind> Cursor<'edit, 'doc, Collection<Kind>> {
     /// Return the number of entries or items, accounting for pending edits.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.state.len
+        self.editor.collection_len(self.id)
     }
 
     /// Return whether the collection is empty.
@@ -658,7 +639,7 @@ impl<'edit> EditContext<'edit> {
         Cursor {
             editor,
             id,
-            state: (),
+            _state: (),
             context: self,
         }
     }
