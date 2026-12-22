@@ -171,6 +171,13 @@ struct KeyLookahead {
     plain_end: Option<usize>,
 }
 
+#[derive(Clone, Copy)]
+struct ReservedNode {
+    id: NodeId,
+    // Omitted content starts before any separation following the properties.
+    property_end: usize,
+}
+
 /// The grammar following a block collection's entry indicator.
 #[derive(Clone, Copy)]
 enum BlockEntry {
@@ -752,7 +759,7 @@ impl<'source> Parser<'source> {
         self.check_depth(depth)?;
 
         let mut existing = None;
-        let (id, property_end) = loop {
+        let reserved = loop {
             let start = self.pos;
             let indent = self.column();
             let prefix = &self.source.as_bytes()[self.line_start..self.pos];
@@ -790,18 +797,18 @@ impl<'source> Parser<'source> {
                 self.empty(start)?
             };
 
-            let property_end = self.properties(id, CollectionStyle::Block, parent)?;
+            let reserved = self.properties(id, CollectionStyle::Block, parent)?;
             if self.byte() == Some(b'#') {
                 self.comment()?;
             }
 
             if !self.newline() {
-                break (id, property_end);
+                break reserved;
             }
 
             self.block_space()?;
             if !self.starts_nested_block(parent, sequence_indent) {
-                let kind = self.empty_scalar(Some(id), property_end)?;
+                let kind = self.empty_scalar(Some(reserved))?;
                 return self.finish_node(id, kind);
             }
 
@@ -811,20 +818,14 @@ impl<'source> Parser<'source> {
 
         // Block scalar scanning already stops at the next content line.
         if matches!(self.byte(), Some(b'|' | b'>')) {
-            let kind = self.block_scalar(parent, id)?;
-            return self.finish_node(id, kind);
+            let kind = self.block_scalar(parent, reserved.id)?;
+            return self.finish_node(reserved.id, kind);
         }
 
-        let kind = self.inline_kind(
-            CollectionStyle::Block,
-            parent,
-            depth,
-            property_end,
-            Some(id),
-        )?;
-        self.finish_node(id, kind)?;
+        let kind = self.inline_kind(CollectionStyle::Block, parent, depth, Some(reserved))?;
+        self.finish_node(reserved.id, kind)?;
         self.finish_line()?;
-        Ok(id)
+        Ok(reserved.id)
     }
 
     fn starts_nested_block(&self, parent: isize, sequence_indent: SequenceIndent) -> bool {
@@ -1285,8 +1286,12 @@ impl<'source> Parser<'source> {
         Ok(expanded)
     }
 
-    /// Returns the end of the last property, before trailing separation.
-    fn properties(&mut self, id: NodeId, context: CollectionStyle, parent: isize) -> Result<usize> {
+    fn properties(
+        &mut self,
+        id: NodeId,
+        context: CollectionStyle,
+        parent: isize,
+    ) -> Result<ReservedNode> {
         // The property delimiters are all ASCII. Scanning by byte therefore
         // leaves the cursor on a character boundary even for non-ASCII names.
         let mut end = self.pos;
@@ -1389,7 +1394,10 @@ impl<'source> Parser<'source> {
             }
         }
 
-        Ok(end)
+        Ok(ReservedNode {
+            id,
+            property_end: end,
+        })
     }
 
     #[inline]
@@ -1401,7 +1409,7 @@ impl<'source> Parser<'source> {
         if !matches!(self.byte(), Some(b'!' | b'&' | b'[' | b'{')) {
             self.reserve_element()?;
             let start = self.pos;
-            let kind = self.inline_kind(context, parent, depth, start, None)?;
+            let kind = self.inline_kind(context, parent, depth, None)?;
             return Ok(self.push_node(
                 Span {
                     start,
@@ -1412,8 +1420,8 @@ impl<'source> Parser<'source> {
         }
 
         let id = self.empty(self.pos)?;
-        let property_end = self.properties(id, context, parent)?;
-        let kind = self.inline_kind(context, parent, depth, property_end, Some(id))?;
+        let reserved = self.properties(id, context, parent)?;
+        let kind = self.inline_kind(context, parent, depth, Some(reserved))?;
         self.finish_node(id, kind)
     }
 
@@ -1494,13 +1502,10 @@ impl<'source> Parser<'source> {
         Ok(id)
     }
 
-    fn empty_scalar(
-        &mut self,
-        existing: Option<NodeId>,
-        offset: usize,
-    ) -> Result<NodeKind<'source>> {
-        let span = Span::empty(offset);
-        self.scalar(existing, Cow::Borrowed(""), ScalarStyle::Plain, span)
+    fn empty_scalar(&mut self, reserved: Option<ReservedNode>) -> Result<NodeKind<'source>> {
+        let id = reserved.map(|node| node.id);
+        let span = Span::empty(reserved.map_or(self.pos, |node| node.property_end));
+        self.scalar(id, Cow::Borrowed(""), ScalarStyle::Plain, span)
     }
 
     // An anchor or tag can reserve a node before we read its content.
@@ -1556,15 +1561,13 @@ impl<'source> Parser<'source> {
         context: CollectionStyle,
         parent: isize,
         depth: usize,
-        empty_at: usize,
-        existing: Option<NodeId>,
+        reserved: Option<ReservedNode>,
     ) -> Result<NodeKind<'source>> {
+        let existing = reserved.map(|node| node.id);
         match self.byte() {
-            None | Some(b'\r' | b'\n' | b'#' | b',' | b']' | b'}') => {
-                self.empty_scalar(existing, empty_at)
-            }
+            None | Some(b'\r' | b'\n' | b'#' | b',' | b']' | b'}') => self.empty_scalar(reserved),
             Some(b':') if context.is_node_separator(self.next_byte()) => {
-                self.empty_scalar(existing, empty_at)
+                self.empty_scalar(reserved)
             }
             Some(b'[') => self.flow_sequence(parent, depth),
             Some(b'{') => self.flow_mapping(parent, depth),
@@ -1614,10 +1617,16 @@ impl<'source> Parser<'source> {
         &mut self,
         start: usize,
         key: NodeId,
-        closing: u8,
+        collection: Collection,
         parent: isize,
         depth: usize,
     ) -> Result<Entry> {
+        // A compact pair in a sequence introduces an implicit mapping.
+        let (closing, value_depth) = match collection {
+            Collection::Sequence => (b']', depth + 2),
+            Collection::Mapping => (b'}', depth + 1),
+        };
+
         let value = if self.byte() == Some(b':') {
             self.flow_value_start(key)?;
             let indicator_end = self.pos;
@@ -1628,7 +1637,7 @@ impl<'source> Parser<'source> {
             {
                 self.empty(indicator_end)?
             } else {
-                self.inline(CollectionStyle::Flow, parent, depth)?
+                self.inline(CollectionStyle::Flow, parent, value_depth)?
             }
         } else {
             self.empty(self.nodes[key.0].span.end)?
@@ -1678,7 +1687,7 @@ impl<'source> Parser<'source> {
                     return Err(self.error("invalid implicit flow pair key"));
                 }
 
-                let entry = self.flow_pair(start, key, b']', parent, depth + 2)?;
+                let entry = self.flow_pair(start, key, Collection::Sequence, parent, depth)?;
                 let pair = self.empty(start)?;
                 self.nodes[pair.0].span.end = entry.span.end;
                 self.nodes[pair.0].kind = NodeKind::Mapping {
@@ -1735,7 +1744,7 @@ impl<'source> Parser<'source> {
             let key = self.inline(CollectionStyle::Flow, parent, depth + 1)?;
 
             self.flow_space(parent)?;
-            entries.push(self.flow_pair(start, key, b'}', parent, depth + 1)?);
+            entries.push(self.flow_pair(start, key, Collection::Mapping, parent, depth)?);
 
             self.flow_space(parent)?;
 
