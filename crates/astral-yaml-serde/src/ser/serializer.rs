@@ -20,6 +20,7 @@ use std::fmt;
 type Result<T> = std::result::Result<T, Error>;
 
 const MAX_DEPTH: usize = 63;
+const INITIAL_CAPACITY: usize = 768;
 #[cfg(feature = "editable")]
 const EXPLICIT_KEY: &str = "? ";
 
@@ -131,6 +132,7 @@ struct Serializer<O> {
     #[cfg(feature = "editable")]
     enum_tags: Option<Vec<usize>>,
     keys: Keys,
+    reserve_nested_maps: bool,
 }
 
 impl<O: FlowWrite<Error>> Serializer<O> {
@@ -148,6 +150,7 @@ impl<O: FlowWrite<Error>> Serializer<O> {
             #[cfg(feature = "editable")]
             enum_tags: None,
             keys: Keys::default(),
+            reserve_nested_maps: false,
         }
     }
 
@@ -167,7 +170,7 @@ impl<O: FlowWrite<Error>> Serializer<O> {
         }
 
         if self.depth == 0 {
-            self.output.reserve(768);
+            self.output.reserve(INITIAL_CAPACITY);
         }
 
         self.depth += 1;
@@ -588,15 +591,27 @@ impl<'ser, O: FlowWrite<Error>> ser::Serializer for &'ser mut Serializer<O> {
         iter: I,
     ) -> Result<()> {
         let mut iter = iter.into_iter();
-        // A larger root mapping often contains nested collections. Keep the
-        // initial allocation small for short maps and unknown iterator sizes.
+        // The root key count alone is a poor estimate of document size.
+        // Start small and use the widths of its child mappings to refine
+        // the estimate. Cap both hints before multiplying.
         if self.depth == 0 {
             let entries = iter.size_hint().0;
-            if entries > 4 {
+            self.reserve_nested_maps = entries > 4;
+            if self.reserve_nested_maps {
                 self.keys.reserve_root(entries);
-                self.output.reserve(8192);
+                self.output
+                    .reserve((entries.min(64) * 128).max(INITIAL_CAPACITY));
+            }
+        } else if self.depth == 1 && self.reserve_nested_maps {
+            let entries = iter.size_hint().0;
+            if entries > 4 {
+                // Estimate the total so sibling mappings do not add up.
+                let capacity = entries.min(12) * 1024;
+                self.output
+                    .reserve(capacity.saturating_sub(self.output.as_ref().len()));
             }
         }
+
         let mut next = iter.next();
         let layout = self.enter_collection(Collection::Mapping, next.is_none())?;
         self.open_collection(layout)?;

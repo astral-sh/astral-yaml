@@ -515,6 +515,21 @@ impl Serialize for BadSerializer {
 }
 
 #[test]
+fn large_map_hints_do_not_overflow_before_the_first_value() {
+    struct LargeMap<T>(T);
+
+    impl<T: Serialize> Serialize for LargeMap<T> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_map((0..usize::MAX).map(|key| (key, &self.0)))
+        }
+    }
+
+    // The first value fails after both mappings have supplied their size hints.
+    let error = to_string(&LargeMap(LargeMap(BadSerializer(3)))).unwrap_err();
+    assert_eq!(error.message, "custom failure");
+}
+
+#[test]
 fn map_serializers_must_follow_the_protocol() {
     assert_eq!(to_string(&BadSerializer(4)).unwrap(), "a: 1\n");
 
