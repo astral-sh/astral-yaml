@@ -514,10 +514,12 @@ fn stored_mapping_views_support_sibling_edits_and_nested_defaults() {
 fn sequence_views_track_lengths_and_return_borrowed_children() {
     let source = "items: []\n";
     let document = edit::<Value>(source, |root| {
-        let mut items = root.field("items")?.into_sequence()?;
+        let mut items = root.field("items")?;
+        let missing = items.reborrow().item(0).unwrap_err();
+        let mut items = items.into_sequence()?;
         assert!(items.is_empty());
         assert!(items.get(0)?.is_none());
-        assert!(items.item(0).is_err());
+        assert_eq!(items.item(0).unwrap_err(), missing);
         items.push("first")?;
         items
             .push(json!({"value": "old"}))?

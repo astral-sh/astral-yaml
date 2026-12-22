@@ -402,12 +402,12 @@ impl<'doc> SequenceMut<'_, 'doc> {
     /// # Errors
     /// Returns an error if an editing limit is exceeded.
     pub fn get(&mut self, index: usize) -> Result<Option<Cursor<'_, 'doc>>, Error> {
-        let items = self.context.with_path(self.editor.item_ids(self.id))?;
-        Ok(items.get(index).copied().map(|id| {
-            self.context
-                .child(format_args!("[{index}]"))
-                .cursor(self.editor, id)
-        }))
+        let context = self.context.child(format_args!("[{index}]"));
+        let items = context.with_path(self.editor.item_ids(self.id))?;
+        Ok(items
+            .get(index)
+            .copied()
+            .map(|id| context.cursor(self.editor, id)))
     }
 
     /// Select the required item at `index`, accounting for earlier edits.
@@ -415,15 +415,7 @@ impl<'doc> SequenceMut<'_, 'doc> {
     /// # Errors
     /// Returns an error if `index` is out of bounds or an editing limit is exceeded.
     pub fn item(&mut self, index: usize) -> Result<Cursor<'_, 'doc>, Error> {
-        let items = self.context.with_path(self.editor.item_ids(self.id))?;
-        let context = self.context.child(format_args!("[{index}]"));
-        let id = context.with_path(
-            items
-                .get(index)
-                .copied()
-                .ok_or_else(|| Error::new("item index out of bounds")),
-        )?;
-        Ok(context.cursor(self.editor, id))
+        self.borrow_cursor().item(index)
     }
 
     /// Append a serialized value and return a cursor to the new item.
