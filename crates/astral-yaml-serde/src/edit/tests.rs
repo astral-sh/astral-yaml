@@ -179,7 +179,7 @@ fn sequence_views_report_resource_errors_with_paths(required: bool) {
         }
     });
     let error = result.unwrap_err();
-    assert_eq!(error.path.as_deref(), Some("$"));
+    assert_eq!(error.path.as_deref(), Some("$[0]"));
     assert_eq!(error.message, "editing resource limit exceeded");
     assert_eq!(document.source(), source);
 }
