@@ -123,7 +123,7 @@ fn wrappers_and_aliases_preserve_tag_checks(source: &str) {
         insta::assert_snapshot!(diagnostic_snapshot(&alias, error), @"
           |
         1 | [&value !!int 7, *value]
-          |  ^^^^^^^^^^^^^^ $[1]: tag does not match requested type
+          |  ^^^^^^^^^^^^^^ $[1]: invalid type: integer tagged !!int, expected a borrowed string
         ");
     }
 }
@@ -154,22 +154,25 @@ fn tag_mismatch_errors_retain_the_node_span() {
     let snapshots = cases.map(|source| {
         let error = from_str::<String>(source).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Serde);
-        assert_eq!(from_str::<&str>(source).unwrap_err(), error);
+        assert_eq!(
+            from_str::<&str>(source).unwrap_err().location,
+            error.location
+        );
         diagnostic_snapshot(source, error)
     });
     insta::assert_snapshot!(snapshots.join("\n\n"), @"
       |
     1 | !!int '42'
-      | ^^^^^^^^^^ $: tag does not match requested type
+      | ^^^^^^^^^^ $: invalid type: integer tagged !!int, expected a string
 
       |
     1 | !<tag:yaml.org,2002:int> 42
-      | ^^^^^^^^^^^^^^^^^^^^^^^^^^^ $: tag does not match requested type
+      | ^^^^^^^^^^^^^^^^^^^^^^^^^^^ $: invalid type: integer tagged !!int, expected a string
 
       |
     1 | %TAG !c! tag:yaml.org,2002:
     2 | --- !c!int 42
-      |     ^^^^^^^^^ $: tag does not match requested type
+      |     ^^^^^^^^^ $: invalid type: integer tagged !!int, expected a string
     ");
 }
 

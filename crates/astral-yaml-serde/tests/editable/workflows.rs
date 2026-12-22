@@ -144,7 +144,7 @@ fn a_commit_error_identifies_the_alias_use_instead_of_the_edit_path() {
     insta::assert_snapshot!(diagnostic_snapshot(candidate.source(), error), @r#"
       |
     1 | default: &port http
-      |                ^^^^ $["ports"][0]: expected an integer
+      |                ^^^^ $["ports"][0]: invalid type: string, expected u16
     "#);
     assert_eq!(config.source(), source);
     assert_eq!(config.value().default, "80");
@@ -174,7 +174,7 @@ fn a_rejected_insert_can_be_highlighted_in_the_candidate() {
       |
     1 | retries: 3
     2 | timeout: "slow"
-      |          ^^^^^^ $["timeout"]: expected an integer (2:10..2:16)
+      |          ^^^^^^ $["timeout"]: invalid type: string, expected u8 (2:10..2:16)
     "#);
     assert!(!format!("{error:?}").contains(original.trim_end()));
     assert!(range.original_span().is_none());

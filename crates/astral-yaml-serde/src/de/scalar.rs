@@ -1,25 +1,27 @@
-use crate::Error;
-use astral_yaml::Span;
 use astral_yaml::schema::{self, Integer, ScalarType};
 use std::num::ParseIntError;
 
-type Result<T> = std::result::Result<T, Error>;
+type Result<T> = std::result::Result<T, ScalarError>;
+
+pub(crate) enum ScalarError {
+    Type(ScalarType),
+    Value(&'static str),
+}
 
 /// Scalar conversions shared by the document and owned-value deserializers.
 #[derive(Clone, Copy)]
 pub(crate) struct ResolvedScalar<'a> {
     text: &'a str,
     kind: ScalarType,
-    span: Option<Span>,
 }
 
 impl<'a> ResolvedScalar<'a> {
-    pub(super) fn new(text: &'a str, kind: ScalarType, span: Option<Span>) -> Self {
-        Self { text, kind, span }
+    pub(super) fn new(text: &'a str, kind: ScalarType) -> Self {
+        Self { text, kind }
     }
 
     pub(crate) fn application(text: &'a str) -> Self {
-        Self::new(text, schema::classify(text), None)
+        Self::new(text, schema::classify(text))
     }
 
     pub(crate) fn is_null(self) -> bool {
@@ -28,14 +30,14 @@ impl<'a> ResolvedScalar<'a> {
 
     pub(crate) fn unit(self) -> Result<()> {
         if !self.is_null() {
-            return Err(Error::at("expected null", self.span));
+            return Err(ScalarError::Type(self.kind));
         }
         Ok(())
     }
 
     pub(crate) fn boolean(self) -> Result<bool> {
         if self.kind != ScalarType::Bool {
-            return Err(Error::at("expected a boolean", self.span));
+            return Err(ScalarError::Type(self.kind));
         }
         Ok(matches!(self.text, "true" | "True" | "TRUE"))
     }
@@ -43,14 +45,14 @@ impl<'a> ResolvedScalar<'a> {
     #[inline]
     fn integer_text(self) -> Result<&'a str> {
         if self.kind != ScalarType::Int {
-            return Err(Error::at("expected an integer", self.span));
+            return Err(ScalarError::Type(self.kind));
         }
         Ok(self.text)
     }
 
     #[inline]
     pub(super) fn parsed_integer(self) -> Result<Integer> {
-        schema::integer(self.integer_text()?).map_err(|message| Error::at(message, self.span))
+        schema::integer(self.integer_text()?).map_err(ScalarError::Value)
     }
 
     pub(crate) fn integer<T>(
@@ -64,7 +66,7 @@ impl<'a> ResolvedScalar<'a> {
             .strip_prefix('-')
             .filter(|n| n.bytes().all(|b| b == b'0'))
             .unwrap_or(digits);
-        parse(digits, radix).map_err(|_| Error::at("integer out of range", self.span))
+        parse(digits, radix).map_err(|_| ScalarError::Value("integer out of range"))
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -75,10 +77,8 @@ impl<'a> ResolvedScalar<'a> {
                 Integer::Signed(value) => -(value.unsigned_abs() as f64),
                 Integer::Unsigned(value) => value as f64,
             }),
-            ScalarType::Float => {
-                schema::float64(self.text).map_err(|message| Error::at(message, self.span))
-            }
-            _ => Err(Error::at("expected a number", self.span)),
+            ScalarType::Float => schema::float64(self.text).map_err(ScalarError::Value),
+            _ => Err(ScalarError::Type(self.kind)),
         }
     }
 
@@ -98,12 +98,21 @@ impl<'a> ResolvedScalar<'a> {
                     .parse::<f32>()
                     .expect("a resolved decimal float has a valid spelling")
             }
-            _ => return Err(Error::at("expected a number", self.span)),
+            _ => return Err(ScalarError::Type(self.kind)),
         };
-        if !value.is_finite() {
-            return Err(Error::at("float out of range", self.span));
-        }
-
-        Ok(value)
+        finite_f32(value, self.kind)
     }
+}
+
+// Both deserializers handle explicit infinities and NaNs before narrowing finite numbers.
+pub(crate) fn finite_f32(value: f32, kind: ScalarType) -> Result<f32> {
+    if value.is_finite() {
+        return Ok(value);
+    }
+    let reason = if kind == ScalarType::Int {
+        "integer out of range"
+    } else {
+        "float out of range"
+    };
+    Err(ScalarError::Value(reason))
 }

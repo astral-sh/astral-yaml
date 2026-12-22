@@ -33,7 +33,7 @@ fn a_failed_read_identifies_an_inserted_value_without_preventing_its_repair() {
             Ok(error)
         })
         .unwrap();
-    insta::assert_snapshot!(error, @r#"$["settings"]["limits"][0]: expected an integer"#);
+    insta::assert_snapshot!(error, @r#"$["settings"]["limits"][0]: invalid type: string, expected u8"#);
     assert_eq!(document.value()["settings"]["limits"][0], 5);
 }
 
@@ -55,7 +55,7 @@ fn a_failed_update_prevents_commit_and_does_not_run_the_transform() {
             Ok(())
         })
         .unwrap_err();
-    insta::assert_snapshot!(error, @"$: expected an integer at bytes 9..10 (line 2, column 1)");
+    insta::assert_snapshot!(error, @"$: invalid type: string, expected u8 at bytes 9..10 (line 2, column 1)");
     assert_eq!(document.source(), "# header\n3 # keep\n");
 }
 
