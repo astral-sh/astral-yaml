@@ -827,6 +827,7 @@ fn implicit_keys_restrict_physical_line_breaks(newline: &str) {
     for (source, accepted) in [
         ("{key\n: value}", true),
         ("[key\n: value]", false),
+        ("[[key,\n  tail]: value]", false),
         ("'key\n  tail': value", false),
         ("\"key\\\n  tail\": value", false),
         ("[key,\n  tail]: value", false),
