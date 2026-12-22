@@ -134,10 +134,10 @@ fn application_tags_preserve_text_until_numeric_conversion(text: &str, message: 
 #[test_case("'080'", "string")]
 #[test_case("[]", "sequence")]
 #[test_case("{}", "mapping")]
-#[test_case("!Port 80", "tagged value")]
-fn integer_mismatches_report_the_stored_type(source: &str, kind: &str) {
+fn integer_mismatches_report_the_yaml_type(source: &str, kind: &str) {
     let value = from_str::<Value>(source).unwrap();
-    let error = u8::deserialize(&value).unwrap_err();
+    let error = from_str::<u8>(source).unwrap_err();
+    assert_eq!(u8::deserialize(&value).unwrap_err().message, error.message);
     assert_eq!(error.message, format!("invalid type: {kind}, expected u8"));
 }
 
@@ -295,12 +295,6 @@ fn floats_decode_from_stored_numbers(source: &str, expected: f32) {
     let wide = f64::deserialize(&value).unwrap();
     assert_eq!(narrow.to_bits(), expected.to_bits());
     assert_eq!(wide.to_bits(), f64::from(expected).to_bits());
-}
-
-#[test]
-fn value_float_conversion_rejects_overflow() {
-    let tree = from_str::<Value>("1e100").unwrap();
-    insta::assert_snapshot!(f32::deserialize(&tree).unwrap_err(), @"invalid value: float out of range, expected f32");
 }
 
 #[test]

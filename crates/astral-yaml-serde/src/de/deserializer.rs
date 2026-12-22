@@ -430,8 +430,11 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         let unexpected = match node.kind() {
             NodeKind::Scalar(scalar) => super::unexpected_scalar(self.scalar_type(scalar)),
             NodeKind::Sequence { .. } => Unexpected::Seq,
-            NodeKind::Mapping { .. } => Unexpected::Other("mapping"),
-            NodeKind::Alias { .. } => Unexpected::Other("alias"),
+            kind => {
+                // node() has already followed any aliases.
+                debug_assert!(matches!(kind, NodeKind::Mapping { .. }));
+                Unexpected::Other("mapping")
+            }
         };
         Error::invalid_type(unexpected, expected).located(node.span())
     }
@@ -497,9 +500,14 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         self,
         requested: ScalarType,
         expected: &dyn Expected,
-    ) -> Result<ResolvedScalar<'input>> {
+    ) -> Result<ResolvedScalar<'input, '_>> {
         let (scalar, kind) = self.scalar(requested, expected)?;
-        Ok(ResolvedScalar::new(scalar.value(), kind, scalar.span()))
+        Ok(ResolvedScalar::new(
+            scalar.value(),
+            kind,
+            scalar.span(),
+            expected,
+        ))
     }
 
     fn map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
@@ -541,11 +549,10 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
             .visit_seq(&mut access)
             .map_err(|error: Error| error.located(node.span()))?;
         if access.index != items.len() {
-            if let Some(len) = tuple_len
-                && access.index == len
-            {
+            if tuple_len == Some(access.index) {
                 return Err(
-                    Error::invalid_length(items.len(), &TupleExpected(len)).located(node.span())
+                    Error::invalid_length(items.len(), &TupleExpected(access.index))
+                        .located(node.span()),
                 );
             }
             return Err(Error::at("sequence was not fully consumed", node.span()));
@@ -559,13 +566,13 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         kind: ScalarType,
         visitor: V,
     ) -> Result<V::Value> {
-        let resolved = ResolvedScalar::new(s.value(), kind, s.span());
+        let resolved = ResolvedScalar::new(s.value(), kind, s.span(), &visitor);
         if kind == ScalarType::Float {
-            let number = resolved.float64(&visitor)?;
+            let number = resolved.float64()?;
             return visitor.visit_f64(number);
         }
 
-        super::visit_integer(resolved.parsed_integer(&visitor)?, visitor)
+        super::visit_integer(resolved.parsed_integer()?, visitor)
     }
 
     fn visit_any<const CAPTURE_TAGS: bool, V: Visitor<'de>>(
@@ -665,7 +672,7 @@ macro_rules! integer_methods {
         $(
             fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
                 let scalar = self.resolved(ScalarType::Int, &visitor)?;
-                let number = scalar.integer(<$ty>::from_str_radix, &visitor)?;
+                let number = scalar.integer(<$ty>::from_str_radix)?;
                 visitor.$visit(number)
             }
         )*
@@ -695,20 +702,17 @@ impl<'input, 'de: 'input, I: Input<'de>> de::Deserializer<'de>
     }
 
     fn deserialize_f32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
-        let scalar = self.resolved(ScalarType::Float, &visitor)?;
-        let number = scalar.float32(&visitor)?;
+        let number = self.resolved(ScalarType::Float, &visitor)?.float32()?;
         visitor.visit_f32(number)
     }
 
     fn deserialize_f64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
-        let scalar = self.resolved(ScalarType::Float, &visitor)?;
-        let number = scalar.float64(&visitor)?;
+        let number = self.resolved(ScalarType::Float, &visitor)?.float64()?;
         visitor.visit_f64(number)
     }
 
     fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
-        let scalar = self.resolved(ScalarType::Bool, &visitor)?;
-        let value = scalar.boolean(&visitor)?;
+        let value = self.resolved(ScalarType::Bool, &visitor)?.boolean()?;
         visitor.visit_bool(value)
     }
 
@@ -721,18 +725,8 @@ impl<'input, 'de: 'input, I: Input<'de>> de::Deserializer<'de>
     }
 
     fn deserialize_char<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
-        let (s, _) = self.scalar(ScalarType::String, &visitor)?;
-        let mut chars = s.value().chars();
-
-        match (chars.next(), chars.next()) {
-            (Some(c), None) => visitor.visit_char(c),
-            (None, _) => Err(super::invalid_value("empty string", &visitor).located(s.span())),
-            (Some(_), Some(_)) => Err(super::invalid_value(
-                "string with multiple characters",
-                &visitor,
-            )
-            .located(s.span())),
-        }
+        let value = self.resolved(ScalarType::String, &visitor)?.character()?;
+        visitor.visit_char(value)
     }
 
     fn deserialize_bytes<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
@@ -773,7 +767,7 @@ impl<'input, 'de: 'input, I: Input<'de>> de::Deserializer<'de>
     }
 
     fn deserialize_unit<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
-        self.resolved(ScalarType::Null, &visitor)?.unit(&visitor)?;
+        self.resolved(ScalarType::Null, &visitor)?.unit()?;
 
         visitor.visit_unit()
     }
@@ -867,10 +861,10 @@ impl<'input, 'de: 'input, I: Input<'de>> de::Deserializer<'de>
 
         self.reject_tag(node)?;
 
+        let expected = EnumExpected(&visitor);
         match node.kind() {
             NodeKind::Scalar(_) => {
-                let (scalar, _) =
-                    self.scalar_node(node, ScalarType::String, &EnumExpected(&visitor))?;
+                let (scalar, _) = self.scalar_node(node, ScalarType::String, &expected)?;
                 visitor.visit_enum(Enumeration {
                     de: self,
                     variant: scalar.value(),
@@ -880,8 +874,7 @@ impl<'input, 'de: 'input, I: Input<'de>> de::Deserializer<'de>
             NodeKind::Mapping { entries, .. } => {
                 let [entry] = entries else {
                     return Err(
-                        Error::invalid_length(entries.len(), &EnumExpected(&visitor))
-                            .located(node.span()),
+                        Error::invalid_length(entries.len(), &expected).located(node.span())
                     );
                 };
                 let (key, value) = entry.ids();
@@ -900,7 +893,7 @@ impl<'input, 'de: 'input, I: Input<'de>> de::Deserializer<'de>
                             .in_path(format_args!("[{:?}]", key.value()))
                     })
             }
-            _ => Err(self.invalid_type(node, &EnumExpected(&visitor))),
+            _ => Err(self.invalid_type(node, &expected)),
         }
     }
 
@@ -1511,10 +1504,6 @@ mod tests {
             tag_state: TagState::ConsumedApplication,
             yaml_tag: false,
         };
-
-        // Describing the alias itself doesn't visit its target.
-        let error = de.invalid_type(stream.node(de.id).unwrap(), &"a string");
-        insta::assert_snapshot!(error, @"invalid type: alias, expected a string at bytes 17..19");
 
         // Reading the alias visits the tagged scalar.
         // https://yaml.org/spec/1.2.2/#71-alias-nodes

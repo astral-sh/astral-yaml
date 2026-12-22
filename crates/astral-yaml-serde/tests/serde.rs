@@ -134,9 +134,14 @@ fn derived_types() {
 
 #[test]
 fn struct_values_require_mappings() {
-    let value = from_str::<Value>("[astral, true, 1, 1.5, [], null]").unwrap();
-    let error = Configuration::deserialize(&value).unwrap_err();
-    insta::assert_snapshot!(error, @"invalid type: sequence, expected struct Configuration");
+    let source = "[astral, true, 1, 1.5, [], null]";
+    let value = from_str::<Value>(source).unwrap();
+    let error = from_str::<Configuration>(source).unwrap_err();
+    assert_eq!(
+        Configuration::deserialize(&value).unwrap_err().message,
+        error.message
+    );
+    insta::assert_snapshot!(error.message, @"invalid type: sequence, expected struct Configuration");
 }
 
 #[test]
@@ -562,6 +567,17 @@ fn explicit_empty_document_can_be_deserialized_by_index() {
     );
 }
 
+#[test_case("[]", 0)]
+#[test_case("[1]", 1)]
+#[test_case("[1, 2, 3]", 3)]
+fn tuple_length_errors(source: &str, len: usize) {
+    let error = from_str::<(u8, u8)>(source).unwrap_err();
+    assert_eq!(
+        error.message,
+        format!("invalid length {len}, expected a tuple of size 2")
+    );
+}
+
 #[test]
 fn located_failures_and_document_count() {
     let errors = ["---\n---\n", "[", "!!int &count 256"]
@@ -572,13 +588,8 @@ fn located_failures_and_document_count() {
     $: invalid value: integer out of range, expected u8 at bytes 13..16 (line 1, column 14)
     ");
 
-    for source in ["[]", "[1]", "[1,2,3]"] {
-        assert!(from_str::<(u8, u8)>(source).is_err());
-    }
-
     assert!(from_str::<Unit>("x").is_err());
     assert!(from_str::<Kind>("[1]").is_err());
-    assert!(from_str::<Kind>("Newtype").is_err());
     assert!(from_str::<Kind>("!Unit value").is_err());
 
     let stream = astral_yaml::parse("42").unwrap();

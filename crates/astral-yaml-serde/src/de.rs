@@ -16,7 +16,7 @@ pub use deserializer::{
 
 #[cfg(feature = "editable")]
 pub(crate) use deserializer::{BufferedVariants, read_edit};
-pub(crate) use scalar::ResolvedScalar;
+pub(crate) use scalar::{ResolvedScalar, finite_f32};
 
 // Serde's scalar variants include the value in the diagnostic.
 #[cold]

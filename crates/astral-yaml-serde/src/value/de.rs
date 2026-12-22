@@ -103,9 +103,9 @@ deserialize! {
     any: char str string seq tuple tuple_struct identifier;
 
     deserialize_any() => self.visit_any(visitor),
-    deserialize_bool() => match self.application_scalar() {
+    deserialize_bool() => match self.application_scalar(&visitor) {
         Some(scalar) => {
-            let value = scalar.boolean(&visitor)?;
+            let value = scalar.boolean()?;
             visitor.visit_bool(value)
         }
         None => self.visit_any(visitor),
@@ -145,10 +145,10 @@ impl<'de> ValueDeserializer<'_, 'de> {
         }
     }
 
-    fn application_scalar(self) -> Option<de::ResolvedScalar<'de>> {
+    fn application_scalar(self, expected: &dyn Expected) -> Option<de::ResolvedScalar<'de, '_>> {
         match self.value {
             Value::String(text) if self.application_scalar => {
-                Some(de::ResolvedScalar::application(text))
+                Some(de::ResolvedScalar::application(text, expected))
             }
             _ => None,
         }
@@ -160,24 +160,22 @@ impl<'de> ValueDeserializer<'_, 'de> {
         parse: impl FnOnce(&str, u32) -> Result<T, std::num::ParseIntError>,
         visit: impl FnOnce(V, T) -> Result<V::Value, Error>,
     ) -> Result<V::Value, Error> {
-        if let Some(scalar) = self.application_scalar() {
-            let number = scalar.integer(parse, &visitor)?;
-            return visit(visitor, number);
-        }
-
-        let converted = match self.value {
-            Value::Integer(value) => T::try_from(*value).ok(),
-            Value::Unsigned(value) => T::try_from(*value).ok(),
-            _ => return Err(self.value.invalid_type(&visitor)),
+        let number = if let Some(scalar) = self.application_scalar(&visitor) {
+            scalar.integer(parse)?
+        } else {
+            let converted = match self.value {
+                Value::Integer(value) => T::try_from(*value).ok(),
+                Value::Unsigned(value) => T::try_from(*value).ok(),
+                _ => return Err(self.value.invalid_type(&visitor)),
+            };
+            converted.ok_or_else(|| de::invalid_value("integer out of range", &visitor))?
         };
-        let number =
-            converted.ok_or_else(|| de::invalid_value("integer out of range", &visitor))?;
         visit(visitor, number)
     }
 
     fn visit_unit<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        if let Some(scalar) = self.application_scalar() {
-            scalar.unit(&visitor)?;
+        if let Some(scalar) = self.application_scalar(&visitor) {
+            scalar.unit()?;
             return visitor.visit_unit();
         }
 
@@ -218,31 +216,26 @@ impl<'de> ValueDeserializer<'_, 'de> {
 
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
     fn visit_f32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        if let Some(scalar) = self.application_scalar() {
-            let number = scalar.float32(&visitor)?;
+        if let Some(scalar) = self.application_scalar(&visitor) {
+            let number = scalar.float32()?;
             return visitor.visit_f32(number);
         }
 
-        let number = match self.value {
-            Value::Integer(value) => *value as f32,
-            Value::Unsigned(value) => *value as f32,
-            Value::Float(value) => *value as f32,
+        let (number, kind) = match self.value {
+            Value::Integer(value) => (*value as f32, ScalarType::Int),
+            Value::Unsigned(value) => (*value as f32, ScalarType::Int),
+            Value::Float(value) if !value.is_finite() => return visitor.visit_f32(*value as f32),
+            Value::Float(value) => (*value as f32, ScalarType::Float),
             _ => return Err(self.value.invalid_type(&visitor)),
         };
-        if number.is_infinite() {
-            match self.value.as_f64() {
-                Some(value) if value.is_infinite() => {}
-                Some(_) => return Err(de::invalid_value("float out of range", &visitor)),
-                None => return Err(de::invalid_value("integer out of range", &visitor)),
-            }
-        }
+        let number = de::finite_f32(number, kind, &visitor)?;
         visitor.visit_f32(number)
     }
 
     #[allow(clippy::cast_precision_loss)]
     fn visit_f64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        if let Some(scalar) = self.application_scalar() {
-            let number = scalar.float64(&visitor)?;
+        if let Some(scalar) = self.application_scalar(&visitor) {
+            let number = scalar.float64()?;
             return visitor.visit_f64(number);
         }
 
@@ -265,7 +258,7 @@ impl<'de> ValueDeserializer<'_, 'de> {
     fn visit_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         if matches!(self.value, Value::Null)
             || self
-                .application_scalar()
+                .application_scalar(&visitor)
                 .is_some_and(de::ResolvedScalar::is_null)
         {
             visitor.visit_none()
@@ -307,14 +300,12 @@ impl<'de> ValueDeserializer<'_, 'de> {
             return BorrowedStrDeserializer::new(tag).deserialize_enum(name, variants, visitor);
         }
 
+        let expected = de::EnumExpected(&visitor);
         let Some(entries) = self.value.as_mapping() else {
-            return Err(self.value.invalid_type(&de::EnumExpected(&visitor)));
+            return Err(self.value.invalid_type(&expected));
         };
         let [(key, value)] = entries else {
-            return Err(Error::invalid_length(
-                entries.len(),
-                &de::EnumExpected(&visitor),
-            ));
+            return Err(Error::invalid_length(entries.len(), &expected));
         };
         let Value::String(tag) = key else {
             return Err(key.invalid_type(&"a variant name"));
