@@ -66,6 +66,16 @@ pub(crate) fn visit_integer<'de, V: Visitor<'de>>(
     }
 }
 
+// Bound preallocation for large streams and untrusted external size hints.
+pub(crate) fn collection<T>(size_hint: Option<usize>) -> Vec<T> {
+    const MAX_BYTES: usize = 1024 * 1024;
+    Vec::with_capacity(
+        size_hint
+            .unwrap_or(0)
+            .min(MAX_BYTES / size_of::<T>().max(1)),
+    )
+}
+
 #[inline]
 pub(crate) fn charge_visit(depth: usize, budget: Option<&Budget>) -> Result<(), Error> {
     if depth >= 64 || budget.is_some_and(|budget| budget.try_charge(1).is_none()) {

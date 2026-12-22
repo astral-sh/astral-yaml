@@ -3,9 +3,10 @@ use super::{EnumExpected, ResolvedScalar, ScalarError};
 use crate::tagged::is_core_tag;
 use crate::with::yaml_tag;
 use crate::{AttachedComment, CommentPlacement, Error, commented, spanned, tagged, value};
+use astral_yaml::__private::{Syntax, SyntaxNode};
 use astral_yaml::keys;
 use astral_yaml::schema::{self, ScalarType};
-use astral_yaml::{Budget, NodeId, ParseOptions, ScalarStyle, Span, Stream, SyntaxNode};
+use astral_yaml::{Budget, NodeId, ParseOptions, ScalarStyle, Span, Stream};
 use serde::de::{
     self, Deserialize, DeserializeSeed, EnumAccess, Error as _, Expected, IntoDeserializer,
     MapAccess, SeqAccess, Unexpected, VariantAccess, Visitor,
@@ -15,6 +16,7 @@ use std::fmt;
 type Result<T> = std::result::Result<T, Error>;
 
 const DEFAULT_WORK_LIMIT: usize = 1_000_000;
+const SCALAR_BYTE_LIMIT: usize = 64 * 1024 * 1024;
 
 /// Deserialize `source` as a YAML 1.2 document using the core schema.
 ///
@@ -73,7 +75,7 @@ pub fn from_str_with_options<'de, T: Deserialize<'de>>(
     let budget = Budget::new(options.max_nodes);
     match astral_yaml::parse_with_options(source, options)?.try_compact() {
         Ok(stream) => single(&stream, &budget),
-        Err(stream) => single(&stream, &budget),
+        Err(stream) => from_stream_with_work_budget(&stream, &budget),
     }
 }
 
@@ -94,28 +96,24 @@ pub fn from_str_with_options<'de, T: Deserialize<'de>>(
 /// # Errors
 /// Returns an error if parsing fails or any document cannot be deserialized as `T`.
 pub fn from_documents<'de, T: Deserialize<'de>>(source: &'de str) -> Result<Vec<T>> {
+    let work = Budget::new(DEFAULT_WORK_LIMIT);
+    let bytes = Budget::new(SCALAR_BYTE_LIMIT);
     match astral_yaml::parse(source)?.try_compact() {
-        Ok(stream) => documents(&stream),
-        Err(stream) => documents(&stream),
+        Ok(stream) => documents(&stream, &work, &bytes),
+        Err(stream) => documents(stream.syntax(), &work, &bytes),
     }
 }
 
 fn documents<'de, T: Deserialize<'de>>(
-    stream: &Stream<'de, impl SyntaxNode<'de>>,
+    stream: &Syntax<'de, impl SyntaxNode<'de>>,
+    work: &Budget,
+    bytes: &Budget,
 ) -> Result<Vec<T>> {
-    let budget = Budget::new(DEFAULT_WORK_LIMIT);
-    let mut context = Context::new(Parsed::new(stream, 0), &budget);
-    let mut values = value::collection(Some(stream.documents().len()));
-
-    for (index, doc) in stream.documents().iter().enumerate() {
-        // Each document has its own comment index. Both budgets span the stream.
-        context.input = Parsed::new(stream, index);
-        let value = context
-            .deserialize(doc.root)
-            .map_err(|error| error.with_source(stream.source()))?;
-        values.push(value);
+    let count = stream.documents().len();
+    let mut values = super::collection(Some(count));
+    for index in 0..count {
+        values.push(document(stream, index, work, bytes)?);
     }
-
     Ok(values)
 }
 
@@ -140,17 +138,17 @@ pub fn from_stream_with_work_budget<'de, T: Deserialize<'de>>(
     stream: &Stream<'de>,
     budget: &Budget,
 ) -> Result<T> {
-    single(stream, budget)
+    single(stream.syntax(), budget)
 }
 
 fn single<'de, T: Deserialize<'de>>(
-    stream: &Stream<'de, impl SyntaxNode<'de>>,
+    stream: &Syntax<'de, impl SyntaxNode<'de>>,
     budget: &Budget,
 ) -> Result<T> {
     match stream.documents() {
         [] => T::deserialize(value::Value::Null.deserializer(Some(budget)))
             .map_err(|error| error.located(stream.span())),
-        [_] => return document(stream, 0, budget),
+        [_] => return document(stream, 0, budget, &Budget::new(SCALAR_BYTE_LIMIT)),
         _ => Err(Error::at("expected at most one document", stream.span())),
     }
     .map_err(|error| error.with_source(stream.source()))
@@ -180,19 +178,25 @@ pub fn from_document_with_work_budget<'de, T: Deserialize<'de>>(
     index: usize,
     budget: &Budget,
 ) -> Result<T> {
-    document(stream, index, budget)
+    document(
+        stream.syntax(),
+        index,
+        budget,
+        &Budget::new(SCALAR_BYTE_LIMIT),
+    )
 }
 
 fn document<'de, T: Deserialize<'de>>(
-    stream: &Stream<'de, impl SyntaxNode<'de>>,
+    stream: &Syntax<'de, impl SyntaxNode<'de>>,
     index: usize,
     budget: &Budget,
+    bytes: &Budget,
 ) -> Result<T> {
     let doc = stream.documents().get(index).ok_or_else(|| {
         Error::at("document index out of bounds", stream.span()).with_source(stream.source())
     })?;
 
-    Context::new(Parsed::new(stream, index), budget)
+    Context::new(Parsed::new(stream, index), budget, bytes)
         .deserialize(doc.root)
         .map_err(|error| error.with_source(stream.source()))
 }
@@ -215,9 +219,10 @@ pub(crate) fn read_edit<T: de::DeserializeOwned>(
     buffered: Option<&BufferedVariants>,
 ) -> Result<T> {
     let budget = Budget::new(DEFAULT_WORK_LIMIT);
+    let bytes = Budget::new(SCALAR_BYTE_LIMIT);
     let context = Context {
         buffered,
-        ..Context::new(Parsed::new(stream, 0), &budget)
+        ..Context::new(Parsed::new(stream.syntax(), 0), &budget, &bytes)
     };
     context
         .deserialize(stream.documents()[0].root)
@@ -227,7 +232,12 @@ pub(crate) fn read_edit<T: de::DeserializeOwned>(
 #[cfg(feature = "editable")]
 impl<'de> crate::syntax::ValueRef<'de> {
     pub(crate) fn deserialize<T: Deserialize<'de>>(self) -> Result<T> {
-        Context::new(self, &Budget::new(DEFAULT_WORK_LIMIT)).deserialize(self.root())
+        Context::new(
+            self,
+            &Budget::new(DEFAULT_WORK_LIMIT),
+            &Budget::new(SCALAR_BYTE_LIMIT),
+        )
+        .deserialize(self.root())
     }
 }
 
@@ -237,15 +247,15 @@ struct Context<'budget, I> {
     input: I,
     budget: &'budget Budget,
     // Shared by expanded scalar text, enum names, and tags used as mapping keys.
-    scalar_budget: Budget,
+    scalar_budget: &'budget Budget,
 }
 
 impl<'budget, I> Context<'budget, I> {
-    fn new(input: I, budget: &'budget Budget) -> Self {
+    fn new(input: I, budget: &'budget Budget, scalar_budget: &'budget Budget) -> Self {
         Self {
             input,
             budget,
-            scalar_budget: Budget::new(64 * 1024 * 1024),
+            scalar_budget,
             #[cfg(feature = "editable")]
             buffered: None,
         }
@@ -1282,19 +1292,31 @@ impl<'input, 'de: 'input, I: Input<'de>> VariantAccess<'de> for Enumeration<'inp
 
 #[cfg(test)]
 mod tests {
-    use super::{Budget, Context, Deserializer, Scalar, TagState, VariantValue};
+    use super::{Budget, Context, Deserializer, Parsed, Scalar, TagState, VariantValue};
     use serde::Deserialize;
     use serde::de::SeqAccess;
+
+    #[test_case::test_case(1, 6, "deserialization resource limit exceeded"; "work")]
+    #[test_case::test_case(2, 3, "expanded scalar byte limit exceeded"; "scalar bytes")]
+    fn documents_share_budgets(work: usize, bytes: usize, message: &str) {
+        let stream = astral_yaml::parse("--- abc\n--- xyz\n").unwrap();
+        let error = super::documents::<serde::de::IgnoredAny>(
+            stream.syntax(),
+            &Budget::new(work),
+            &Budget::new(bytes),
+        )
+        .unwrap_err();
+        assert_eq!(error.message, message);
+        assert_eq!(error.location.unwrap().position.unwrap().line, 2);
+    }
 
     #[test_case::test_case(8, true; "exact budget")]
     #[test_case::test_case(7, false; "tag exceeds budget")]
     fn tagged_aliases_charge_the_key_byte_budget(bytes: usize, accepted: bool) {
         let stream = astral_yaml::parse("[&a !shared x, {*a : 1}]").unwrap();
         let budget = Budget::new(100);
-        let context = Context {
-            scalar_budget: Budget::new(bytes),
-            ..Context::new(super::Parsed::new(&stream, 0), &budget)
-        };
+        let scalar_budget = Budget::new(bytes);
+        let context = Context::new(Parsed::new(stream.syntax(), 0), &budget, &scalar_budget);
         let entries = stream
             .nodes()
             .iter()
@@ -1334,16 +1356,11 @@ mod tests {
 
         let stream = astral_yaml::parse("!Text hello").unwrap();
         let visits = Budget::new(visits);
-        let context = Context {
-            scalar_budget: Budget::new(100),
-            ..Context::new(super::Parsed::new(&stream, 0), &visits)
-        };
+        let scalar_budget = Budget::new(100);
+        let context = Context::new(Parsed::new(stream.syntax(), 0), &visits, &scalar_budget);
         let de = Deserializer {
-            context: &context,
-            id: stream.documents()[0].root,
-            depth: 0,
-            tag_state: TagState::Unconsumed,
             yaml_tag: true,
+            ..context.deserializer(stream.documents()[0].root)
         };
 
         de.deserialize_newtype_struct(name, serde::de::IgnoredAny)
@@ -1359,17 +1376,9 @@ mod tests {
 
         for bytes in [7, 8] {
             let visits = Budget::new(10);
-            let context = Context {
-                scalar_budget: Budget::new(bytes),
-                ..Context::new(super::Parsed::new(&stream, 0), &visits)
-            };
-            let de = Deserializer {
-                context: &context,
-                id: stream.documents()[0].root,
-                depth: 0,
-                tag_state: TagState::Unconsumed,
-                yaml_tag: false,
-            };
+            let scalar_budget = Budget::new(bytes);
+            let context = Context::new(Parsed::new(stream.syntax(), 0), &visits, &scalar_budget);
+            let de = context.deserializer(stream.documents()[0].root);
             let access = super::Enumeration {
                 de,
                 variant: "long-tag",
@@ -1401,17 +1410,9 @@ mod tests {
     fn spans_do_not_index_comments() {
         let stream = astral_yaml::parse("# before\n42 # after").unwrap();
         let visits = Budget::new(2);
-        let context = Context {
-            scalar_budget: Budget::new(100),
-            ..Context::new(super::Parsed::new(&stream, 0), &visits)
-        };
-        let de = Deserializer {
-            context: &context,
-            id: stream.documents()[0].root,
-            depth: 0,
-            tag_state: TagState::Unconsumed,
-            yaml_tag: false,
-        };
+        let scalar_budget = Budget::new(100);
+        let context = Context::new(Parsed::new(stream.syntax(), 0), &visits, &scalar_budget);
+        let de = context.deserializer(stream.documents()[0].root);
         assert_eq!(crate::Spanned::<u8>::deserialize(de).unwrap().value, 42);
     }
 
@@ -1423,16 +1424,8 @@ mod tests {
         for budget in [2, 11, 12] {
             let visits = Budget::new(budget);
             let bytes = Budget::new(100);
-            let de = Deserializer {
-                context: &Context {
-                    scalar_budget: bytes,
-                    ..Context::new(super::Parsed::new(&stream, 0), &visits)
-                },
-                id: stream.documents()[0].root,
-                depth: 0,
-                tag_state: TagState::Unconsumed,
-                yaml_tag: false,
-            };
+            let context = Context::new(Parsed::new(stream.syntax(), 0), &visits, &bytes);
+            let de = context.deserializer(stream.documents()[0].root);
 
             let result = crate::Commented::<crate::Commented<'_, u8>>::deserialize(de);
             if budget == 12 {
@@ -1535,16 +1528,8 @@ mod tests {
         let stream = astral_yaml::parse("abc").unwrap();
         let visits = Budget::new(2);
         let bytes = Budget::new(3);
-        let de = Deserializer {
-            context: &Context {
-                scalar_budget: bytes,
-                ..Context::new(super::Parsed::new(&stream, 0), &visits)
-            },
-            id: stream.documents()[0].root,
-            depth: 0,
-            tag_state: TagState::Unconsumed,
-            yaml_tag: false,
-        };
+        let context = Context::new(Parsed::new(stream.syntax(), 0), &visits, &bytes);
+        let de = context.deserializer(stream.documents()[0].root);
 
         de.node().unwrap();
         assert_eq!(
@@ -1577,15 +1562,10 @@ mod tests {
 
         let visits = Budget::new(4);
         let bytes = Budget::new(6);
+        let context = Context::new(Parsed::new(stream.syntax(), 0), &visits, &bytes);
         let de = Deserializer {
-            context: &Context {
-                scalar_budget: bytes,
-                ..Context::new(super::Parsed::new(&stream, 0), &visits)
-            },
-            id: alias.unwrap(),
-            depth: 0,
             tag_state: TagState::ConsumedApplication,
-            yaml_tag: false,
+            ..context.deserializer(alias.unwrap())
         };
 
         // Reading the alias visits the tagged scalar.

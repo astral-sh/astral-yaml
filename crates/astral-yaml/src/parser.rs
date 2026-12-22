@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
 
-use crate::model::{Properties, Tagged};
+use crate::model::{Properties, Syntax, Tagged};
 use crate::schema::{self, CoreType, ScalarError};
 use crate::{
     Anchor, Budget, Collection, CollectionStyle, Comment, Directive, Document, Entry, Error, Node,
@@ -592,12 +592,14 @@ impl<'source> Parser<'source> {
         }
 
         Ok(Stream {
-            source: self.source,
-            nodes: self.nodes.into_boxed_slice(),
-            documents: documents.into_boxed_slice(),
-            comments: self.comments.into_boxed_slice(),
+            syntax: Syntax {
+                source: self.source,
+                nodes: self.nodes.into_boxed_slice(),
+                documents: documents.into_boxed_slice(),
+                comments: self.comments.into_boxed_slice(),
+                document_end_markers: self.document_end_markers.into_boxed_slice(),
+            },
             byte_order_marks: self.byte_order_marks.into_boxed_slice(),
-            document_end_markers: self.document_end_markers.into_boxed_slice(),
         })
     }
 

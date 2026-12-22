@@ -53,10 +53,14 @@ pub use model::{
     Anchor, Collection, CollectionStyle, Comment, Directive, Document, Entry, Node, NodeId,
     NodeKind, Property, Scalar, ScalarStyle, Span, Stream,
 };
-#[doc(hidden)]
-pub use model::{CompactNode, SyntaxNode};
 pub use parser::{ParseOptions, parse, parse_with_options};
 
 pub use source::{Encoding, Source};
 pub use source_map::{SourceMap, SourceRange};
 pub use warnings::{Warning, WarningKind};
+
+/// Syntax shared with the Serde adapter.
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::model::{Syntax, SyntaxNode};
+}

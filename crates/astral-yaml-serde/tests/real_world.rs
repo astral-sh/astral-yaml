@@ -13,13 +13,9 @@ fn real_world_values_comments_and_serialization() {
         }
 
         let stream = astral_yaml::parse(&source).unwrap();
-        let values = (0..stream.documents().len())
-            .map(|index| astral_yaml_serde::from_document(&stream, index))
-            .collect::<Result<Vec<Value>, _>>()
+        let values = astral_yaml_serde::from_documents::<Value>(&source)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
-        let from_source = astral_yaml_serde::from_documents::<Value>(&source)
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
-        assert_eq!(from_source, values, "{name}");
+        assert_eq!(values.len(), stream.documents().len(), "{name}");
 
         if stream.documents().len() == 1 {
             let wrapped: astral_yaml_serde::Commented<'_, Value> =
@@ -32,7 +28,10 @@ fn real_world_values_comments_and_serialization() {
             assert_eq!(comments, stream.comments(), "root comments: {name}");
         }
 
-        for value in values {
+        for (index, value) in values.into_iter().enumerate() {
+            let parsed = astral_yaml_serde::from_document::<Value>(&stream, index)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(value, parsed, "{name}, document {index}");
             let yaml = astral_yaml_serde::to_string(&value).unwrap();
             assert_eq!(
                 astral_yaml_serde::from_str::<Value>(&yaml).unwrap(),

@@ -1,8 +1,7 @@
 //! Comment attachment to syntax nodes.
 
-use crate::{
-    Budget, CollectionStyle, Comment, Document, Error, NodeId, NodeKind, Span, Stream, SyntaxNode,
-};
+use crate::model::{Syntax, SyntaxNode};
+use crate::{Budget, CollectionStyle, Comment, Document, Error, NodeId, NodeKind, Span, Stream};
 use std::collections::HashMap;
 use std::ops::ControlFlow::{self, Break, Continue};
 use std::ops::Range;
@@ -40,6 +39,17 @@ pub struct CommentIndex<'source> {
     owners: Vec<NodeId>,
 }
 
+impl<'source, N: SyntaxNode<'source>> Syntax<'source, N> {
+    #[doc(hidden)]
+    pub fn comment_index(
+        &self,
+        document: usize,
+        budget: &Budget,
+    ) -> Result<CommentIndex<'source>, Error> {
+        CommentIndex::build(self, document, budget).map_err(|error| error.with_source(self.source))
+    }
+}
+
 impl<'source> CommentIndex<'source> {
     /// Assign comments in `stream.documents()[document]` to their owning nodes.
     /// Use [`Self::with_work_budget`] to control or share the work limit.
@@ -57,15 +67,15 @@ impl<'source> CommentIndex<'source> {
     /// # Errors
     /// Returns an error if `document` is out of bounds or `budget` is exhausted.
     pub fn with_work_budget(
-        stream: &Stream<'source, impl SyntaxNode<'source>>,
+        stream: &Stream<'source>,
         document: usize,
         budget: &Budget,
     ) -> Result<Self, Error> {
-        Self::build(stream, document, budget).map_err(|error| error.with_source(stream.source()))
+        stream.syntax().comment_index(document, budget)
     }
 
     fn build(
-        stream: &Stream<'source, impl SyntaxNode<'source>>,
+        stream: &Syntax<'source, impl SyntaxNode<'source>>,
         document: usize,
         budget: &Budget,
     ) -> Result<Self, Error> {
@@ -78,7 +88,7 @@ impl<'source> CommentIndex<'source> {
             .documents()
             .get(document + 1)
             .map_or(stream.source().len(), |doc| doc.span.start());
-        let comments = stream.comments();
+        let comments = &stream.comments;
         let comments = &comments[comments.partition_point(|c| c.span.start() < start)
             ..comments.partition_point(|c| c.span.start() < end)];
         if comments.is_empty() {
@@ -87,7 +97,7 @@ impl<'source> CommentIndex<'source> {
 
         // Each slot contains at least one child. For short streams the
         // arena bounds both reservations, even when the root is a scalar.
-        let nodes = stream.nodes().len();
+        let nodes = stream.nodes.len();
         let mut tree = Tree {
             source: stream.source(),
             lines: Lines::new(stream.source(), start..end, budget)?,
@@ -111,7 +121,7 @@ impl<'source> CommentIndex<'source> {
             .iter()
             .map(|d| tree.lines.line(d.span.start()))
             .collect();
-        let ends = stream.document_end_markers();
+        let ends = &stream.document_end_markers;
         let ends = &ends[ends.partition_point(|span| span.start() < start)
             ..ends.partition_point(|span| span.start() < end)];
         marker_lines.extend(ends.iter().map(|span| tree.lines.line(span.start())));
@@ -234,7 +244,7 @@ impl Tree<'_, '_> {
 
     fn push<'source>(
         &mut self,
-        stream: &Stream<'source, impl SyntaxNode<'source>>,
+        stream: &Syntax<'source, impl SyntaxNode<'source>>,
         id: NodeId,
     ) -> Result<usize, Error> {
         let node = stream.node(id).expect("syntax node belongs to stream");
