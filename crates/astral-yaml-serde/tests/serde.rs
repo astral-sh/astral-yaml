@@ -580,11 +580,12 @@ fn tuple_length_errors(source: &str, len: usize) {
 
 #[test]
 fn located_failures_and_document_count() {
-    let errors = ["---\n---\n", "[", "!!int &count 256"]
+    let errors = ["---\n---\n", "[", "!!str 7", "!!int &count 256"]
         .map(|source| from_str::<u8>(source).unwrap_err().to_string());
     insta::assert_snapshot!(errors.join("\n"), @"
     expected at most one document at bytes 0..8 (line 1, column 1)
     unterminated flow sequence at bytes 1..1 (line 1, column 2)
+    $: invalid type: string tagged !!str, expected u8 at bytes 0..7 (line 1, column 1)
     $: invalid value: integer out of range, expected u8 at bytes 13..16 (line 1, column 14)
     ");
 
