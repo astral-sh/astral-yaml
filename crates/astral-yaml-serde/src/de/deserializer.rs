@@ -1,5 +1,5 @@
 use super::input::{Entry, Input, Kind as NodeKind, Node, Parsed, Scalar, ScalarOf};
-use super::{EnumExpected, ResolvedScalar};
+use super::{EnumExpected, ResolvedScalar, ScalarError};
 use crate::tagged::is_core_tag;
 use crate::with::yaml_tag;
 use crate::{AttachedComment, CommentPlacement, Error, commented, spanned, tagged, value};
@@ -382,47 +382,55 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         seed.deserialize(de::value::SeqDeserializer::new(records))
     }
 
-    fn scalar(
+    fn text_scalar(self, expected: &dyn Expected) -> Result<ScalarOf<'input, 'de, I>> {
+        self.text_node(self.node()?, expected)
+    }
+
+    fn text_node(
         self,
-        requested: ScalarType,
+        node: I::Node<'input>,
         expected: &dyn Expected,
-    ) -> Result<(ScalarOf<'input, 'de, I>, ScalarType)> {
-        self.scalar_node(self.node()?, requested, expected)
+    ) -> Result<ScalarOf<'input, 'de, I>> {
+        let scalar = self.scalar_node(node, expected)?;
+        // Untagged scalars can always be read as text.
+        if self.has_core_tag(node) {
+            let kind = scalar.resolved_type();
+            if kind != ScalarType::String {
+                return Err(Self::tag_mismatch(kind, expected).located(node.span()));
+            }
+        }
+        Ok(scalar)
     }
 
     fn scalar_node(
         self,
         node: I::Node<'input>,
-        requested: ScalarType,
         expected: &dyn Expected,
-    ) -> Result<(ScalarOf<'input, 'de, I>, ScalarType)> {
+    ) -> Result<ScalarOf<'input, 'de, I>> {
         self.reject_tag(node)?;
         let NodeKind::Scalar(scalar) = node.kind() else {
             return Err(self.invalid_type(node, expected));
         };
-        let kind = self.scalar_type(scalar);
+        Ok(scalar)
+    }
 
-        // An explicit core tag constrains the destination. Untagged scalars
-        // can also be read as text, and floats accept integer inputs.
-        if matches!(
+    fn has_core_tag(self, node: I::Node<'input>) -> bool {
+        matches!(
             self.tag_state,
             TagState::Unconsumed | TagState::ConsumedCore
         ) && node.tag().is_some_and(|tag| tag != "!")
-            && kind != requested
-            && !(requested == ScalarType::Float && kind == ScalarType::Int)
-        {
-            let tagged = match kind {
-                ScalarType::Null => "null tagged !!null",
-                ScalarType::Bool => "boolean tagged !!bool",
-                ScalarType::Int => "integer tagged !!int",
-                ScalarType::Float => "float tagged !!float",
-                ScalarType::String => "string tagged !!str",
-            };
-            return Err(
-                Error::invalid_type(Unexpected::Other(tagged), expected).located(node.span())
-            );
-        }
-        Ok((scalar, kind))
+    }
+
+    #[cold]
+    fn tag_mismatch(kind: ScalarType, expected: &dyn Expected) -> Error {
+        let tagged = match kind {
+            ScalarType::Null => "null tagged !!null",
+            ScalarType::Bool => "boolean tagged !!bool",
+            ScalarType::Int => "integer tagged !!int",
+            ScalarType::Float => "float tagged !!float",
+            ScalarType::String => "string tagged !!str",
+        };
+        Error::invalid_type(Unexpected::Other(tagged), expected)
     }
 
     #[cold]
@@ -482,7 +490,7 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
     }
 
     fn text<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
-        let (scalar, _) = self.scalar(ScalarType::String, &visitor)?;
+        let scalar = self.text_scalar(&visitor)?;
         Self::visit_text(scalar, visitor)
     }
 
@@ -496,18 +504,20 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         }
     }
 
-    fn resolved(
+    fn convert<T>(
         self,
-        requested: ScalarType,
         expected: &dyn Expected,
-    ) -> Result<ResolvedScalar<'input, '_>> {
-        let (scalar, kind) = self.scalar(requested, expected)?;
-        Ok(ResolvedScalar::new(
-            scalar.value(),
-            kind,
-            scalar.span(),
-            expected,
-        ))
+        convert: impl FnOnce(ResolvedScalar<'input>) -> std::result::Result<T, ScalarError>,
+    ) -> Result<T> {
+        let node = self.node()?;
+        let scalar = self.scalar_node(node, expected)?;
+        let resolved = ResolvedScalar::new(scalar.value(), self.scalar_type(scalar));
+        convert(resolved).map_err(|error| match error {
+            ScalarError::Type(kind) if self.has_core_tag(node) => {
+                Self::tag_mismatch(kind, expected).located(node.span())
+            }
+            _ => error.expected(expected).located(scalar.span()),
+        })
     }
 
     fn map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
@@ -566,13 +576,14 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         kind: ScalarType,
         visitor: V,
     ) -> Result<V::Value> {
-        let resolved = ResolvedScalar::new(s.value(), kind, s.span(), &visitor);
+        let resolved = ResolvedScalar::new(s.value(), kind);
+        let report = |error: ScalarError| error.expected(&visitor).located(s.span());
         if kind == ScalarType::Float {
-            let number = resolved.float64()?;
+            let number = resolved.float64().map_err(report)?;
             return visitor.visit_f64(number);
         }
 
-        super::visit_integer(resolved.parsed_integer()?, visitor)
+        super::visit_integer(resolved.parsed_integer().map_err(report)?, visitor)
     }
 
     fn visit_any<const CAPTURE_TAGS: bool, V: Visitor<'de>>(
@@ -610,14 +621,18 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
                 // Without a requested type, preserve the application's decoded text.
                 Self::visit_text(s, visitor)
             }
-            NodeKind::Scalar(s) => match self.scalar_type(s) {
-                ScalarType::Null => visitor.visit_unit(),
-                ScalarType::Bool => {
-                    visitor.visit_bool(matches!(s.value(), "true" | "True" | "TRUE"))
+            NodeKind::Scalar(s) => {
+                let kind = self.scalar_type(s);
+
+                match kind {
+                    ScalarType::Null => visitor.visit_unit(),
+                    ScalarType::Bool => {
+                        visitor.visit_bool(matches!(s.value(), "true" | "True" | "TRUE"))
+                    }
+                    ScalarType::String => Self::visit_text(s, visitor),
+                    ScalarType::Int | ScalarType::Float => visit_number(s, kind, visitor),
                 }
-                ScalarType::String => Self::visit_text(s, visitor),
-                kind @ (ScalarType::Int | ScalarType::Float) => visit_number(s, kind, visitor),
-            },
+            }
             NodeKind::Alias { target, .. } => Self {
                 id: target,
                 depth: self.depth + 1,
@@ -671,8 +686,9 @@ macro_rules! integer_methods {
     ($($method:ident => $visit:ident : $ty:ty),* $(,)?) => {
         $(
             fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
-                let scalar = self.resolved(ScalarType::Int, &visitor)?;
-                let number = scalar.integer(<$ty>::from_str_radix)?;
+                let number = self.convert(&visitor, |scalar| {
+                    scalar.integer(<$ty>::from_str_radix)
+                })?;
                 visitor.$visit(number)
             }
         )*
@@ -702,17 +718,17 @@ impl<'input, 'de: 'input, I: Input<'de>> de::Deserializer<'de>
     }
 
     fn deserialize_f32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
-        let number = self.resolved(ScalarType::Float, &visitor)?.float32()?;
+        let number = self.convert(&visitor, ResolvedScalar::float32)?;
         visitor.visit_f32(number)
     }
 
     fn deserialize_f64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
-        let number = self.resolved(ScalarType::Float, &visitor)?.float64()?;
+        let number = self.convert(&visitor, ResolvedScalar::float64)?;
         visitor.visit_f64(number)
     }
 
     fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
-        let value = self.resolved(ScalarType::Bool, &visitor)?.boolean()?;
+        let value = self.convert(&visitor, ResolvedScalar::boolean)?;
         visitor.visit_bool(value)
     }
 
@@ -725,8 +741,17 @@ impl<'input, 'de: 'input, I: Input<'de>> de::Deserializer<'de>
     }
 
     fn deserialize_char<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
-        let value = self.resolved(ScalarType::String, &visitor)?.character()?;
-        visitor.visit_char(value)
+        let s = self.text_scalar(&visitor)?;
+        let mut chars = s.value().chars();
+
+        let reason = match (chars.next(), chars.next()) {
+            (Some(c), None) => return visitor.visit_char(c),
+            (None, _) => "empty string",
+            (Some(_), Some(_)) => "string with multiple characters",
+        };
+        Err(ScalarError::Value(reason)
+            .expected(&visitor)
+            .located(s.span()))
     }
 
     fn deserialize_bytes<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
@@ -735,7 +760,7 @@ impl<'input, 'de: 'input, I: Input<'de>> de::Deserializer<'de>
             return self.seq_node(node, None, visitor);
         }
 
-        let (s, _) = self.scalar_node(node, ScalarType::String, &visitor)?;
+        let s = self.text_node(node, &visitor)?;
 
         match s.borrowed() {
             Some(text) => visitor.visit_borrowed_bytes(text.as_bytes()),
@@ -767,7 +792,7 @@ impl<'input, 'de: 'input, I: Input<'de>> de::Deserializer<'de>
     }
 
     fn deserialize_unit<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
-        self.resolved(ScalarType::Null, &visitor)?.unit()?;
+        self.convert(&visitor, ResolvedScalar::unit)?;
 
         visitor.visit_unit()
     }
@@ -864,7 +889,7 @@ impl<'input, 'de: 'input, I: Input<'de>> de::Deserializer<'de>
         let expected = EnumExpected(&visitor);
         match node.kind() {
             NodeKind::Scalar(_) => {
-                let (scalar, _) = self.scalar_node(node, ScalarType::String, &expected)?;
+                let scalar = self.text_node(node, &expected)?;
                 visitor.visit_enum(Enumeration {
                     de: self,
                     variant: scalar.value(),
@@ -878,9 +903,7 @@ impl<'input, 'de: 'input, I: Input<'de>> de::Deserializer<'de>
                     );
                 };
                 let (key, value) = entry.ids();
-                let (key, _) = self
-                    .child(key)
-                    .scalar(ScalarType::String, &"a variant name")?;
+                let key = self.child(key).text_scalar(&"a variant name")?;
                 visitor
                     .visit_enum(Enumeration {
                         de: self,
@@ -1199,7 +1222,7 @@ impl<'input, 'de: 'input, I: Input<'de>> VariantAccess<'de> for Enumeration<'inp
 
 #[cfg(test)]
 mod tests {
-    use super::{Budget, Context, Deserializer, Scalar, ScalarType, TagState, VariantValue};
+    use super::{Budget, Context, Deserializer, Scalar, TagState, VariantValue};
     use serde::Deserialize;
     use serde::de::SeqAccess;
 
@@ -1507,7 +1530,7 @@ mod tests {
 
         // Reading the alias visits the tagged scalar.
         // https://yaml.org/spec/1.2.2/#71-alias-nodes
-        let (scalar, _) = de.scalar(ScalarType::String, &"a string").unwrap();
+        let scalar = de.text_scalar(&"a string").unwrap();
         assert_eq!(scalar.value(), "abc");
         assert_eq!(
             (
@@ -1522,7 +1545,7 @@ mod tests {
                 yaml_tag: false,
                 ..de
             }
-            .scalar(ScalarType::String, &"a string")
+            .text_scalar(&"a string")
             .unwrap_err()
             .message,
             "non-core YAML tags require Tagged<T> or with::yaml_tag"

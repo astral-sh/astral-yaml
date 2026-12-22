@@ -278,9 +278,11 @@ fn accessors_check_the_value_type_and_integer_range() {
 #[test_case("-1"; "negative integer")]
 fn value_integer_conversions_check_range(source: &str) {
     let tree = from_str::<Value>(source).unwrap();
-    let result = u8::deserialize(&tree);
+    let error = u8::deserialize(&tree).unwrap_err();
+    let tagged = tagged("!Number", Value::String(source.into()));
+    assert_eq!(Tagged::<u8>::deserialize(&tagged).unwrap_err(), error);
     assert_eq!(
-        result.unwrap_err().message,
+        error.message,
         "invalid value: integer out of range, expected u8"
     );
 }
@@ -305,6 +307,10 @@ fn value_conversion_uses_the_stored_type() {
     let string = Value::String("42".into());
     insta::assert_snapshot!(f32::deserialize(&string).unwrap_err(), @"invalid type: string, expected f32");
     insta::assert_snapshot!(f64::deserialize(&string).unwrap_err(), @"invalid type: string, expected f64");
+
+    let tagged = tagged("!Number", string);
+    insta::assert_snapshot!(Tagged::<bool>::deserialize(&tagged).unwrap_err(), @"invalid type: integer, expected a boolean");
+    insta::assert_snapshot!(Tagged::<()>::deserialize(&tagged).unwrap_err(), @"invalid type: integer, expected unit");
 }
 
 // https://yaml.org/spec/1.2.2/#3213-node-comparison

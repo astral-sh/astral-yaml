@@ -732,6 +732,15 @@ fn numeric_overflow_precedes_destination_conversion(source: &str, message: &str)
     assert_eq!(error.message, message);
     assert_eq!(from_str::<f64>(source).unwrap_err(), error);
     assert_eq!(from_str::<String>(source).unwrap_err(), error);
+
+    // A local tag defers numeric conversion until Serde buffers the payload.
+    let tagged = format!("!Number {source}");
+    let error = from_tag::<serde_json::Value>(&tagged).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Serde);
+    assert_eq!(
+        error.message,
+        format!("invalid value: {message}, expected any valid JSON value")
+    );
 }
 
 #[test]

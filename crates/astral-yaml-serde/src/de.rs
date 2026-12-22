@@ -16,7 +16,7 @@ pub use deserializer::{
 
 #[cfg(feature = "editable")]
 pub(crate) use deserializer::{BufferedVariants, read_edit};
-pub(crate) use scalar::{ResolvedScalar, finite_f32};
+pub(crate) use scalar::{ResolvedScalar, ScalarError, finite_f32};
 
 // Serde's scalar variants include the value in the diagnostic.
 #[cold]
@@ -30,9 +30,14 @@ pub(crate) fn unexpected_scalar(kind: ScalarType) -> Unexpected<'static> {
     })
 }
 
-#[cold]
-pub(crate) fn invalid_value(reason: &'static str, expected: &dyn Expected) -> Error {
-    Error::invalid_value(Unexpected::Other(reason), expected)
+impl ScalarError {
+    #[cold]
+    pub(crate) fn expected(self, expected: &dyn Expected) -> Error {
+        match self {
+            Self::Type(kind) => Error::invalid_type(unexpected_scalar(kind), expected),
+            Self::Value(reason) => Error::invalid_value(Unexpected::Other(reason), expected),
+        }
+    }
 }
 
 pub(crate) struct EnumExpected<'a>(pub(crate) &'a dyn Expected);
