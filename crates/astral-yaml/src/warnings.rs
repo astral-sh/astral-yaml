@@ -50,19 +50,19 @@ impl Stream<'_> {
     /// # Ok::<(), astral_yaml::Error>(())
     /// ```
     pub fn warnings(&self) -> impl Iterator<Item = Warning> + '_ {
-        (0..self.documents.len()).flat_map(|index| self.document_warnings(index))
+        (0..self.documents().len()).flat_map(|index| self.document_warnings(index))
     }
 
     fn document_warnings(&self, index: usize) -> impl Iterator<Item = Warning> + '_ {
-        let doc = &self.documents[index];
+        let doc = &self.documents()[index];
 
         // Trailing comments belong to this document until a suffix or the
         // next document's prefix. A BOM can start a prefix before any directive.
-        let next = self.documents.get(index + 1).map(|next| next.span);
+        let next = self.documents().get(index + 1).map(|next| next.span);
         let end = doc
             .end_marker
             .or(next)
-            .map_or(self.source.len(), Span::start);
+            .map_or(self.source().len(), Span::start);
         let bom = self
             .byte_order_marks
             .partition_point(|bom| bom.start < doc.span.start);
@@ -97,7 +97,7 @@ impl Stream<'_> {
 
                 let start = directive.span.start;
                 let text = if version == Some(YamlVersion::V1_1) {
-                    &self.source[start..end]
+                    &self.source()[start..end]
                 } else {
                     ""
                 };

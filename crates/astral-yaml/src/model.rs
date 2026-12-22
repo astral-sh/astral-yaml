@@ -350,58 +350,51 @@ pub struct Document<'source> {
 /// A parsed stream with flat ownership of all nodes, including cyclic aliases.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stream<'source> {
-    pub(crate) source: &'source str,
-    pub(crate) nodes: Vec<Node<'source>>,
-    pub(crate) documents: Vec<Document<'source>>,
-    pub(crate) comments: Vec<Comment<'source>>,
-    pub(crate) byte_order_marks: Vec<Span>,
-    pub(crate) document_end_markers: Vec<Span>,
+    pub(crate) syntax: Syntax<'source, Node<'source>>,
+    pub(crate) byte_order_marks: Box<[Span]>,
 }
 
 impl<'source> Stream<'source> {
     /// The complete UTF-8 input against which parser spans are measured.
     #[must_use]
     pub fn source(&self) -> &'source str {
-        self.source
+        self.syntax.source()
     }
 
     /// Build a reusable map for spans from this stream.
     #[must_use]
     pub fn source_map(&self) -> SourceMap<'source> {
-        SourceMap::new(self.source)
+        SourceMap::new(self.source())
     }
 
     /// The range of the entire input, including leading and trailing trivia.
     #[must_use]
     pub fn span(&self) -> Span {
-        Span {
-            start: 0,
-            end: self.source.len(),
-        }
+        self.syntax.span()
     }
 
     /// Documents in source order. An empty or comment-only stream has none.
     #[must_use]
     pub fn documents(&self) -> &[Document<'source>] {
-        &self.documents
+        self.syntax.documents()
     }
 
     /// Comments in source order, including those outside any document.
     #[must_use]
     pub fn comments(&self) -> &[Comment<'source>] {
-        &self.comments
+        &self.syntax.comments
     }
 
     /// All nodes across all documents. Use [`Self::node`] to follow a node ID.
     #[must_use]
     pub fn nodes(&self) -> &[Node<'source>] {
-        &self.nodes
+        &self.syntax.nodes
     }
 
     /// Consume the stream and return its node arena in ID order.
     #[must_use]
     pub fn into_nodes(self) -> Vec<Node<'source>> {
-        self.nodes
+        self.syntax.nodes.into_vec()
     }
 
     /// Byte order marks at document boundaries, excluding any inside scalar content.
@@ -413,18 +406,169 @@ impl<'source> Stream<'source> {
     /// Every explicit document end marker, including standalone stream suffixes.
     #[must_use]
     pub fn document_end_markers(&self) -> &[Span] {
-        &self.document_end_markers
+        &self.syntax.document_end_markers
     }
 
     /// Returns a node when the ID lies within this stream's arena.
     #[must_use]
     pub fn node(&self, id: NodeId) -> Option<&Node<'source>> {
-        self.nodes.get(id.0)
+        self.syntax.node(id)
     }
 
     /// Resolves a source offset to a one-based line and Unicode column.
     #[must_use]
     pub fn position(&self, offset: usize) -> Option<Position> {
-        Position::from_offset(self.source, offset)
+        Position::from_offset(self.source(), offset)
+    }
+}
+
+// The parser exposes full nodes. Serde can also consume the same syntax
+// with a smaller node layout when no node has properties.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Syntax<'source, N> {
+    pub(crate) source: &'source str,
+    pub(crate) nodes: Box<[N]>,
+    pub(crate) documents: Box<[Document<'source>]>,
+    pub(crate) comments: Box<[Comment<'source>]>,
+    pub(crate) document_end_markers: Box<[Span]>,
+}
+
+impl<'source, N> Syntax<'source, N> {
+    #[must_use]
+    pub fn source(&self) -> &'source str {
+        self.source
+    }
+
+    #[must_use]
+    pub fn span(&self) -> Span {
+        Span {
+            start: 0,
+            end: self.source.len(),
+        }
+    }
+
+    #[must_use]
+    pub fn documents(&self) -> &[Document<'source>] {
+        &self.documents
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn node(&self, id: NodeId) -> Option<&N> {
+        self.nodes.get(id.0)
+    }
+}
+
+#[derive(Debug)]
+struct CompactNode<'source> {
+    kind: NodeKind<'source>,
+    start: u32,
+    end: u32,
+}
+
+#[doc(hidden)]
+pub trait SyntaxNode<'source> {
+    fn contents(&self) -> &NodeKind<'source>;
+    fn span(&self) -> Span;
+
+    fn scalar_span(&self) -> Option<Span> {
+        matches!(self.contents(), NodeKind::Scalar(_)).then(|| self.span())
+    }
+
+    fn explicit_tag(&self) -> Option<&str> {
+        None
+    }
+
+    fn properties_end(&self) -> usize {
+        self.span().start()
+    }
+}
+
+impl<'source> SyntaxNode<'source> for Node<'source> {
+    #[inline]
+    fn contents(&self) -> &NodeKind<'source> {
+        &self.kind
+    }
+
+    #[inline]
+    fn span(&self) -> Span {
+        self.span
+    }
+
+    #[inline]
+    fn scalar_span(&self) -> Option<Span> {
+        self.scalar_span()
+    }
+
+    #[inline]
+    fn explicit_tag(&self) -> Option<&str> {
+        self.tag().map(|tag| tag.value.as_ref())
+    }
+
+    fn properties_end(&self) -> usize {
+        self.property_spans()
+            .map(Span::end)
+            .max()
+            .unwrap_or(self.span.start)
+    }
+}
+
+impl<'source> SyntaxNode<'source> for CompactNode<'source> {
+    #[inline]
+    fn contents(&self) -> &NodeKind<'source> {
+        &self.kind
+    }
+
+    #[inline]
+    fn span(&self) -> Span {
+        Span {
+            start: self.start as usize,
+            end: self.end as usize,
+        }
+    }
+}
+
+impl<'source> Stream<'source> {
+    #[doc(hidden)]
+    #[must_use]
+    pub fn syntax(&self) -> &Syntax<'source, Node<'source>> {
+        &self.syntax
+    }
+
+    #[doc(hidden)]
+    pub fn try_compact(self) -> Result<Syntax<'source, impl SyntaxNode<'source>>, Self> {
+        if u32::try_from(self.source().len()).is_err()
+            || self
+                .nodes()
+                .iter()
+                .any(|node| !matches!(node.properties, Properties::Tag(None)))
+        {
+            return Err(self);
+        }
+
+        let syntax = self.syntax;
+
+        // Every span refers to this source, so both endpoints fit in u32.
+        // Collecting from the owned arena lets Vec reuse the allocation.
+        #[allow(clippy::cast_possible_truncation)]
+        let nodes = syntax
+            .nodes
+            .into_vec()
+            .into_iter()
+            .map(|node| CompactNode {
+                kind: node.kind,
+                start: node.span.start as u32,
+                end: node.span.end as u32,
+            })
+            .collect();
+
+        Ok(Syntax {
+            nodes,
+            source: syntax.source,
+            documents: syntax.documents,
+            comments: syntax.comments,
+            document_end_markers: syntax.document_end_markers,
+        })
     }
 }

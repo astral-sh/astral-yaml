@@ -1,12 +1,12 @@
 use astral_yaml::{Budget, Encoding, ParseOptions};
 use astral_yaml_dev::diagnostic_snapshot;
-use test_case::test_case;
+use test_case::{test_case, test_matrix};
 
 mod support;
 
 use astral_yaml_serde::{
-    Commented, ErrorKind, Value, from_document_with_work_budget, from_str, from_str_with_options,
-    from_stream, from_stream_with_work_budget, to_string,
+    Commented, ErrorKind, Value, from_document_with_work_budget, from_documents, from_str,
+    from_str_with_options, from_stream, from_stream_with_work_budget, to_string,
 };
 use serde::de;
 use serde::{Deserialize, Serialize};
@@ -507,7 +507,8 @@ fn error_display_includes_the_path_position_and_utf8_byte_offsets() {
 #[test_case(""; "empty")]
 #[test_case(" \t\r\n"; "whitespace")]
 #[test_case("# comment\n\n# another comment"; "comments")]
-fn zero_document_stream_deserializes_as_null(source: &str) {
+fn zero_document_stream(source: &str) {
+    assert_eq!(from_documents::<Value>(source).unwrap(), []);
     assert_eq!(from_str::<Option<String>>(source).unwrap(), None);
 
     let stream = astral_yaml::parse(source).unwrap();
@@ -565,6 +566,47 @@ fn explicit_empty_document_can_be_deserialized_by_index() {
         astral_yaml_serde::from_document::<Value>(&stream, 0).unwrap(),
         Value::Null
     );
+}
+
+#[test]
+fn from_documents_borrows_text_and_keeps_comments_with_their_document() {
+    let source = "first # one\n--- 'second' # two\n";
+    let documents = from_documents::<Commented<'_, &str>>(source).unwrap();
+    let spans = documents.iter().flat_map(|doc| {
+        doc.comments
+            .iter()
+            .map(|comment| (doc.value, comment.comment.span))
+    });
+    insta::assert_snapshot!(astral_yaml_dev::span_snapshot(source, spans), @"
+      |
+    1 | first # one
+      |       ^^^^^ first
+    2 | --- 'second' # two
+      |              ^^^^^ second
+    ");
+}
+
+// https://yaml.org/spec/1.2.2/#1032-tag-resolution
+// https://yaml.org/spec/1.2.2/#692-node-anchors
+#[test_case("--- null\n---\n--- ''\n--- ~\n--- kept\n"
+    => serde_json::json!([null, null, "", null, "kept"]); "empty and null documents")]
+#[test_case("--- [&item !!str 080, *item]\n--- [&item 443, *item]\n"
+    => serde_json::json!([["080", "080"], [443, 443]]); "tags and document-local anchors")]
+fn values_across_documents(source: &str) -> serde_json::Value {
+    serde_json::Value::Array(from_documents(source).unwrap())
+}
+
+#[test]
+fn from_documents_parses_the_whole_stream_before_deserializing() {
+    let error = from_documents::<u8>("wrong type\n--- [").unwrap_err();
+    insta::assert_snapshot!(error, @"unterminated flow sequence at bytes 16..16 (line 2, column 6)");
+}
+
+#[test]
+fn from_documents_locates_errors_in_the_original_stream() {
+    let source = "ports: [80]\n---\nports: [443, http]\n";
+    let error = from_documents::<BTreeMap<&str, Vec<u16>>>(source).unwrap_err();
+    insta::assert_snapshot!(error, @r#"$["ports"][1]: invalid type: string, expected u16 at bytes 29..33 (line 3, column 14)"#);
 }
 
 #[test_case("[]", 0)]
@@ -667,31 +709,16 @@ fn serde_work_budget_also_covers_comment_processing() {
 
 // https://yaml.org/spec/1.2.2/#81-block-scalar-styles
 // https://yaml.org/spec/1.2.2/#912-document-markers
-#[test]
-fn block_scalars_and_nulls_across_documents() {
-    for style in ["|", ">"] {
-        for (chomp, expected) in [("-", "text"), ("", "text\n"), ("+", "text\n\n")] {
-            for boundary in ["--- kept\n", "...\n--- kept\n", "---\tkept\n"] {
-                let source = format!("--- {style}{chomp}\ntext\n\n{boundary}");
-                let stream = astral_yaml::parse(&source).unwrap();
-                let documents: Vec<String> = (0..stream.documents().len())
-                    .map(|index| astral_yaml_serde::from_document(&stream, index).unwrap())
-                    .collect();
-                assert_eq!(documents, [expected, "kept"], "{source}");
-                assert!(from_str::<String>(&source).is_err());
-            }
-        }
-    }
-
-    // https://yaml.org/spec/1.2.2/#1032-tag-resolution
-    let stream = astral_yaml::parse("--- null\n--- ''\n--- ~\n--- kept\n").unwrap();
-    let documents: Vec<serde_json::Value> = (0..stream.documents().len())
-        .map(|index| astral_yaml_serde::from_document(&stream, index).unwrap())
-        .collect();
-    assert_eq!(
-        serde_json::Value::Array(documents),
-        serde_json::json!([null, "", null, "kept"])
-    );
+#[test_matrix(
+    ["|", ">"],
+    [("-", "text"), ("", "text\n"), ("+", "text\n\n")],
+    ["--- kept\n", "...\n--- kept\n", "---\tkept\n"]
+)]
+fn block_scalars_across_documents(style: &str, (chomp, expected): (&str, &str), boundary: &str) {
+    let source = format!("--- {style}{chomp}\ntext\n\n{boundary}");
+    let documents = from_documents::<String>(&source).unwrap();
+    assert_eq!(documents, [expected, "kept"]);
+    assert!(from_str::<String>(&source).is_err());
 }
 
 // https://yaml.org/spec/1.2.2/#52-character-encodings

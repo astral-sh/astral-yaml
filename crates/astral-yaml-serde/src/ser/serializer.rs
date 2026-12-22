@@ -20,6 +20,7 @@ use std::fmt;
 type Result<T> = std::result::Result<T, Error>;
 
 const MAX_DEPTH: usize = 63;
+const INITIAL_CAPACITY: usize = 768;
 #[cfg(feature = "editable")]
 const EXPLICIT_KEY: &str = "? ";
 
@@ -131,6 +132,7 @@ struct Serializer<O> {
     #[cfg(feature = "editable")]
     enum_tags: Option<Vec<usize>>,
     keys: Keys,
+    reserve_nested_maps: bool,
 }
 
 impl<O: FlowWrite<Error>> Serializer<O> {
@@ -148,6 +150,7 @@ impl<O: FlowWrite<Error>> Serializer<O> {
             #[cfg(feature = "editable")]
             enum_tags: None,
             keys: Keys::default(),
+            reserve_nested_maps: false,
         }
     }
 
@@ -161,13 +164,33 @@ impl<O: FlowWrite<Error>> Serializer<O> {
         Ok(output)
     }
 
+    // Start small for flat mappings. A wide mapping directly below a
+    // large root often contains nested records. Both size hints are untrusted.
+    fn reserve_mapping(&mut self, entries: usize) {
+        if entries <= 4 {
+            return;
+        }
+
+        let capacity = if self.depth == 0 {
+            self.reserve_nested_maps = true;
+            self.keys.reserve_root(entries);
+            (entries.min(64) * 128).max(INITIAL_CAPACITY)
+        } else {
+            entries.min(12) * 1024
+        };
+
+        // Estimate the total so sibling mappings do not add up.
+        let written = self.output.as_ref().len();
+        self.output.reserve(capacity.saturating_sub(written));
+    }
+
     fn enter(&mut self) -> Result<()> {
         if self.depth >= MAX_DEPTH {
             return Err(Error::new("serialization nesting limit exceeded"));
         }
 
         if self.depth == 0 {
-            self.output.reserve(768);
+            self.output.reserve(INITIAL_CAPACITY);
         }
 
         self.depth += 1;
@@ -588,15 +611,10 @@ impl<'ser, O: FlowWrite<Error>> ser::Serializer for &'ser mut Serializer<O> {
         iter: I,
     ) -> Result<()> {
         let mut iter = iter.into_iter();
-        // A larger root mapping often contains nested collections. Keep the
-        // initial allocation small for short maps and unknown iterator sizes.
-        if self.depth == 0 {
-            let entries = iter.size_hint().0;
-            if entries > 4 {
-                self.keys.reserve_root(entries);
-                self.output.reserve(8192);
-            }
+        if self.depth == 0 || (self.depth == 1 && self.reserve_nested_maps) {
+            self.reserve_mapping(iter.size_hint().0);
         }
+
         let mut next = iter.next();
         let layout = self.enter_collection(Collection::Mapping, next.is_none())?;
         self.open_collection(layout)?;

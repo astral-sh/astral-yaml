@@ -1,5 +1,6 @@
 //! Comment attachment to syntax nodes.
 
+use crate::model::{Syntax, SyntaxNode};
 use crate::{Budget, CollectionStyle, Comment, Document, Error, NodeId, NodeKind, Span, Stream};
 use std::collections::HashMap;
 use std::ops::ControlFlow::{self, Break, Continue};
@@ -38,6 +39,17 @@ pub struct CommentIndex<'source> {
     owners: Vec<NodeId>,
 }
 
+impl<'source, N: SyntaxNode<'source>> Syntax<'source, N> {
+    #[doc(hidden)]
+    pub fn comment_index(
+        &self,
+        document: usize,
+        budget: &Budget,
+    ) -> Result<CommentIndex<'source>, Error> {
+        CommentIndex::build(self, document, budget).map_err(|error| error.with_source(self.source))
+    }
+}
+
 impl<'source> CommentIndex<'source> {
     /// Assign comments in `stream.documents()[document]` to their owning nodes.
     /// Use [`Self::with_work_budget`] to control or share the work limit.
@@ -59,10 +71,14 @@ impl<'source> CommentIndex<'source> {
         document: usize,
         budget: &Budget,
     ) -> Result<Self, Error> {
-        Self::build(stream, document, budget).map_err(|error| error.with_source(stream.source()))
+        stream.syntax().comment_index(document, budget)
     }
 
-    fn build(stream: &Stream<'source>, document: usize, budget: &Budget) -> Result<Self, Error> {
+    fn build(
+        stream: &Syntax<'source, impl SyntaxNode<'source>>,
+        document: usize,
+        budget: &Budget,
+    ) -> Result<Self, Error> {
         let doc = stream
             .documents()
             .get(document)
@@ -72,7 +88,7 @@ impl<'source> CommentIndex<'source> {
             .documents()
             .get(document + 1)
             .map_or(stream.source().len(), |doc| doc.span.start());
-        let comments = stream.comments();
+        let comments = &stream.comments;
         let comments = &comments[comments.partition_point(|c| c.span.start() < start)
             ..comments.partition_point(|c| c.span.start() < end)];
         if comments.is_empty() {
@@ -81,7 +97,7 @@ impl<'source> CommentIndex<'source> {
 
         // Each slot contains at least one child. For short streams the
         // arena bounds both reservations, even when the root is a scalar.
-        let nodes = stream.nodes().len();
+        let nodes = stream.nodes.len();
         let mut tree = Tree {
             source: stream.source(),
             lines: Lines::new(stream.source(), start..end, budget)?,
@@ -105,7 +121,7 @@ impl<'source> CommentIndex<'source> {
             .iter()
             .map(|d| tree.lines.line(d.span.start()))
             .collect();
-        let ends = stream.document_end_markers();
+        let ends = &stream.document_end_markers;
         let ends = &ends[ends.partition_point(|span| span.start() < start)
             ..ends.partition_point(|span| span.start() < end)];
         marker_lines.extend(ends.iter().map(|span| tree.lines.line(span.start())));
@@ -226,30 +242,28 @@ impl Tree<'_, '_> {
         Ok(slots)
     }
 
-    fn push(&mut self, stream: &Stream<'_>, id: NodeId) -> Result<usize, Error> {
+    fn push<'source>(
+        &mut self,
+        stream: &Syntax<'source, impl SyntaxNode<'source>>,
+        id: NodeId,
+    ) -> Result<usize, Error> {
         let node = stream.node(id).expect("syntax node belongs to stream");
+        let span = node.span();
         let index = self.nodes.len();
         self.nodes.push(Node {
             id,
-            span: node.span,
+            span,
             end: 0,
             collection: None,
         });
 
         let source = self.source;
-        let collection_start = || {
-            let properties_end = node
-                .property_spans()
-                .map(Span::end)
-                .max()
-                .unwrap_or(node.span.start());
-            skip_trivia(source, properties_end)
-        };
+        let collection_start = || skip_trivia(source, node.properties_end());
 
-        let collection = match &node.kind {
+        let collection = match node.contents() {
             NodeKind::Mapping { entries, style } => {
                 // Reserve the parent's slots before appending any child slots.
-                let slots = self.reserve_slots(entries.len(), 2, node.span)?;
+                let slots = self.reserve_slots(entries.len(), 2, span)?;
 
                 for (offset, entry) in entries.iter().enumerate() {
                     let key = self.push(stream, entry.key)?;
@@ -281,7 +295,7 @@ impl Tree<'_, '_> {
                 // A compact mapping in a flow sequence has no closing brace of
                 // its own. Its last slot also bounds the mapping's comments.
                 if let Some(last) = self.slots[slots.clone()].last() {
-                    self.nodes[index].span.end = node.span.end().max(last.end);
+                    self.nodes[index].span.end = span.end().max(last.end);
                 }
 
                 Some(Collection {
@@ -292,7 +306,7 @@ impl Tree<'_, '_> {
             }
             NodeKind::Sequence { items, style } => {
                 let start = collection_start();
-                let slots = self.reserve_slots(items.len(), 1, node.span)?;
+                let slots = self.reserve_slots(items.len(), 1, span)?;
                 let mut previous_end = start;
 
                 for (offset, &item) in items.iter().enumerate() {

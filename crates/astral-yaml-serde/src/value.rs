@@ -325,12 +325,6 @@ impl<'de> Deserialize<'de> for Value {
     }
 }
 
-// Bound preallocation when an external deserializer supplies an untrusted hint.
-fn collection<T>(size_hint: Option<usize>) -> Vec<T> {
-    const MAX_BYTES: usize = 1024 * 1024;
-    Vec::with_capacity(size_hint.unwrap_or(0).min(MAX_BYTES / size_of::<T>()))
-}
-
 struct ValueVisitor;
 
 impl<'de> Visitor<'de> for ValueVisitor {
@@ -384,7 +378,7 @@ impl<'de> Visitor<'de> for ValueVisitor {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<Value, A::Error> {
-        let mut items = collection(sequence.size_hint());
+        let mut items = crate::de::collection(sequence.size_hint());
         while let Some(item) = sequence.next_element()? {
             items.push(item);
         }
@@ -392,7 +386,7 @@ impl<'de> Visitor<'de> for ValueVisitor {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
-        let mut entries = collection(map.size_hint());
+        let mut entries = crate::de::collection(map.size_hint());
         while let Some(entry) = map.next_entry()? {
             entries.push(entry);
         }

@@ -1,9 +1,10 @@
 //! Borrowed syntax used by the deserializer, from a parsed stream or a pending edit.
 
 use crate::{AttachedComment, Error};
+use astral_yaml::__private::{Syntax, SyntaxNode};
 use astral_yaml::comments::CommentIndex;
 use astral_yaml::schema::ScalarType;
-use astral_yaml::{Budget, NodeId, ScalarStyle, Span, Stream};
+use astral_yaml::{Budget, NodeId, ScalarStyle, Span};
 use std::borrow::Cow;
 use std::cell::OnceCell;
 
@@ -34,14 +35,14 @@ pub(super) trait Node<'input, 'de>: Copy {
     fn span(self) -> Option<Span>;
 }
 
-pub(super) struct Parsed<'input, 'de> {
-    stream: &'input Stream<'de>,
+pub(super) struct Parsed<'input, 'de, N> {
+    stream: &'input Syntax<'de, N>,
     document: usize,
     comments: OnceCell<Result<CommentIndex<'de>, astral_yaml::Error>>,
 }
 
-impl<'input, 'de> Parsed<'input, 'de> {
-    pub(super) fn new(stream: &'input Stream<'de>, document: usize) -> Self {
+impl<'input, 'de, N> Parsed<'input, 'de, N> {
+    pub(super) fn new(stream: &'input Syntax<'de, N>, document: usize) -> Self {
         Self {
             stream,
             document,
@@ -50,11 +51,11 @@ impl<'input, 'de> Parsed<'input, 'de> {
     }
 }
 
-impl<'de> Input<'de> for Parsed<'_, 'de> {
+impl<'de, N: SyntaxNode<'de>> Input<'de> for Parsed<'_, 'de, N> {
     const UNIQUE_KEYS: bool = true;
 
     type Node<'input>
-        = &'input astral_yaml::Node<'de>
+        = &'input N
     where
         Self: 'input,
         'de: 'input;
@@ -68,7 +69,7 @@ impl<'de> Input<'de> for Parsed<'_, 'de> {
     fn comments(&self, id: NodeId, budget: &Budget) -> Result<Vec<AttachedComment<'de>>, Error> {
         let index = self
             .comments
-            .get_or_init(|| CommentIndex::with_work_budget(self.stream, self.document, budget));
+            .get_or_init(|| self.stream.comment_index(self.document, budget));
         match index {
             Ok(index) => Ok(index.subtree(id).to_vec()),
             Err(error) => Err((*error).into()),
@@ -76,15 +77,15 @@ impl<'de> Input<'de> for Parsed<'_, 'de> {
     }
 }
 
-impl<'input, 'de: 'input> Node<'input, 'de> for &'input astral_yaml::Node<'de> {
-    type Scalar = ParsedScalar<'input, 'de>;
+impl<'input, 'de: 'input, N: SyntaxNode<'de>> Node<'input, 'de> for &'input N {
+    type Scalar = ParsedScalar<'input, 'de, &'input N>;
     type Entry = astral_yaml::Entry;
 
     #[inline]
     fn kind(self) -> Kind<'input, Self::Scalar, Self::Entry> {
         use astral_yaml::NodeKind as Parsed;
 
-        match &self.kind {
+        match self.contents() {
             Parsed::Scalar(scalar) => Kind::Scalar(ParsedScalar { node: self, scalar }),
             Parsed::Sequence { items, .. } => Kind::Sequence { items },
             Parsed::Mapping { entries, .. } => Kind::Mapping { entries },
@@ -93,11 +94,11 @@ impl<'input, 'de: 'input> Node<'input, 'de> for &'input astral_yaml::Node<'de> {
     }
 
     fn tag(self) -> Option<&'input str> {
-        astral_yaml::Node::tag(self).map(|tag| tag.value.as_ref())
+        self.explicit_tag()
     }
 
     fn span(self) -> Option<Span> {
-        Some(self.span)
+        Some(SyntaxNode::span(self))
     }
 }
 
@@ -198,12 +199,12 @@ pub(super) trait Scalar<'input, 'de>: Copy {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct ParsedScalar<'input, 'de> {
-    node: &'input astral_yaml::Node<'de>,
+pub(super) struct ParsedScalar<'input, 'de, N> {
+    node: N,
     scalar: &'input astral_yaml::Scalar<'de>,
 }
 
-impl<'input, 'de> Scalar<'input, 'de> for ParsedScalar<'input, 'de> {
+impl<'input, 'de, N: SyntaxNode<'de>> Scalar<'input, 'de> for ParsedScalar<'input, 'de, &'input N> {
     fn value(self) -> &'input str {
         &self.scalar.value
     }
@@ -276,7 +277,7 @@ mod tests {
         // Two lines, one node, and one comment ownership record.
         for limit in 0..=4 {
             let budget = Budget::new(limit);
-            let parsed = Parsed::new(&stream, 0);
+            let parsed = Parsed::new(stream.syntax(), 0);
             let result = parsed.comments(root, &budget);
             if limit == 4 {
                 assert_eq!(result.unwrap().len(), 1);
@@ -308,7 +309,7 @@ mod tests {
     fn documents_without_comments_do_not_build_a_tree() {
         let stream = astral_yaml::parse("---\n1 # first\n---\n2\n").unwrap();
         let budget = Budget::new(0);
-        let parsed = Parsed::new(&stream, 1);
+        let parsed = Parsed::new(stream.syntax(), 1);
         let root = stream.documents()[1].root;
         assert_eq!(parsed.comments(root, &budget).unwrap(), []);
     }
