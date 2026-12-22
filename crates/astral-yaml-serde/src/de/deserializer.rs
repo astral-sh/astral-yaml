@@ -472,6 +472,7 @@ impl<'input, 'de: 'input, I: Input<'de>> Deserializer<&'input Context<'input, I>
         Ok(scalar)
     }
 
+    #[inline]
     fn scalar_node(
         self,
         node: I::Node<'input>,
