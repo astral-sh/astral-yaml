@@ -88,6 +88,18 @@ impl<'doc> Editor<'doc> {
         operation(&mut self.draft, id)
     }
 
+    // A collection cursor has already checked the node and cannot replace it.
+    // Reading its length needs no further work charge.
+    pub(crate) fn collection_len(&self, id: NodeId) -> usize {
+        let (len, _) = self
+            .draft
+            .node(id)
+            .kind()
+            .collection_len_and_style()
+            .expect("a collection cursor selects a sequence or mapping");
+        len
+    }
+
     pub(crate) fn item_ids(&self, id: NodeId) -> Result<&[NodeId], Error> {
         match self.node(id)?.kind() {
             NodeKind::Sequence { items, .. } => Ok(items),
@@ -144,15 +156,13 @@ impl<'doc> Editor<'doc> {
     pub(crate) fn append_string_entry(
         &mut self,
         id: NodeId,
-        len: &mut usize,
         name: &str,
         serialize: impl FnOnce(usize, Span) -> Result<ser::Fragment<'static>, crate::Error>,
     ) -> Result<NodeId, crate::Error> {
         let (remaining, span) = self.draft.byte_budget();
         let key = ser::quote_with_limit(name, remaining, span)?;
         let fragment = serialize(remaining - key.len(), span)?;
-        let (_, value) = self.insert_entry(id, *len, &key, fragment)?;
-        *len += 1;
+        let (_, value) = self.insert_entry(id, self.collection_len(id), &key, fragment)?;
         Ok(value)
     }
 

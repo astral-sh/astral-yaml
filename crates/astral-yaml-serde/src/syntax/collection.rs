@@ -1,11 +1,8 @@
 use std::marker::PhantomData;
 
-/// The state of a selected collection.
+/// A cursor whose node has been checked to be a collection of this kind.
 #[derive(Debug)]
-pub struct Collection<Kind> {
-    pub(crate) len: usize,
-    pub(crate) kind: PhantomData<Kind>,
-}
+pub struct Collection<Kind>(pub(crate) PhantomData<Kind>);
 
 /// Mapping cursor state.
 #[derive(Debug)]
