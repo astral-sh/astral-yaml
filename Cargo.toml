@@ -23,13 +23,13 @@ astral-yaml-serde = { version = "0.0.11", path = "crates/astral-yaml-serde" }
 astral-yaml-dev = { path = "crates/astral-yaml-dev" }
 
 annotate-snippets = "0.12.16"
-ayaml = "=1.4.2"
+ayaml = "=1.5.2"
 clap = { version = "4.6.7", features = ["derive"] }
 deser = { version = "=0.10.2", features = ["derive"] }
 deser-value = "=0.10.2"
 deser-yaml = "=0.10.2"
 divan = { package = "codspeed-divan-compat", version = "5.0.2" }
-granit-parser = "=2.2.0"
+granit-parser = "=3.1.1"
 indoc = "2.0.7"
 insta = "1.48.0"
 memchr = "2.8.3"
@@ -38,7 +38,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 similar = "3.2.0"
 test-case = "3.4.0"
-serde-saphyr = "=2.2.0"
+serde-saphyr = "=3.1.0"
 yaml_serde = "=0.10.7"
 
 [workspace.lints.rust]
